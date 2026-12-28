@@ -24,7 +24,7 @@ def run(**changes):
     return {**dict(
         id=100, run_number=5, run_attempt=1, head_sha=HEAD, path='.github/workflows/mac.yml',
         name='mac', event='pull_request', repository={'id': 7}, head_repository={'id': 7},
-        check_suite_id=9, status='completed', conclusion='success', run_started_at=stamp(600),
+        workflow_id=70, check_suite_id=9, status='completed', conclusion='success', run_started_at=stamp(600),
         html_url='https://github.com/example/app/actions/runs/100'), **changes}
 
 
@@ -40,8 +40,12 @@ def job(build='success', **changes):
 SUITE = {'id': 9, 'head_sha': HEAD, 'app': {'id': 15368}}
 
 
+def newest(item, runs):
+    return mac.newest(item, runs, workflow_id=70)
+
+
 def read(this=None, jobs=None, **changes):
-    options = dict(now=NOW, published_at=NOW - 700, workflow_blob='blob', trusted_blob='blob',
+    options = dict(now=NOW, published_at=NOW - 700, workflow_id=70, workflow_blob='blob', trusted_blob='blob',
                    suite=SUITE, jobs=[job()] if jobs is None else jobs)
     return mac.read(work(), run() if this is None else this, **{**options, **changes})
 
@@ -53,26 +57,32 @@ def failed(log, **changes):
 class WhichRunCounts(unittest.TestCase):
     def test_newest_by_run_then_attempt(self):
         runs = [run(id=100, run_attempt=2), run(id=101, run_number=6), run(id=100)]
-        self.assertEqual(mac.source(mac.newest(work(), runs)), (101, 6, 1))
-        self.assertEqual(mac.source(mac.newest(work(), runs[::2])), (100, 5, 2))
+        self.assertEqual(mac.source(newest(work(), runs)), (101, 6, 1))
+        self.assertEqual(mac.source(newest(work(), runs[::2])), (100, 5, 2))
 
     def test_a_newer_attempt_replaces_an_older_pass(self):
         latest = run(run_attempt=2, status='in_progress', conclusion=None)
-        chosen = mac.newest(work(), [run(), latest])
+        chosen = newest(work(), [run(), latest])
         reading = read(chosen, [job(run_attempt=2, status='in_progress', conclusion=None)])
         self.assertEqual((reading.check.verdict, reading.check.source), ('pending', (100, 5, 2)))
 
     def test_runs_that_never_count(self):
         for change in (dict(head_sha=OTHER), dict(path='.github/workflows/other.yml'),
-                       dict(event='push'), dict(repository={'id': 8}), dict(repository=None),
+                       dict(path='.github/workflows/mac.yml@other.yml'),
+                       dict(path='.github/workflows/mac.yml@main'), dict(path=None),
+                       dict(workflow_id=71), dict(workflow_id=None), dict(event='push'), dict(repository={'id': 8}), dict(repository=None),
                        dict(head_repository={'id': 8}), dict(head_repository=None),
                        dict(id=None), dict(run_attempt='1')):
             with self.subTest(change):
-                self.assertIsNone(mac.newest(work(), [run(**change)]))
+                self.assertIsNone(newest(work(), [run(**change)]))
                 self.assertEqual(read(run(**change)).check.verdict, 'pending')
 
+    def test_without_a_pinned_workflow_id_nothing_counts(self):
+        self.assertIsNone(mac.newest(work(), [run(workflow_id=None)], workflow_id=None))
+        self.assertEqual(read(workflow_id=None).check.verdict, 'pending')
+
     def test_a_work_without_a_commit_has_no_run(self):
-        self.assertIsNone(mac.newest(work(head_oid=None), [run(head_sha=None)]))
+        self.assertIsNone(newest(work(head_oid=None), [run(head_sha=None)]))
 
 
 class Verdict(unittest.TestCase):
@@ -127,7 +137,7 @@ class Verdict(unittest.TestCase):
             self.assertProblem(read(waiting, [queued]), key)
         for ago, key in ((limit - 1, None), (limit + 1, 'mac-not-started')):
             reading = mac.read(work(), None, now=NOW, published_at=NOW - ago,
-                               workflow_blob='blob', trusted_blob='blob')
+                               workflow_id=70, workflow_blob='blob', trusted_blob='blob')
             self.assertProblem(reading, key)
             self.assertEqual(reading.check.source, ())
 

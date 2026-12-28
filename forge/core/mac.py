@@ -2,7 +2,7 @@
 
 Pure: the engine fetches GitHub's data and passes it in. No network, store or clock.
 
-    run = newest(work, runs)      # runs: GET /repos/{repo}/actions/runs?head_sha=...
+    run = newest(work, runs, workflow_id=...)  # GET /repos/{repo}/actions/runs?head_sha=...
     reading = read(work, run, ...)  # with the jobs, suite, log and artifacts of that run
 
 The Mac builds the head commit itself, so the head must already contain the base.
@@ -61,30 +61,33 @@ def source(run):
     return value
 
 
-def belongs(work, run, *, workflow=WORKFLOW):
+def belongs(work, run, *, workflow_id, workflow=WORKFLOW):
     """Whether a run is this repository's Mac workflow, for this Work's exact head."""
     return bool(
         work.head_oid and source(run)
         and run.get('head_sha') == work.head_oid
-        and str(run.get('path') or '').split('@', 1)[0] == workflow
+        and run.get('path') == workflow
+        and type(workflow_id) is int and run.get('workflow_id') == workflow_id
         and run.get('event') == 'pull_request'
         and (run.get('repository') or {}).get('id') == work.repository_id
         and (run.get('head_repository') or {}).get('id') == work.repository_id)
 
 
-def newest(work, runs, *, workflow=WORKFLOW):
-    return max((run for run in runs if belongs(work, run, workflow=workflow)),
+def newest(work, runs, *, workflow_id, workflow=WORKFLOW):
+    return max((run for run in runs
+                if belongs(work, run, workflow_id=workflow_id, workflow=workflow)),
                key=source, default=None)
 
 
 # The verdict
 
-def read(work, run, *, now, published_at, workflow_blob, trusted_blob, suite=None,
-         jobs=(), log=None, artifacts=(), workflow=WORKFLOW, label=LABEL,
+def read(work, run, *, now, published_at, workflow_id, workflow_blob, trusted_blob,
+         suite=None, jobs=(), log=None, artifacts=(), workflow=WORKFLOW, label=LABEL,
          answer_seconds=ANSWER_SECONDS, build_seconds=BUILD_SECONDS):
     """Decide the check from the newest run of the Work's head commit.
 
     published_at    when Forge published the head, in Unix seconds
+    workflow_id     GitHub's id for the workflow, kept since the repository was connected
     workflow_blob   git's id for the workflow file at the head commit, or None
     trusted_blob    the same file at the base commit, or None
     suite           GET /check-suites/{run.check_suite_id}: which app made the run.
@@ -93,7 +96,8 @@ def read(work, run, *, now, published_at, workflow_blob, trusted_blob, suite=Non
     log             text of the failed job's log, needed only after a failure
     artifacts       GET /actions/runs/{id}/artifacts
     """
-    if run is not None and not belongs(work, run, workflow=workflow):
+    if run is not None and not belongs(
+            work, run, workflow_id=workflow_id, workflow=workflow):
         run = None
 
     def reading(verdict, findings=(), problem=None):
