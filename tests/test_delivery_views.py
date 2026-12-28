@@ -12,7 +12,7 @@ from forge.store.models import DeliveryPlanChanged
 class DeliveryReadTests(unittest.TestCase):
     def setUp(self):
         self.service = object.__new__(ClientRepositories)
-        self.service.settings = SimpleNamespace(root='/synthetic')
+        self.service.settings = SimpleNamespace(root='/synthetic', database=SimpleNamespace(core=False))
         self.service.clients = Mock()
         self.value = dict(repository={'id':1,'name':'example/repo'}, instance='instance', generation=1,
                           section='delivery', number=12, page=1, after='cursor')

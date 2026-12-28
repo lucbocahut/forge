@@ -20,7 +20,7 @@ class TerminalCheckTests(unittest.TestCase):
         output = io.StringIO()
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(host_setup, 'Onboarding') as setup, \
-                patch.object(host_setup, 'Service') as service, \
+                patch.object(host_setup, 'setup_service') as service, \
                 patch.object(host_setup.fcntl, 'flock', side_effect=BlockingIOError), \
                 patch.object(host_setup.time, 'monotonic', side_effect=lambda: clock[0]), \
                 patch.object(host_setup.time, 'sleep', side_effect=sleep), \
@@ -50,7 +50,7 @@ class TerminalCheckTests(unittest.TestCase):
         output = io.StringIO()
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(host_setup, 'Onboarding') as setup, \
-                patch.object(host_setup, 'Service'), \
+                patch.object(host_setup, 'setup_service'), \
                 patch.object(host_setup.fcntl, 'flock', side_effect=BlockingIOError), \
                 patch.object(host_setup.time, 'monotonic', side_effect=lambda: 0), \
                 patch.object(host_setup.time, 'sleep', side_effect=lambda _: None), \
@@ -76,7 +76,7 @@ class TerminalCheckTests(unittest.TestCase):
         output = io.StringIO()
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(host_setup, 'Onboarding') as setup, \
-                patch.object(host_setup, 'Service'), \
+                patch.object(host_setup, 'setup_service'), \
                 patch.object(host_setup.fcntl, 'flock', side_effect=BlockingIOError), \
                 patch.object(host_setup.time, 'monotonic', side_effect=lambda: 0), \
                 patch.object(host_setup.time, 'sleep', side_effect=lambda _: None), \
@@ -104,7 +104,7 @@ class TerminalCheckTests(unittest.TestCase):
         data = {'phase': 'active', 'operation': {'id': 'existing', 'action': 'harness_check', 'step': 'prepare'}}
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(host_setup, 'Onboarding') as setup, \
-                patch.object(host_setup, 'Service') as service, \
+                patch.object(host_setup, 'setup_service') as service, \
                 patch.object(host_setup.fcntl, 'flock', side_effect=BlockingIOError), \
                 patch.object(host_setup.time, 'monotonic', side_effect=lambda: clock[0]), \
                 patch.object(host_setup.time, 'sleep', side_effect=sleep), \

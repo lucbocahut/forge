@@ -72,7 +72,7 @@ class OperatorStatusMatrixTests(unittest.TestCase):
             requirements=requirements,remote_updated_at='2026-10-09T00:00:00Z',generation=1)
 
     def client_read(self, section):
-        service = SimpleNamespace(settings=SimpleNamespace(root=Path('/unused'),clock=lambda:100),authorize=Mock())
+        service = SimpleNamespace(settings=SimpleNamespace(root=Path('/unused'),clock=lambda:100,database=SimpleNamespace(core=False)),authorize=Mock())
         payload = dict(repository={'id':1,'name':'owner/repo'},instance='instance',generation=1,
                        section=section,number=1 if section=='issue' else None,page=1)
         def inventory_view(**kwargs):
