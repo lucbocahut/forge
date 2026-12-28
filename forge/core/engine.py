@@ -1,0 +1,398 @@
+"""The loop: look at GitHub, look at the workers, and take the next step of each Work.
+
+What comes next is not decided here. `after` (recovery.after) says it, and this
+module carries it out. Every step reads what it needs from the store and GitHub
+again, so stopping at any point and starting over is safe.
+"""
+import logging
+import threading
+import time
+import uuid
+
+from ..factory.config import merge_mode
+from ..factory.github import GitHubUnavailable
+from ..factory.runner import RunnerError
+from ..mirror.policy import MirrorError
+from ..request_metrics import RequestBudgetExhausted
+from ..store.configuration import Configuration
+from ..store.db import StoreError
+from . import board, observe, setup_issue, status, templates, work as works
+from .github_effects import announce
+from .types import AskNext, Available, MergeNext, ProblemNext, RunNext
+
+LOG = logging.getLogger(__name__)
+MODES = ('running', 'paused', 'draining')
+TESTS_WORKFLOW = '.github/workflows/ci.yml'
+SEEN_AGAIN = ('tests-', 'mac-', 'pull:', 'merge:')  # Problems the next look at GitHub can end.
+HELD_BY_A_PERSON = 'foreign-merge:'                 # The one problem a new version of Forge does not end.
+STATUS_SECONDS = 24 * 60 * 60
+SAME_ERROR_TIMES = 3
+# The outside world gave no clear answer. Nothing is concluded; the next pass looks again.
+UNCLEAR = (GitHubUnavailable, RequestBudgetExhausted, RunnerError, MirrorError, BlockingIOError)
+
+
+class Engine:
+    """`config()` is the runtime configuration, `providers()` the signed-in entries
+    of its provider pool, `workflow(repository_id)` the file that runs the tests.
+    `generation` names this version of Forge and its worker image.
+    """
+
+    def __init__(self, store, github, containers, effects, *, after, config, providers, generation='',
+                 workflow=lambda repository_id: TESTS_WORKFLOW, loaded=None, clock=time.time):
+        self.store, self.github, self.containers, self.effects = store, github, containers, effects
+        self.after, self.config, self.providers, self.generation = after, config, providers, generation
+        self.workflow, self.clock = workflow, clock
+        self.templates = templates.load() if loaded is None else loaded
+        self.stopping, self.errors, self.repositories = threading.Event(), {}, {}
+        containers.settle, containers.allowed = self.settle, lambda: self.mode() != 'paused'
+
+    # Start, pause, drain, stop.
+
+    def mode(self):
+        """`paused` and `draining` start nothing new. A draining Forge lets workers that already have a Run finish."""
+        with self.store.read_snapshot() as db:
+            row = db.execute("SELECT cursor FROM runtime_controls WHERE name='engine'").fetchone()
+        return row[0] if row and row[0] in MODES else 'paused'
+
+    def set_mode(self, mode):
+        if mode not in MODES:
+            raise ValueError(mode)
+        with self.store.write() as db:
+            db.execute("INSERT INTO runtime_controls(name,enabled,cursor,updated_at) VALUES('engine',?,?,?) ON CONFLICT(name) "
+                       'DO UPDATE SET enabled=excluded.enabled,cursor=excluded.cursor,updated_at=excluded.updated_at',
+                       (int(mode == 'running'), mode, self.clock()))
+
+    def drained(self):
+        """True when an update may replace this version: no worker is left and nothing is on its way to GitHub."""
+        with self.store.read_snapshot() as db:
+            return self.mode() != 'running' and not any(db.execute(query).fetchone() for query in (
+                'SELECT 1 FROM leases WHERE released_at IS NULL', "SELECT 1 FROM effects WHERE status='sent'",
+                "SELECT 1 FROM publication_intents WHERE status='working'"))
+
+    def stop(self):
+        """End the loop after the current item. Workers go on; the next start finds them again."""
+        self.stopping.set()
+
+    def run(self, seconds=30):
+        self.renew()
+        while not self.stopping.is_set():
+            self.tick()
+            self.stopping.wait(seconds)
+
+    def renew(self):
+        """A new version or image may lack nothing any more: ask again about every problem it could have fixed."""
+        with self.store.write() as db:
+            row = db.execute("SELECT source_generation FROM runtime_controls WHERE name='engine'").fetchone()
+            if row is None or row[0] == self.generation:
+                return
+            for key in {w.problem_key for w in works.snapshot(db).works if w.problem_key}:
+                if not key.startswith(HELD_BY_A_PERSON):
+                    works.clear_problem(db, key)
+            db.execute("UPDATE runtime_controls SET source_generation=?,updated_at=? WHERE name='engine'", (self.generation, self.clock()))
+
+    # One pass.
+
+    def tick(self):
+        for run_id in self.containers.held():
+            self._try(run_id, self.containers.step, run_id)
+        with self.store.read_snapshot() as db:
+            repositories = [dict(repo_id=row['id'], repo=row['full_name']) for row in
+                            db.execute('SELECT id,full_name FROM repositories WHERE enabled=1 ORDER BY id')]
+        self.repositories = {}
+        for item in repositories:
+            self._try(item['repo'], self.look, item)
+        for work in self._snapshot().works:
+            if work.repository_id in self.repositories:
+                if work.state != 'finished':
+                    self._try(work.id, self.advance, work.id)
+                self._try('status:' + work.id, self.show, work.id)
+
+    def _try(self, name, step, *args):
+        """One item that fails never holds up the others."""
+        if self.stopping.is_set():
+            return
+        try:
+            step(*args)
+            self.errors.pop(name, None)
+        except UNCLEAR as error:
+            LOG.info('%s: %s; looking again next time', name, error)
+        except StoreError as error:
+            LOG.info('%s: %s (%s)', name, error, error.code)
+        except Exception as error:
+            LOG.exception('%s failed', name)
+            kind = type(error).__name__
+            times = self.errors.get(name, (kind, 0))
+            self.errors[name] = (kind, times[1] + 1 if times[0] == kind else 1)
+            if self.errors[name][1] == SAME_ERROR_TIMES:
+                self._problem(name, ProblemNext('engine:' + kind, 'Forge runs into the same error each time.'))
+
+    def _snapshot(self):
+        with self.store.read_snapshot() as db:
+            return works.snapshot(db)
+
+    def _read(self, work_id):
+        """(Work, its Runs with the newest first, its Checks) as they are now."""
+        snapshot = self._snapshot()
+        return (next(w for w in snapshot.works if w.id == work_id), tuple(r for r in snapshot.runs if r.work_id == work_id),
+                tuple(c for c in snapshot.checks if c.work_id == work_id))
+
+    # Issues and `ready`.
+
+    def look(self, item):
+        repository = self.github.call('controller', item, 'GET', '')
+        if repository.get('id') != item['repo_id'] or not repository.get('default_branch'):
+            raise GitHubUnavailable('The repository could not be read')
+        mine = [w for w in self._snapshot().works if w.repository_id == item['repo_id'] and w.state != 'finished']
+        for work in mine:
+            # A merge closes the issues too, so the pull request is read before them.
+            if not work.pull_number or not self.effects.observe_merged(work, self.github.pr(item, work.pull_number)):
+                self._read_issues(item, work)
+        self._approve_setup(item, repository['default_branch'])
+        config, approved = self.config(), {i.number for w in mine if w.approval for i in w.issues}
+        for issue in self.github.issues(item):
+            labels = {label['name'] if isinstance(label, dict) else label for label in issue.get('labels', [])}
+            if issue['number'] not in approved and not labels & set(config['hold_labels']):
+                found = observe.ready(self.github, item, issue, config['ready_label'])
+                if found:
+                    self._approve(item, found, repository['default_branch'])
+        self.repositories[item['repo_id']] = repository
+
+    def _read_issues(self, item, work):
+        for issue in work.issues:
+            seen = self.github.call('controller', item, 'GET', f'/issues/{issue.number}')
+            if seen.get('number') != issue.number:
+                raise GitHubUnavailable('The issue could not be read')
+            with self.store.write() as db:
+                works.observe_issue(db, item['repo_id'], issue.number, title=seen['title'], body=seen.get('body') or '',
+                                    closed=seen['state'] == 'closed', now=self.clock())
+
+    def _approve_setup(self, item, base_branch):
+        """The installer's own test issue. The operator approved it with the installation plan."""
+        with self.store.write() as db:
+            plan = setup_issue.approved_in(db)
+            if plan and plan[0]['repository_id'] == item['repo_id'] and plan[0]['base_branch'] == base_branch and not db.execute(
+                    'SELECT 1 FROM work_issues WHERE repository_id=? AND number=?', (item['repo_id'], plan[0]['issues'][0][0])).fetchone():
+                works.approve_setup(db, works.propose(db, **plan[0], now=self.clock()), now=self.clock())
+
+    def _approve(self, item, found, base_branch):
+        """Approve the planned Work with exactly these issues. Without one, the approval itself makes the Work."""
+        numbers = sorted(issue[0] for issue in found.issues)
+        try:
+            with self.store.write() as db:
+                marks = ','.join('?' * len(numbers))
+                last = db.execute('SELECT max(w.moved_at) FROM works w JOIN work_issues i ON i.work_id=w.id WHERE '
+                                  f"w.state='finished' AND i.repository_id=? AND i.number IN ({marks})",
+                                  (item['repo_id'], *numbers)).fetchone()[0]
+                if last is not None and found.labeled_at <= last:
+                    return  # This label already led to a Work that is over.
+                planned = next((w for w in works.snapshot(db).works if w.state == 'planned' and w.repository_id == item['repo_id']
+                                and [i.number for i in w.issues] == numbers), None)
+                if planned and sorted((i.number, i.title, i.body) for i in planned.issues) != sorted(found.issues):
+                    return  # The text just changed. The next pass has it.
+                work_id = planned.id if planned else works.propose(
+                    db, repository_id=item['repo_id'], issues=found.issues, goal=found.title, done_when=(), risk='normal',
+                    needs=(), base_branch=base_branch, now=self.clock())
+                works.approve(db, work_id, scope_hash=works.get(db, work_id).scope_hash, actor=found.actor,
+                              labeled_at=found.labeled_at, edited_at=found.edited_at, now=self.clock())
+        except StoreError as error:
+            if error.code not in ('issue_taken', 'edited_after_ready', 'not_a_person', 'not_planned', 'invalid_work'):
+                raise
+
+    # One Work.
+
+    def advance(self, work_id):
+        work, runs, _ = self._read(work_id)
+        item = dict(repo=work.repository, repo_id=work.repository_id)
+        if work.pull_number and not self._follow(item, work, runs):
+            return
+        work, runs, _ = self._read(work_id)
+        if not self._publish(work, runs):
+            return
+        work, runs, checks = self._read(work_id)
+        step = self.after(work, runs, checks, Available(self.templates, tuple(dict.fromkeys(e['provider'] for e in self._pool()))))
+        live = next((run for run in runs if run.state != 'ended'), None)
+        if live and isinstance(step, (RunNext, AskNext, ProblemNext)):
+            self.containers.step(live.id, stop='Something else comes first.')
+        elif isinstance(step, AskNext):
+            with self.store.write() as db:
+                works.ask(db, work_id, step.question, version=work.version, now=self.clock())
+        elif isinstance(step, ProblemNext):
+            self._problem(work_id, step)
+        elif self.mode() == 'running' and isinstance(step, RunNext):
+            self._start(item, work, checks, step)
+        elif self.mode() == 'running' and isinstance(step, MergeNext):
+            self._merge(work)
+
+    def _problem(self, work_id, problem):
+        """Set it, or with None end the kind of problem that a look at GitHub can end."""
+        with self.store.write() as db:
+            if not db.execute("SELECT 1 FROM works WHERE id=? AND state!='finished'", (work_id,)).fetchone():
+                return
+            work = works.get(db, work_id)
+            if problem:
+                if work.problem_key is None or work.problem_key.startswith(SEEN_AGAIN):
+                    works.set_problem(db, work_id, version=work.version, key=problem.key, text=problem.text)
+            elif work.problem_key and work.problem_key.startswith(SEEN_AGAIN):
+                works.clear_problem(db, work.problem_key)
+
+    def _follow(self, item, work, runs):
+        """Read the pull request and what GitHub says about it. False: nothing else may happen to this Work now."""
+        pr = self.github.pr(item, work.pull_number)
+        settled = self.effects.settle_merge(work, pr)
+        if settled == 'stuck':
+            self._problem(work.id, ProblemNext('merge:' + work.id, 'GitHub does not say whether the merge happened.'))
+        if settled != 'gone':
+            return False
+        if work.state != 'checking':
+            return True
+        if pr.get('state') != 'open' or (pr.get('head') or {}).get('sha') != work.head_oid:
+            self._problem(work.id, ProblemNext('pull:' + work.id, 'The pull request was closed or changed by someone else.'))
+            return False
+        tip = observe.base_tip(self.github, item, work.base_branch)
+        if tip != work.base_oid and not works.changed_issues(work):
+            with self.store.write() as db:
+                works.published(db, work.id, version=work.version, branch=work.branch, pull_number=work.pull_number,
+                                head_oid=work.head_oid, base_oid=tip, now=self.clock())
+            work = self._read(work.id)[0]
+        live = next((run for run in runs if run.state != 'ended'), None)
+        if live and (live.input_oid, live.base_oid) != (work.head_oid, work.base_oid):
+            self.containers.step(live.id, stop='It judges a version that is no longer the newest.')
+        self._problem(work.id, self._read_checks(item, work, pr))
+        return True
+
+    def _read_checks(self, item, work, pr):
+        """Save what GitHub's own checks say -> the first problem among them, or None."""
+        if pr.get('mergeable') is False:
+            readings = [observe.mac.Reading(observe.stale(work, self.clock()))]
+        else:
+            found = observe.workflow_runs(self.github, item, work)
+            file = self.workflow(work.repository_id)
+            readings = [observe.tests(self.github, item, work, found, file, self._workflow_id(item, file), self.clock())]
+            if 'mac' in work.needs and self.github.contains(item, work.base_oid, work.head_oid):
+                readings.append(observe.mac_build(
+                    self.github, item, work, found, self._workflow_id(item, observe.mac.WORKFLOW), self.clock()))
+            elif 'mac' in work.needs:  # The Mac builds the head itself, so the head must hold the base.
+                readings.append(observe.mac.Reading(observe.stale(work, self.clock(), 'mac')))
+        for check in (reading.check for reading in readings):
+            if check.source:
+                with self.store.write() as db:
+                    works.record_check(db, work.id, check.name, commit_oid=check.commit_oid, base_oid=check.base_oid,
+                                       scope_hash=check.scope_hash, verdict=check.verdict, source=check.source,
+                                       findings=check.findings, url=check.url, now=self.clock())
+        return next((reading.problem for reading in readings if reading.problem), None)
+
+    def _workflow_id(self, item, workflow):
+        """GitHub's number for this file, read once and kept: a later file of the same name is another workflow."""
+        kept, subject = Configuration(self.store), f"{item['repo_id']}:{workflow}"
+        saved = kept.get('workflow_ids', subject)
+        if saved:
+            return saved['settings']['id']
+        found = observe.workflow_id(self.github, item, workflow)
+        if found:
+            with self.store.write() as db:
+                kept.replace_in(db, 'workflow_ids', {'id': found}, subject=subject, expected_revision=0)
+        return found
+
+    def _publish(self, work, runs):
+        """Put a finished build on GitHub. False while that is not done."""
+        build = next((run for run in runs if run.access and run.access[0] == 'write'), None)
+        if (work.state != 'building' or work.problem or works.changed_issues(work) or build is None
+                or build.ending != 'done' or build.scope_hash != work.scope_hash):
+            return True
+        if build.id in self.containers.held():
+            return False
+        with self.store.read_snapshot() as db:
+            begun = db.execute('SELECT 1 FROM publication_intents WHERE job_id=?', (build.id,)).fetchone()
+        if not begun and self.mode() != 'running':
+            return False
+        result = self.effects.publish(build.id, dict(
+            pr_title=work.goal[:200], commit_message=work.goal[:200], pr_body=build.result.summary))
+        if isinstance(result, dict):
+            LOG.warning('Publishing %s stopped: %s', work.id, result)
+            self._problem(work.id, ProblemNext('publish:' + work.id, 'The finished change could not be put on GitHub.'))
+        return result == 'published'
+
+    def settle(self, db, run_id, now):
+        """The verdict of a Run, saved in the transaction that ends it."""
+        run = db.execute('SELECT * FROM runs WHERE id=?', (run_id,)).fetchone()
+        name = {'verdict': 'review', 'security': 'security'}.get(run['returns'])
+        if name and run['ending'] == 'done':
+            works.record_check(db, run['work_id'], name, commit_oid=run['input_oid'], base_oid=run['base_oid'],
+                               scope_hash=run['scope_hash'], source=(run['ordinal'],), run_id=run_id, now=now)
+
+    # Start a worker.
+
+    def _pool(self):
+        """Signed-in providers that can run a template and are not resting."""
+        with self.store.read_snapshot() as db:
+            resting = {row[0] for row in db.execute('SELECT provider FROM provider_cooldowns WHERE retry_at>?', (self.clock(),))}
+        return [e for e in self.providers() if e['provider'] in templates.PROVIDERS and e['provider'] not in resting]
+
+    def _start(self, item, work, checks, step):
+        template = next(t for t in self.templates if t.name == step.template)
+        pool = [e for e in self._pool() if e['provider'] != step.avoid_provider]
+        if not pool and template.returns not in ('verdict', 'security') and template.model != 'other':
+            pool = self._pool()  # For a build another provider is only a preference.
+        missing = ()
+        for entry in pool:
+            missing = templates.preflight(template, entry['provider'], templates.image_facts(
+                self.containers.image_facts(entry['provider'], entry['model'])))
+            if not missing:
+                break
+        if not pool:
+            return
+        if missing:
+            self._problem(work.id, ProblemNext('missing:' + ','.join(sorted(m.name for m in missing)),
+                                               'The worker image does not have what this work needs.'))
+            return
+        slot = self._slot()
+        if slot is None or not self.containers.room(entry['provider'], entry['model']):
+            return
+        base, findings = work.base_oid, step.findings
+        if template.returns not in ('verdict', 'security'):
+            base = observe.base_tip(self.github, item, work.base_branch)
+            if template.returns == 'change' and work.head_oid and not self.github.contains(item, base, work.head_oid):
+                note = observe.merge_base(work, base)
+                findings = (note, *(f for f in findings if f != note))
+        with self.store.write() as db:
+            run = works.start_run(db, work.id, version=work.version, template=template, provider=entry['provider'],
+                                  model=entry['model'], input_oid=work.head_oid or base, base_oid=base, slot=slot,
+                                  container='forge-job-' + str(uuid.uuid4()), counts=step.counts, now=self.clock())
+            results = [c for c in checks if c.name in ('tests', 'mac') and (c.commit_oid, c.base_oid, c.scope_hash)
+                       == (run.input_oid, run.base_oid, run.scope_hash)]
+            self.containers.captures.begin(run.id, template, templates.launch(work, run, findings, results, self.templates))
+        self.containers.step(run.id)
+
+    def _slot(self):
+        with self.store.read_snapshot() as db:
+            taken = {row[0] for row in db.execute('SELECT slot FROM leases WHERE released_at IS NULL UNION SELECT slot FROM auxiliary_leases')}
+        return next((slot for slot in (f'build-{n + 1}' for n in range(self.config()['slots']['build'])) if slot not in taken), None)
+
+    # Merge, and tell people.
+
+    def _merge(self, work):
+        config = self.config()
+        if not config['merge_enabled'] or config['human_required'] or merge_mode(config, work.repository_id) != 'auto':
+            self.effects.summarize(work.id)
+            return
+        if self.effects.merge(work.id, lambda: self._look_again(work.id)) == 'refused':
+            self._problem(work.id, ProblemNext('refused:' + work.id, 'GitHub refuses to merge this pull request.'))
+
+    def _look_again(self, work_id):
+        work = self._read(work_id)[0]
+        item = dict(repo=work.repository, repo_id=work.repository_id)
+        self._read_issues(item, work)
+        self._read_checks(item, work, self.github.pr(item, work.pull_number))
+
+    def show(self, work_id):
+        """Checks and the status comment. What fails here is tried again and never holds up the Work."""
+        snapshot = self._snapshot()
+        work = next(w for w in snapshot.works if w.id == work_id)
+        if work.state == 'finished' and self.clock() - work.moved_at > STATUS_SECONDS:
+            return
+        shown = next(w for w in board.board(snapshot)['works'] if w['id'] == work_id)
+        public = self.repositories[work.repository_id].get('private') is not True
+        with self.store.write() as db:
+            announce(db, work, [c for c in snapshot.checks if c.work_id == work_id], self.clock(),
+                     status=status.text(shown, public=public) if work.state != 'planned' or work.approved else None)
+        self.effects.flush(work_id)

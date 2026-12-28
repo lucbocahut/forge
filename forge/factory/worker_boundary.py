@@ -30,12 +30,13 @@ class BoundarySpec:
 
 class WorkerBoundary:
     def __init__(self, call, *, image, uplink='forge-uplink', work_bytes=8*1024**3,
-                 registry_directory=None, provider_directory=None):
+                 registry_directory=None, provider_directory=None, packages=True):
         if not isinstance(image,str) or not re.fullmatch(r'(?:sha256:|[^\s]+@sha256:)[0-9a-f]{64}',image) or type(work_bytes) is not int or not 16*1024**2 <= work_bytes <= 64*1024**3:
             raise ValueError('worker volume requires a bounded byte quota')
         self.call, self.image, self.uplink, self.work_bytes = call, image, uplink, work_bytes
         self.registry_directory = registry_directory
         self.provider_directory = provider_directory
+        self.packages = packages
 
     @staticmethod
     def identity(job):
@@ -171,7 +172,10 @@ class WorkerBoundary:
                 user=f'{os.geteuid()}:{os.getegid()}')
         gateway_command, gateway_mounts = ['/opt/forge/gateway.py'], []
         gateway_aliases = ['forge-egress','forge-registry']
-        if self.registry_directory is not None:
+        if not self.packages:
+            gateway_command += ['--no-registry']
+            gateway_aliases = ['forge-egress']
+        elif self.registry_directory is not None:
             directory = self.directory(self.registry_directory)
             gateway_command += ['--registry-socket', '/registry/registry.sock']
             gateway_mounts = ['type=bind,source='+directory+',target=/registry,readonly']
