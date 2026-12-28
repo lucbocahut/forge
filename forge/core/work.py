@@ -21,6 +21,7 @@ COUNTERS = {'builds': ('builds_used', t.MAX_BUILDS), 'faults': ('faults_used', t
 WRITERS = ('admin', 'maintain', 'write')
 JUDGES = {'review': 'verdict', 'security': 'security'}  # Check -> what its Run returns.
 FINISHED_SHOWN = 50
+FOREIGN_MERGE = 'foreign-merge:'  # Problem key: a bot merged without Forge.
 
 
 def _require(ok, code, message):
@@ -102,7 +103,7 @@ def _check(row):
 
 def _work(db, row):
     needs = tuple(json.loads(row['needs_json']))
-    return t.Work(**_plain(row, 'moved_why'), needs=needs, required=required_checks(needs),
+    return t.Work(**_plain(row, 'moved_why', 'merge_oid'), needs=needs, required=required_checks(needs),
                   issues=tuple(t.Issue(*issue) for issue in db.execute(
                       'SELECT number,title,body,text_hash,latest_hash,seen_hash,latest_title,latest_body '
                       'FROM work_issues WHERE work_id=? ORDER BY number', (row['id'],))),
@@ -529,18 +530,34 @@ def observe_issue(db, repository_id, number, *, title, body, closed, now):
         if work.ask and work.ask.issue_texts and not changed_issues(work):
             _move(db, work, work.back_to, 'The issue shows the approved text again', now, ask_json=None, back_to=None)
             work = get(db, work.id)
-    if not _merge_sent(db, work.id) and not db.execute(
+    foreign = (work.problem_key or '').startswith(FOREIGN_MERGE)
+    if not foreign and not _merge_sent(db, work.id) and not db.execute(
             'SELECT 1 FROM work_issues WHERE work_id=? AND closed=0', (work.id,)).fetchone():
         _finish(db, work, 'dropped', 'All its issues were closed', now)
     return work.id
 
 
-def merged(db, work_id, *, head_oid, now):
-    """A fresh read of GitHub shows this exact head merged."""
+def merged(db, work_id, *, pull_number, head_oid, merge_oid, person, person_type, now):
+    """A fresh read of GitHub shows this Work's pull request merged -> True.
+
+    `person` and `person_type` are GitHub's `merged_by`. A person may merge in any
+    open state. A bot's merge counts only when Forge sent it, for this head;
+    otherwise the Work gets a problem -> False.
+    """
     work = get(db, work_id)
-    _require(work.state == 'checking' and head_oid and work.head_oid == head_oid, 'not_checking',
-             'GitHub merged something other than the commit being checked')
-    _finish(db, work, 'merged', 'GitHub shows the merge', now)
+    _require(work.state != 'finished', 'finished', 'This Work is finished')
+    _require(pull_number and work.pull_number == pull_number and merge_oid and person, 'not_merged',
+             "This does not show the merge of this Work's pull request")
+    if person_type == 'User':
+        why = f'merged by {person} on GitHub'
+    elif _merge_sent(db, work_id) and work.state == 'checking' and head_oid == work.head_oid:
+        why = 'GitHub shows the merge'
+    else:
+        set_problem(db, work_id, version=work.version, key=FOREIGN_MERGE + work_id,
+                    text='Another program merged this pull request without Forge.')
+        return False
+    _finish(db, work, 'merged', why, now, merge_oid=merge_oid)
+    return True
 
 
 def drop(db, work_id, *, version, why, now):
@@ -548,13 +565,14 @@ def drop(db, work_id, *, version, why, now):
     _finish(db, _open(db, work_id, version), 'dropped', why, now)
 
 
-def _finish(db, work, outcome, why, now):
+def _finish(db, work, outcome, why, now, **fields):
     _require(outcome == 'merged' or not _merge_sent(db, work.id), 'merge_sent', 'A merge may already have happened')
     run = _live_run(db, work.id)
     if run:
         end_run(db, run['id'], fence=run['fence'], ending='stopped', now=now,
                 minutes=min(run['minutes_reserved'], max(0, now - run['started_at']) / 60))
-    _move(db, work, 'finished', why, now, outcome=outcome, ask_json=None, back_to=None, problem=None, problem_key=None)
+    _move(db, work, 'finished', why, now, outcome=outcome, ask_json=None, back_to=None, problem=None, problem_key=None,
+          **fields)
 
 
 def intend(db, work_id, *, key, kind, payload, now):
