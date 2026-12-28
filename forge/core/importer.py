@@ -11,7 +11,7 @@ from ..store import db as storage
 from ..store.canonical import _json
 from ..store.db import Store, StoreError
 from ..store.runtime import read_marker
-from .store import create
+from .store import create_locked, maintenance
 
 # Table -> which rows. Only what still counts today; columns are copied by name.
 KEPT = {
@@ -33,21 +33,25 @@ KEPT = {
 
 
 def import_old(root):
-    """Make the new store from the installation's old one -> CoreStore."""
+    """Make the new store from the installation's old one -> CoreStore.
+
+    Nothing may run meanwhile: the lock is held from before the first read.
+    """
     root = Path(root).absolute()
-    found = read_marker(root / 'state/storage')
-    if found is None:
-        raise StoreError('runtime_unselected', 'There is no old store to import')
-    _, directory, instance_id = found[0]
-    old = Store(directory)  # Not Store.open: that opens the database for writing.
-    with old.read_snapshot() as source:
-        metadata = dict(source.execute('SELECT key,value FROM store_metadata'))
-        if (metadata.get('runtime_root'), metadata.get('runtime_active')) != (str(root), 'true') \
-                or metadata.get('import_only') == 'true':
-            raise StoreError('runtime_inactive', 'The old store is not in use by this installation')
-        if old.instance_id != instance_id:
-            raise StoreError('instance_mismatch', 'The old store does not belong to this installation')
-        return create(root, instance_id=instance_id, fill=lambda new: _copy(source, old.root, new))
+    with maintenance(root):
+        found = read_marker(root / 'state/storage')
+        if found is None:
+            raise StoreError('runtime_unselected', 'There is no old store to import')
+        _, directory, instance_id = found[0]
+        old = Store(directory)  # Not Store.open: that opens the database for writing.
+        with old.read_snapshot() as source:
+            metadata = dict(source.execute('SELECT key,value FROM store_metadata'))
+            if (metadata.get('runtime_root'), metadata.get('runtime_active')) != (str(root), 'true') \
+                    or metadata.get('import_only') == 'true':
+                raise StoreError('runtime_inactive', 'The old store is not in use by this installation')
+            if old.instance_id != instance_id:
+                raise StoreError('instance_mismatch', 'The old store does not belong to this installation')
+            return create_locked(root, instance_id=instance_id, fill=lambda new: _copy(source, old.root, new))
 
 
 def _copy(source, directory, new):
@@ -61,20 +65,24 @@ def _copy(source, directory, new):
                     values['settings_json'] = _json({**json.loads(values['settings_json']), '_probe_execution_ids': []})
                 target.execute(f"INSERT INTO {table}({','.join(values)}) VALUES({','.join('?' * len(values))})",
                                tuple(values.values()))
-    for reference, digest in source.execute('SELECT credential_ref,credential_digest FROM operator_auth_configuration'):
+    # Only sign-in records the digest of its file; another file must at least be there.
+    secrets = {row[0]: None for row in source.execute(
+        'SELECT credential_ref FROM configuration WHERE active=1 AND credential_ref IS NOT NULL')}
+    secrets.update(map(tuple, source.execute('SELECT credential_ref,credential_digest FROM operator_auth_configuration')))
+    for reference, digest in secrets.items():
         _secret(directory, new.root, reference, digest)
 
 
 def _secret(old, new, reference, digest):
     path = old / reference
-    if path.parent != old / 'credentials' or path.suffix != '.secret':
-        raise StoreError('secret_invalid', 'The sign-in secret is not where it should be')
+    if path.parent != old / 'credentials':
+        raise StoreError('secret_invalid', 'A secret is not where it should be')
     storage._private(path.parent, directory=True)
     storage._private(path)
     raw = path.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != digest:
+    if digest is not None and hashlib.sha256(raw).hexdigest() != digest:
         raise StoreError('secret_invalid', 'The sign-in secret does not match its record')
-    (new / 'credentials').mkdir(mode=0o700)
+    (new / 'credentials').mkdir(mode=0o700, exist_ok=True)
     storage._new_file(new / reference, raw)
     storage._fsync_directory(new / 'credentials')
     storage._fsync_directory(new)

@@ -14,7 +14,7 @@ class Actor:
 
 def is_person(actor):
     """A GitHub user with write access, never a bot; or the signed-in operator."""
-    if not isinstance(actor.login, str) or not actor.login:
+    if not isinstance(actor, Actor) or not isinstance(actor.login, str) or not actor.login:
         return False
     if actor.source == 'operator':
         return True

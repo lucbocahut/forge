@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from forge.core import store as core
+from forge.factory.control import ControllerBusy, controller_lock
 from forge.store import runtime
 from forge.store.db import Store, StoreError
 from forge.store.fresh import initialize
@@ -22,7 +23,7 @@ class CoreStoreTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, code)
 
     def names(self):
-        return {str(path.relative_to(self.root)) for path in self.root.rglob('*')} - {'.migration-host.lock'}
+        return {str(path.relative_to(self.root)) for path in self.root.rglob('*')} - {'.migration-host.lock', 'state-supervisor.lock'}
 
     def test_both_versions_find_their_own_store(self):
         old = initialize(self.root)
@@ -66,19 +67,41 @@ class CoreStoreTests(unittest.TestCase):
             self.assertEqual(self.names(), {'state'})
         core.create(self.root)
 
-    def test_a_power_cut_before_selection_is_made_good_but_work_is_kept(self):
+    def test_a_failed_sync_after_selection_leaves_nothing(self):
+        real = core.storage._fsync_directory
+        def fsync(path):
+            if (Path(path) / 'storage-v2').exists():
+                raise OSError('full')
+            real(path)
+        with patch.object(core.storage, '_fsync_directory', fsync), self.assertRaises(OSError):
+            core.create(self.root)
+        self.assertEqual(self.names(), set())
+
+    def test_an_unselected_store_is_never_touched(self):
         new = core.create(self.root)
+        with new.write() as db:
+            db.execute("INSERT INTO configuration VALUES('runtime.json','instance',1,1,'{}',NULL,1)")
         (self.root / 'state/storage-v2').unlink()
-        (self.root / '.core-sqlite-left').mkdir()
-        again = core.create(self.root)
-        self.assertNotEqual(again.instance_id, new.instance_id)
-        self.assertFalse((self.root / '.core-sqlite-left').exists())
-        with again.write() as db:
-            db.execute("INSERT INTO repositories VALUES(7,'owner/project',1)")
-            db.execute("INSERT INTO works(id,repository_id,goal,risk,state,scope_hash,base_branch,position,created_at,"
-                       "moved_at,moved_why) VALUES('w',7,'G','low','planned',?,'main',1,1,1,'Planned')", ('0' * 64,))
-        (self.root / 'state/storage-v2').unlink()
+        before = self.names()
         self.assert_code('store_exists', core.create, self.root)
+        self.assertEqual(self.names(), before)
+
+    def test_only_a_staging_folder_with_our_mark_is_removed(self):
+        for name in ('ours', 'theirs'):
+            (self.root / ('.core-sqlite-' + name)).mkdir()
+        (self.root / '.core-sqlite-ours/.staging').touch()
+        core.create(self.root)
+        self.assertEqual({path.name for path in self.root.glob('.core-*')}, {'.core-sqlite-theirs'})
+        self.assertFalse((self.root / 'sqlite-v2/.staging').exists())
+
+    def test_it_waits_for_a_stopped_supervisor(self):
+        with controller_lock(self.root), self.assertRaises(ControllerBusy):
+            core.create(self.root)
+        self.assertEqual(self.names(), set())
+
+    def test_every_connection_guards_replaced_rows(self):
+        with core.create(self.root).write() as db:
+            self.assertEqual(db.execute('PRAGMA recursive_triggers').fetchone()[0], 1)
 
 
 if __name__ == '__main__':
