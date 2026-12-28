@@ -1,8 +1,12 @@
 """Writing to GitHub: behaviors 5 and 16 to 27 of the safety list."""
+from contextlib import contextmanager
+from dataclasses import replace
 import unittest
+from unittest import mock
 
 from forge.core import work as works
-from forge.core.github_effects import announce
+from forge.core.github_effects import announce, owned
+from forge.core.types import RunNext, WaitNext
 from forge.factory.github import GitHubUnavailable
 from forge.publication_artifacts import PublicationClaim
 from tests.core_fixture import BOT, CoreCase
@@ -88,6 +92,32 @@ class PublishTests(CoreCase):
         self.assertNotEqual(self.push(run.id), 'published')
         self.assertEqual((self.work().state, self.last().published_oid), ('building', None))
 
+    def test_18_opening_a_refused_publication_again_never_undoes_a_newer_step(self):
+        run = self.built()
+        self.hub.refuse['/git/commits'] = 403
+        self.assertEqual(self.push(run.id)['code'], 'publication_refused')
+        publications = self.effects.publications
+        intent = self.sql('SELECT id FROM publication_intents')[0][0]
+        stale = publications.get(intent)
+        publications.reopen(intent)
+        publications.claim_step(intent, 'commit')
+        with mock.patch.object(publications, 'get', lambda identifier: stale):
+            publications.reopen(intent)
+        self.assertEqual(self.sql("SELECT status FROM publication_steps WHERE key='commit'"), [('sending',)])
+
+    def test_a_pull_request_shows_nothing_a_worker_wrote(self):
+        """See also the loop: it hands over fixed sentences only."""
+        self.next = lambda work, runs, *_: RunNext('builder') if not runs else WaitNext('')
+        self.hub.issue_row(1)
+        self.engine.tick()
+        self.finish_build(self.last())
+        for _ in range(6):
+            self.now += 31
+            self.engine.tick()
+        self.assertNotIn('It is done.', self.hub.pull['body'])
+        self.assertIn('Add alerts', self.hub.pull['body'])
+        self.assertIn('Closes #1', self.hub.pull['body'])
+
     def test_a_changed_request_is_not_published(self):
         run = self.built()
         self.do(works.observe_issue, 1, 1, title='Add alerts', body='Something else.', closed=False, now=self.now)
@@ -97,14 +127,20 @@ class PublishTests(CoreCase):
 
 
 class AnnounceTests(CoreCase):
+    status = None
+
     def announce(self, status=None):
+        self.status = status or self.status
         with self.store.write() as db:
             announce(db, self.work(), self.snapshot().checks, self.now, status=status)
+
+    def flush(self):
+        self.effects.flush(self.work().id, lambda public: self.status)
 
     def settle(self, visits=6):
         for _ in range(visits):
             try:
-                self.effects.flush(self.work().id)
+                self.flush()
             except GitHubUnavailable:
                 pass
             self.now += 1000
@@ -153,17 +189,43 @@ class AnnounceTests(CoreCase):
         self.hub.pages = lambda role, item, path, *a, **k: [] if hidden[0] and path.endswith('/comments') else call(role, item, path, *a, **k)
         self.announce('First')
         with self.assertRaises(GitHubUnavailable):
-            self.effects.flush(self.work().id)
+            self.flush()
         self.announce('Second')  # A new text is no reason to hurry either.
         for _ in range(4):
             self.now += 60
-            self.effects.flush(self.work().id)
+            self.flush()
         self.assertEqual(self.hub.count('comments'), 1)
         hidden[0] = False
         self.now += 60
-        self.effects.flush(self.work().id)
+        self.flush()
         self.assertEqual((len(self.hub.comments), self.hub.count('comments', 'PATCH')), (1, 1))
         self.assertTrue(self.hub.comments[0]['body'].startswith('Second'))
+
+    def test_the_text_is_made_for_who_can_read_it_right_now(self):
+        self.approve()
+        texts = {True: 'For everyone', False: 'SECRET'}
+        self.announce(texts[False])
+        for private in (False, None):
+            self.hub.private = private
+            self.effects.flush(self.work().id, texts.get)
+            self.assertTrue(self.hub.comments[0]['body'].startswith('For everyone'))
+        self.assertNotIn('SECRET', str(self.hub.writes))
+
+    def test_nothing_is_written_about_a_pull_request_forge_did_not_open(self):
+        self.published()
+        self.judge('reviewer')
+        self.announce('First')
+        with mock.patch('forge.core.github_effects.owned', lambda db, work: False):
+            self.hub.writes.clear()
+            self.flush()
+            self.assertEqual(self.hub.writes, [])
+
+    def test_only_a_receipt_of_forge_makes_a_pull_request_its_own(self):
+        work = self.published()
+        with self.store.read_snapshot() as db:
+            self.assertTrue(owned(db, work))
+            for wrong in (dict(pull_number=8), dict(branch='other'), dict(repository_id=2), dict(id='other')):
+                self.assertFalse(owned(db, replace(work, **wrong)), wrong)
 
     def test_22_a_marker_someone_else_wrote_is_not_ours(self):
         self.approve()
@@ -184,7 +246,7 @@ class AnnounceTests(CoreCase):
 
 class MergeTests(CoreCase):
     def merge(self, refresh=lambda: None):
-        return self.effects.merge(self.work().id, refresh)
+        return self.effects.merge(self.work().id, lambda: refresh() is None)
 
     def effect(self):
         return self.sql("SELECT status,attempts FROM effects WHERE kind='merge'")[0]
@@ -277,11 +339,65 @@ class MergeTests(CoreCase):
         self.hub.merged = lambda login, kind: None
         self.merge()
         self.hub.pull['state'] = 'closed'
+        self.now += 590
+        self.assertEqual(self.merge(), 'waiting')  # Too early: the request may still arrive.
+        self.now += 10
         self.assertEqual(self.merge(), 'gone')
         self.assertEqual(self.effect()[0], 'refused')
         self.hub.pull['state'] = 'open'
         self.assertEqual(self.merge(), 'refused')  # Never sent again, even when it is opened again.
         self.assertEqual(self.hub.count('/merge'), 1)
+
+    def test_24_waiting_for_the_store_uses_up_the_permission(self):
+        self.judged()
+        write = self.store.write
+
+        @contextmanager
+        def slow(*args, **values):
+            with write(*args, **values) as db:
+                if self.late:
+                    self.now, self.late = self.now + 60, False
+                yield db
+
+        def arm():
+            self.late = True
+        self.late, self.store.write = False, slow
+        self.assertEqual(self.merge(arm), 'changed')
+        self.assertEqual(self.hub.count('/merge'), 0)
+
+    def test_24_a_permission_that_ends_after_the_claim_is_not_used(self):
+        self.judged()
+        claim = works.claim_merge
+
+        def slow(db, effect_id, **values):
+            target = claim(db, effect_id, **values)
+            self.now += 60
+            return target
+        with mock.patch.object(works, 'claim_merge', slow):
+            self.assertEqual(self.merge(), 'changed')
+        self.assertEqual((self.hub.count('/merge'), self.effect()[0]), (0, 'refused'))
+
+    def test_25_another_branch_with_the_same_commit_is_not_ours(self):
+        work = self.judged()
+        self.hub.refs['theirs'] = work.head_oid
+        self.hub.pull['head']['ref'] = 'theirs'
+        self.assertEqual(self.merge(), 'changed')
+        self.hub.merged('octo', 'User')
+        self.assertFalse(self.effects.observe_merged(work, self.hub.pr(dict(repo_id=1), 7)))
+        self.assertEqual(self.hub.count('/merge'), 0)
+
+    def test_a_pull_request_without_a_receipt_is_never_merged(self):
+        self.judged()
+        with mock.patch('forge.core.github_effects.owned', lambda db, work: False):
+            self.assertEqual(self.merge(), 'changed')
+            self.assertFalse(self.effects.summarize(self.work().id, lambda: True))
+        self.assertEqual((self.hub.count('/merge'), self.hub.checks), (0, []))
+
+    def test_no_success_is_shown_before_the_checks_are_read_again(self):
+        self.judged()
+        self.assertEqual(self.effects.merge(self.work().id, lambda: False), 'changed')
+        self.assertFalse(self.effects.summarize(self.work().id, lambda: False))
+        self.assertEqual(self.hub.checks, [])
 
     def test_a_refused_merge_is_tried_again_a_few_times_only(self):
         self.judged()
@@ -305,7 +421,7 @@ class MergeTests(CoreCase):
 
     def test_where_a_person_merges_only_the_summary_is_posted(self):
         self.judged()
-        self.effects.summarize(self.work().id)
+        self.assertTrue(self.effects.summarize(self.work().id, lambda: True))
         self.assertEqual((len(self.hub.checks), self.hub.count('/merge')), (1, 0))
 
 

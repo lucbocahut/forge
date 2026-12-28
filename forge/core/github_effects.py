@@ -24,17 +24,44 @@ from ..store.runtime import writable
 from . import observe, work as works
 from .containers import exclusive
 
-UNSETTLED = ('sent', 'uncertain')
 PERMIT_SECONDS = 60      # How old the last look at GitHub may be when a merge is sent.
 RETRY_SECONDS, RETRY_CAP = 30, 900
 MAX_REFUSALS = 3
 COMMENT_SECONDS = 300    # Longer than any request can live: only then is a comment that is not listed not there.
+RETIRE_SECONDS = 600     # No request of ours lives this long: only then can a merge be proven not to happen.
 UNCERTAIN_SECONDS = 900  # After this, an unclear merge is a problem for Forge.
 REFUSED = frozenset({400, 401, 403, 404, 405, 409, 422})  # GitHub said no to exactly this request.
 ROLES = {'review': 'review', 'security': 'audit'}         # The check names repositories already require.
 # A finding is for the next builder. It is not published: the repository may be public.
 SUMMARIES = {'pass': 'Passed.', 'changes': 'Changes are needed. Forge has the details.', 'ask': 'A person decides about this on the Forge board.'}
 CONCLUSIONS = {'pass': 'success', 'changes': 'failure', 'ask': 'action_required'}
+
+
+MODES = ('running', 'paused', 'draining')
+
+
+class Paused(TransitionError):
+    """Forge was told to start or send nothing. That is no failure."""
+
+
+def mode_in(db):
+    row = db.execute("SELECT cursor FROM runtime_controls WHERE name='engine'").fetchone()
+    return row[0] if row and row[0] in MODES else 'paused'
+
+
+def admit(db, begun=False):
+    """Call it in the transaction that saves a Run or claims an effect. Draining still finishes what has `begun`."""
+    mode = mode_in(db)
+    if mode == 'paused' or mode == 'draining' and not begun:
+        raise Paused(mode)
+
+
+def owned(db, work):
+    """Whether Forge's own publication receipt names the pull request of this Work."""
+    rows = db.execute('SELECT r.receipt_json FROM publication_receipts r JOIN publication_intents i ON i.id=r.intent_id '
+                      'WHERE i.unit_id=?', (work.id,))
+    return any(tuple(map(json.loads(row[0]).get, ('repository_id', 'branch', 'pull_number')))
+               == (work.repository_id, work.branch, work.pull_number) for row in rows)
 
 
 # What a Work should show on GitHub.
@@ -44,7 +71,7 @@ def announce(db, work, checks, now, *, status=None):
 
     `status` is the text from status.text(). The store sends only the newest one.
     """
-    for check in checks:
+    for check in checks if owned(db, work) else ():
         if (check.name in ROLES and check.verdict in CONCLUSIONS and work.pull_number
                 and (check.commit_oid, check.base_oid, check.scope_hash) == (work.head_oid, work.base_oid, work.scope_hash)):
             marker = f'{work.id}:{check.name}:{check.commit_oid}:{check.base_oid}:{check.scope_hash[:12]}'
@@ -66,6 +93,7 @@ class Publications(PublicationSteps):
     """Which Run may publish, and exactly what. The steps themselves are inherited."""
 
     def _ready(self, db, row):
+        admit(db, begun=True)
         run = db.execute('SELECT r.*, l.released_at FROM runs r JOIN leases l ON l.run_id=r.id WHERE r.id=?',
                          (row['job_id'],)).fetchone()
         work = works.get(db, row['unit_id'])
@@ -82,6 +110,7 @@ class Publications(PublicationSteps):
         row = dict(job_id=run_id, unit_id=command.unit_id, execution_fence=execution_fence)
         with self.store.write() as db:
             writable(db)
+            admit(db)
             self._ready(db, row)
             run = db.execute('SELECT output_oid FROM runs WHERE id=?', (run_id,)).fetchone()
             source = db.execute('SELECT source_digest FROM mirror_job_inputs WHERE job_id=?', (run_id,)).fetchone()
@@ -103,19 +132,24 @@ class Publications(PublicationSteps):
         return {'intent_id': identifier}
 
     def reopen(self, identifier):
-        """The fault is fixed: try what GitHub refused once more. A commit that may have been sent stays closed."""
+        """The fault is fixed: try what GitHub refused once more. A commit that may have been sent stays closed.
+
+        Nothing changes when this publication moved on since it was read.
+        """
         intent = self.get(identifier)
         claim = intent['claim'] or {}
         if intent['status'] != 'blocked' or claim.get('code') == 'publication_uncertain' and claim.get('step') == 'commit':
             return
         with self.store.write() as db:
             writable(db)
+            admit(db, begun=True)
+            if not db.execute("UPDATE publication_intents SET status='pending',claim_json=NULL,version=version+1,updated_at=? "
+                              "WHERE id=? AND status='blocked' AND version=?", (self.clock(), identifier, intent['version'])).rowcount:
+                return
             db.execute("UPDATE publication_steps SET status=CASE WHEN ?='publication_refused' THEN 'refused' ELSE status END,"
                        'retry_at=NULL,uncertain_since=NULL,escalation_at=NULL,updated_at=? '
                        "WHERE intent_id=? AND key=? AND status!='confirmed'",
                        (claim.get('code'), self.clock(), identifier, claim.get('step')))
-            db.execute("UPDATE publication_intents SET status='pending',claim_json=NULL,version=version+1,updated_at=? WHERE id=?",
-                       (self.clock(), identifier))
 
 
 class Builds:
@@ -176,10 +210,11 @@ class GitHubEffects:
 
     def publish(self, run_id, report):
         """One pass -> 'published', 'pending', or the claim (a dict) that stopped it."""
-        with self.store.read_snapshot() as db:
-            intent = db.execute('SELECT id,status FROM publication_intents WHERE job_id=?', (run_id,)).fetchone()
-        if intent and intent['status'] == 'blocked':
-            self.publications.reopen(intent['id'])
+        with self.lock():
+            with self.store.read_snapshot() as db:
+                intent = db.execute('SELECT id,status FROM publication_intents WHERE job_id=?', (run_id,)).fetchone()
+            if intent and intent['status'] == 'blocked':
+                self.publications.reopen(intent['id'])
         result = self.runtime.ensure(self.runtime.jobs.job(run_id), report)
         if result['status'] == 'blocked':
             return result['claim']
@@ -189,6 +224,8 @@ class GitHubEffects:
         with self.store.read_snapshot() as db:
             work = works.get(db, db.execute('SELECT work_id FROM runs WHERE id=?', (run_id,)).fetchone()[0])
         pr = self.github.pr(dict(repo=work.repository, repo_id=work.repository_id), receipt['pull_number'])
+        if (pr.get('head') or {}).get('ref') != receipt['branch']:
+            raise GitHubUnavailable('The pull request is not on the branch that was published')
         with self.store.write() as db:
             works.published(db, work.id, version=work.version, branch=receipt['branch'], pull_number=receipt['pull_number'],
                             head_oid=receipt['head_oid'], base_oid=receipt['base_oid'],
@@ -197,14 +234,25 @@ class GitHubEffects:
 
     # The comment and the checks.
 
-    def flush(self, work_id):
-        """Send what is due for one Work. An effect that stays unclear is tried again later, more slowly."""
+    def recover(self):
+        """At a start nobody is sending. What was being sent when Forge died may have arrived."""
+        with self.lock(), self.store.write() as db:
+            writable(db)
+            db.execute("UPDATE effects SET status='uncertain' WHERE status='sent'")
+
+    def flush(self, work_id, render):
+        """Send what is due for one Work. An effect that stays unclear is tried again later, more slowly.
+
+        `render(public)` makes the text of the status comment, once it is known who can read it.
+        """
         with self.lock():
             with self.store.read_snapshot() as db:
                 rows = [dict(row) for row in db.execute(
                     "SELECT * FROM effects WHERE work_id=? AND kind IN ('comment','check') "
                     "AND status IN ('intended','sent','uncertain') ORDER BY rowid", (work_id,))]
-            work, _ = self._read(work_id)
+                work = works.get(db, work_id)
+                if work.pull_number and not owned(db, work):
+                    return  # Not a pull request of Forge.
             item = dict(repo=work.repository, repo_id=work.repository_id)
             newest = {self._subject(row): row['id'] for row in rows}
             for row in rows:
@@ -214,7 +262,7 @@ class GitHubEffects:
                 elif not row['attempts'] or self.clock() >= row['updated_at'] + min(
                         RETRY_CAP, RETRY_SECONDS * 2 ** min(row['attempts'] - 1, 10)):
                     if row['kind'] == 'comment':
-                        self._comment(work, item, row['id'])
+                        self._comment(work, item, render)
                         continue
                     self._count(row['id'])
                     with self._unclear(row['id']):
@@ -238,6 +286,7 @@ class GitHubEffects:
         """Before the request leaves: count it, and remember that it may have arrived."""
         with self.store.write() as db:
             writable(db)
+            admit(db, begun=True)
             db.execute("UPDATE effects SET status='sent',attempts=attempts+1,updated_at=? WHERE id=?", (self.clock(), effect_id))
 
     def _settle(self, effect_id, status, remote_id=None):
@@ -245,7 +294,15 @@ class GitHubEffects:
             db.execute('UPDATE effects SET status=?,remote_id=?,updated_at=? WHERE id=?',
                        (status, None if remote_id is None else str(remote_id), self.clock(), effect_id))
 
-    def _comment(self, work, item, effect_id):
+    def _public(self, item):
+        """Read right before sending. Whatever is not clearly private is public."""
+        try:
+            value = self.github.call('controller', item, 'GET', '')
+        except (GitHubUnavailable, RequestBudgetExhausted):
+            return True
+        return value.get('id') != item['repo_id'] or value.get('private') is not True
+
+    def _comment(self, work, item, render):
         """One comment per Work: found by its marker, written by Forge itself, and edited from then on."""
         path, marker = f'/issues/{work.issues[0].number}/comments', f'<!-- forge-status {work.id} -->'
         logins, asked_at = set(self.github.publishers('controller')), self.clock()
@@ -253,9 +310,11 @@ class GitHubEffects:
         def found():
             return next((c for c in self.github.pages('controller', item, path)
                          if marker in (c.get('body') or '') and (c.get('user') or {}).get('login') in logins), None)
-        mine = found()
+        mine, now_text = found(), render(self._public(item))
         with self.store.write() as db:
             writable(db)
+            admit(db, begun=True)
+            works.show_status(db, work.id, body=now_text, now=self.clock())
             # Any earlier text counts: its request may still be on its way.
             sent_at = db.execute("SELECT max(updated_at) FROM effects WHERE work_id=? AND kind='comment' AND attempts>0",
                                  (work.id,)).fetchone()[0]
@@ -263,9 +322,10 @@ class GitHubEffects:
             if mine is None and known is None and sent_at is not None and asked_at < sent_at + COMMENT_SECONDS:
                 return
             claimed = works.claim_status(db, work.id, found=mine and mine['id'], now=self.clock())
-        if claimed is None:
-            return
-        revision, text, known = claimed
+            if claimed is None:
+                return
+            revision, text, known = claimed
+            effect_id = db.execute('SELECT id FROM effects WHERE key=?', (f'status:{work.id}:{revision}',)).fetchone()[0]
         body = text + '\n\n' + marker
         with self._unclear(effect_id):
             if known is None:
@@ -294,6 +354,7 @@ class GitHubEffects:
     @staticmethod
     def _pull_is(work, pr, head):
         return (pr.get('number') == work.pull_number and (pr.get('head') or {}).get('sha') == head
+                and pr['head'].get('ref') == work.branch
                 and ((pr.get('head') or {}).get('repo') or {}).get('id') == work.repository_id
                 and ((pr.get('base') or {}).get('repo') or {}).get('id') == work.repository_id
                 and (pr.get('base') or {}).get('ref') == work.base_branch)
@@ -316,7 +377,8 @@ class GitHubEffects:
         effect = self.unsettled_merge(work.id)
         if effect is None:
             return 'gone'
-        if pr.get('merged') is False and pr.get('number') == work.pull_number:
+        if (pr.get('merged') is False and pr.get('number') == work.pull_number
+                and self.clock() - effect['updated_at'] >= RETIRE_SECONDS):
             with self.store.write() as db:
                 if works.retire_merge(db, effect['id'], pull_number=pr['number'], head_oid=(pr.get('head') or {}).get('sha'),
                                       state=pr.get('state'), merged=False, now=self.clock()):
@@ -333,8 +395,9 @@ class GitHubEffects:
     def merge(self, work_id, refresh):
         """One try -> 'merged', 'waiting', 'changed', 'refused' or 'stuck'.
 
-        `refresh()` reads issues and checks from GitHub into the store again.
-        It runs right before the request, and so does the last read of the pull request.
+        `refresh()` reads issues and checks from GitHub into the store again, and says
+        whether GitHub still shows every check as passed. The last read of the pull
+        request follows right before the request.
         """
         with self.lock():
             work, checks = self._read(work_id)
@@ -344,6 +407,8 @@ class GitHubEffects:
                 return self.settle_merge(work, pr)
             if self.observe_merged(work, pr):
                 return 'merged'
+            if not self._owned(work):
+                return 'changed'
             state = self._mergeable(work, pr, observe.base_tip(self.github, item, work.base_branch))
             if state != 'ready':
                 return state
@@ -359,9 +424,10 @@ class GitHubEffects:
                     return 'refused'
                 if self.clock() < effect['updated_at'] + RETRY_SECONDS * 2 ** effect['attempts']:
                     return 'waiting'
-            self._summary(work, item, key)
             seen_at = self.clock()
-            refresh()
+            if not refresh() or not self._still(work):
+                return 'changed'
+            self._summary(work, item, key)
             fresh = self.github.pr(item, work.pull_number)
             if self.observe_merged(work, fresh):
                 return 'merged'
@@ -371,16 +437,31 @@ class GitHubEffects:
                 return state
             permit = dict(head=fresh['head']['sha'], base=tip, base_ref=fresh['base']['ref'], at=seen_at)
             target = self.claim_merge(effect['id'], permit)
-            return self._send_merge(work, item, effect['id'], target) if target else 'changed'
+            return self._send_merge(work, item, effect['id'], target, permit) if target else 'changed'
 
-    def summarize(self, work_id):
-        """Everything passed, but in this repository a person merges: say so with the summary check."""
-        work, checks = self._read(work_id)
-        if works.may_merge(work, checks):
+    def summarize(self, work_id, refresh):
+        """Everything passed, but in this repository a person merges: say so with the summary check -> whether it did."""
+        with self.lock():
+            work, _ = self._read(work_id)
+            if not self._owned(work) or not refresh() or not self._still(work):
+                return False
             self._summary(work, dict(repo=work.repository, repo_id=work.repository_id),
                           f'merge:{work.id}:{work.head_oid}:{work.base_oid}:{work.scope_hash[:12]}')
+            return True
+
+    def _owned(self, work):
+        with self.store.read_snapshot() as db:
+            return owned(db, work)
+
+    def _still(self, work):
+        """Whether exactly this version may still be merged, by what was just read."""
+        fresh, checks = self._read(work.id)
+        same = all(getattr(fresh, name) == getattr(work, name) for name in ('head_oid', 'base_oid', 'scope_hash'))
+        return same and works.may_merge(fresh, checks)
 
     def _summary(self, work, item, key):
+        with self.store.read_snapshot() as db:
+            admit(db)  # Whoever pauses waits for the lock before it counts as drained.
         self.github.check(item, 'controller', {'head': work.head_oid, 'pr': work.pull_number}, key, 'success',
                           'Every required check passed for this exact version.')
 
@@ -394,14 +475,15 @@ class GitHubEffects:
     def claim_merge(self, effect_id, permit):
         """The last check and the count of the attempt, in one transaction
         -> exactly what the request may name now, or None."""
-        now = self.clock()
         with self.store.write() as db:
             writable(db)
+            admit(db)
+            now = self.clock()  # Waiting for this transaction may have taken long.
             row = db.execute('SELECT e.*,w.repository_id FROM effects e JOIN works w ON w.id=e.work_id WHERE e.id=?', (effect_id,)).fetchone()
             payload = json.loads(row['payload_json'])
             other = db.execute("SELECT 1 FROM effects e JOIN works w ON w.id=e.work_id WHERE w.repository_id=? "
                                "AND e.kind='merge' AND e.status IN ('sent','uncertain')", (row['repository_id'],)).fetchone()
-            if (other or not now - PERMIT_SECONDS <= permit['at'] <= now
+            if (other or not now - PERMIT_SECONDS < permit['at'] <= now
                     or (permit['head'], permit['base']) != (payload['head_oid'], payload['base_oid'])):
                 return None
             try:
@@ -409,7 +491,10 @@ class GitHubEffects:
             except StoreError:
                 return None
 
-    def _send_merge(self, work, item, effect_id, target):
+    def _send_merge(self, work, item, effect_id, target, permit):
+        if self.clock() - permit['at'] >= PERMIT_SECONDS:
+            self._settle(effect_id, 'refused')  # It never left.
+            return 'changed'
         try:
             self.github.merge({**item, 'candidate': {'pr': target['pull_number'], 'head': target['head_oid']}})
         except (GitHubUnavailable, RequestBudgetExhausted) as error:

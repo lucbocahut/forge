@@ -334,6 +334,7 @@ class CoreCase(unittest.TestCase):
         self.room, self.next, self.pool = True, WaitNext('the test'), [dict(provider='codex', model=None), dict(provider='claude', model=None)]
         self.templates = {t.name: t for t in templates.load()}
         self.restart()
+        self.engine.set_mode('running')
 
     def restart(self):
         """Everything a process holds is new. Only the disk, Docker and GitHub stay."""

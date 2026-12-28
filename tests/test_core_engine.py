@@ -1,7 +1,11 @@
 """The loop, with recovery faked at its seam: `self.next` says what comes next."""
+import logging
 import unittest
 from unittest import mock
 
+from forge.core.github_effects import Paused
+from forge.factory.github import GitHubUnavailable
+from forge.factory.runner import RunnerError
 from forge.core import recovery, status, types as t, work as works
 from forge.core.forms import RISK_AREAS
 from forge.core.people import Actor
@@ -123,6 +127,182 @@ class LoopTests(EngineCase):
         self.docker.broken = True
         self.tick(3)
         self.assertEqual((self.last().state, len(self.snapshot().runs)), ('running', 1))
+
+
+class ReviewTests(EngineCase):
+    """What the review of the loop found."""
+
+    def test_no_text_of_an_exception_reaches_the_log(self):
+        self.hub.issue_row(1)
+        self.tick()
+        for error in (GitHubUnavailable('Authorization: SECRET'), RunnerError('SECRET'), ValueError('SECRET')):
+            def fail(*_, error=error):
+                raise error from KeyError('SECRET')
+            self.next = fail
+            with self.assertLogs('forge.core', logging.DEBUG) as logs:
+                self.engine.tick()
+            self.assertIn(type(error).__name__, '\n'.join(logs.output))
+            self.assertNotIn('SECRET', '\n'.join(logs.output))
+            self.assertFalse(any(record.exc_info for record in logs.records))
+
+    def test_a_publication_claim_is_logged_by_its_code(self):
+        self.approve()
+        run = self.begin()
+        self.containers.step(run.id)
+        self.finish_build(run)
+        self.containers.step(run.id)
+        claim = dict(code='publication_refused', message='SECRET')
+        with mock.patch.object(self.effects, 'publish', lambda *a: claim), self.assertLogs('forge.core', logging.DEBUG) as logs:
+            self.engine.tick()
+        self.assertIn('publication_refused', '\n'.join(logs.output))
+        self.assertNotIn('SECRET', '\n'.join(logs.output))
+
+    def test_one_unreadable_issue_holds_only_its_own_work(self):
+        self.hub.issue_row(1)
+        self.hub.issue_row(2, title='Other')
+        self.tick()
+        self.assertEqual(len(self.snapshot().works), 2)
+
+        def unreadable(method, path):
+            if path == '/issues/1':
+                raise GitHubUnavailable('no')
+        self.hub.on_call = unreadable
+        self.next = t.AskNext(ASK)
+        self.engine.tick()
+        self.assertEqual({w.issues[0].number: w.state for w in self.snapshot().works}, {1: 'planned', 2: 'waiting'})
+
+    def test_a_failure_that_cannot_be_saved_never_ends_the_loop(self):
+        self.hub.issue_row(1)
+        self.tick()
+
+        def fail(*_):
+            raise ValueError
+        self.next, seen = fail, []
+
+        def broken(*_, **__):
+            seen.append(1)
+            raise OSError('disk')
+        with mock.patch.object(works, 'set_problem', broken):
+            for _ in range(4):
+                self.engine.tick()
+        self.assertTrue(seen)
+
+        def tick():
+            seen.append(2)
+            if seen.count(2) == 3:
+                self.engine.stop()
+            raise OSError('disk')
+        self.engine.tick = tick
+        self.engine.run(seconds=0)
+        self.assertEqual(seen.count(2), 3)
+
+    def test_a_wait_is_measured_across_restarts(self):
+        self.room = False
+        self.hub.issue_row(1)
+        self.next = lambda work, *_: t.WaitNext('') if work.problem else t.RunNext('builder')
+        self.tick()
+        for _ in range(3):
+            self.now += 610
+            self.restart()
+            self.engine.tick()
+        self.assertEqual(self.work().problem, 'This computer has no room for another worker.')
+
+    def test_a_provider_that_rests_too_long_is_seen(self):
+        self.hub.issue_row(1)
+        self.next = lambda work, *_: t.WaitNext('problem' if work.problem else 'provider')
+        self.sql("INSERT INTO provider_cooldowns SELECT 'a'||value,value,'provider_error',?,1,NULL FROM json_each('[\"codex\",\"claude\"]')", 1e12)
+        self.tick()
+        self.assertIsNone(self.work().problem)
+        self.now += 1800
+        self.tick()
+        self.assertIn('resting', self.work().problem)
+
+    def test_a_pause_that_comes_late_still_starts_nothing(self):
+        self.hub.issue_row(1)
+        self.next = t.RunNext('builder')
+        real = self.engine._slot
+
+        def pause():
+            self.engine.set_mode('draining')
+            return real()
+        with mock.patch.object(self.engine, '_slot', pause):
+            self.tick()
+        self.assertEqual(self.snapshot().runs, ())
+
+    def test_paused_sends_nothing_to_github(self):
+        self.hub.issue_row(1)
+        self.next = t.RunNext('builder')
+        self.tick()
+        self.finish_build(self.last())
+        self.engine.set_mode('paused')
+        self.hub.writes.clear()
+        self.next = t.AskNext(ASK)
+        self.tick(4)
+        self.assertEqual(self.hub.writes, [])
+
+    def test_a_pause_that_comes_late_still_sends_nothing(self):
+        self.upto_published()
+        self.judged_checks()
+        for name, act in (('merge', lambda: self.effects.merge(self.work().id, lambda: self.engine.set_mode('paused') or True)),
+                          ('summary', lambda: self.effects.summarize(self.work().id, lambda: self.engine.set_mode('paused') or True))):
+            with self.subTest(name):
+                self.engine.set_mode('running')
+                self.hub.writes.clear()
+                with self.assertRaises(Paused):
+                    act()
+                self.assertEqual(self.hub.writes, [])
+
+    def judged_checks(self):
+        self.ran_and_passed()
+        self.judge('reviewer')
+        self.judge('security')
+
+    def test_drained_waits_for_whoever_is_sending(self):
+        self.engine.set_mode('paused')
+        self.assertTrue(self.engine.drained())
+        with self.effects.lock():
+            self.assertFalse(self.engine.drained())
+
+    def test_an_effect_that_was_being_sent_when_forge_died_does_not_hold_the_drain(self):
+        self.approve()
+        self.sql("INSERT INTO effects(id,work_id,key,kind,payload_json,created_at,updated_at) VALUES('e',?,'k','label','{}',1,1)", self.work().id)
+        self.sql("UPDATE effects SET status='sent',attempts=1")
+        self.engine.set_mode('paused')
+        self.assertFalse(self.engine.drained())
+        self.restart()
+        self.engine.tick = self.engine.stop
+        self.engine.run(seconds=0)
+        self.assertTrue(self.engine.drained())
+        self.assertEqual(self.sql('SELECT status,updated_at FROM effects'), [('uncertain', 1.0)])
+
+    def test_every_check_is_read_again_before_a_merge(self):
+        """The old pass is still saved. It is what GitHub says now that counts."""
+        for change, key in ((lambda: self.hub.actions.clear(), None), (lambda: self.hub.actions[0].update(status='in_progress', conclusion=None), None)):
+            with self.subTest(key):
+                if not self.snapshot().works:
+                    self.upto_published()
+                    self.judged_checks()
+                self.ran()
+                self.tick()
+                self.next = t.MergeNext()
+                read = self.engine._look_again
+
+                def late(work_id):
+                    change()
+                    return read(work_id)
+                with mock.patch.object(self.engine, '_look_again', late):
+                    self.engine.tick()
+                self.assertEqual((self.hub.count('/merge'), self.work().state), (0, 'checking'))
+                self.next = t.WaitNext('')
+
+    def test_a_check_that_went_missing_is_saved_before_a_merge(self):
+        self.upto_published()
+        self.judged_checks()
+        self.tick()
+        self.now += 3600
+        self.hub.actions.clear()
+        self.assertFalse(self.engine._look_again(self.work().id))
+        self.assertEqual(self.work().problem_key, 'tests-not-started')
 
 
 class ReadyTests(EngineCase):
