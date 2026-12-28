@@ -70,12 +70,12 @@ class Publications(PublicationSteps):
         run = db.execute('SELECT r.*, l.released_at FROM runs r JOIN leases l ON l.run_id=r.id WHERE r.id=?',
                          (row['job_id'],)).fetchone()
         work = works.get(db, row['unit_id'])
-        newest = db.execute('SELECT max(ordinal) FROM runs WHERE work_id=?', (work.id,)).fetchone()[0]
+        newest = db.execute("SELECT max(ordinal) FROM runs WHERE work_id=? AND returns='change'", (work.id,)).fetchone()[0]
         if (run is None or run['work_id'] != work.id or run['fence'] != row['execution_fence'] or run['ordinal'] != newest
                 or run['ending'] != 'done' or not run['output_oid'] or run['released_at'] is None
                 or run['scope_hash'] != work.scope_hash or not work.approved or work.state != 'building'
                 or work.problem or any(issue.changed for issue in work.issues)):
-            raise TransitionError('Only the finished and cleaned up build of an approved Work is published')
+            raise TransitionError('Only the last finished and cleaned up build of an approved Work is published')
 
     def queue(self, command, run_id, *, execution_fence, input_manifest, output, target, report):
         """Save the whole publication before its first step: this bundle, this tree, this branch."""

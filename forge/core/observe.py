@@ -63,7 +63,7 @@ def actor(github, item, login, kind):
 
 
 def _group(github, item, issue):
-    """(the open issues below this one, every edit of the list and of each issue), or None if unclear."""
+    """(the open issues below this one, every edit of the list and of each issue), or None for no approval."""
     try:
         node = github.graphql('controller', item, GROUP, {'id': issue['node_id']})['node']
         below = node['subIssues']
@@ -72,8 +72,10 @@ def _group(github, item, issue):
             return None
         times = [row['createdAt'] for part in (node, *below['nodes']) for row in part['timelineItems']['nodes']]
         times += [i['lastEditedAt'] for i in below['nodes']]
-        return (tuple((i['number'], i['title'], i['body'] or '') for i in below['nodes'] if i['state'] == 'OPEN'),
-                [instant(time).timestamp() for time in times if time])
+        still_open = tuple((i['number'], i['title'], i['body'] or '') for i in below['nodes'] if i['state'] == 'OPEN')
+        if below['nodes'] and not still_open:
+            return None  # The group is done. Its parent alone is not a request.
+        return (still_open, [instant(time).timestamp() for time in times if time])
     except (KeyError, TypeError, ValueError):
         return None
 

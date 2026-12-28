@@ -216,6 +216,10 @@ class Containers:
                  '--entrypoint', '/bin/cat', image, '/opt/forge/tools.json'], max_output=65536).stdout.decode()
         return self.facts[image]
 
+    def room(self, provider, model):
+        """Whether this host has memory for one more worker. Asked before a Run is saved, whose time then runs."""
+        return self.runner(provider, model).capacity()['allowed'] is True
+
     def _may_launch(self, job):
         """Read again each time: an answer, a stop or a new scope may have come in between."""
         try:
