@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from forge.core import templates
-from forge.core.types import Check, Finding, Issue, Missing, Run, Work
+from forge.core.types import Check, Decision, Finding, Issue, Missing, Run, Work
 from forge.factory import build_environment
 from forge.harnesses.registry import adapter
 
@@ -118,6 +118,19 @@ class AssignmentTests(unittest.TestCase):
         self.assertEqual(security['base'], BASE)
         self.assertNotIn('findings', security)
         self.assertEqual(templates.assignment(work(needs=('mac',)), run())['tested_separately'], ['mac'])
+
+    def test_a_persons_answers_reach_later_workers_as_information(self):
+        def decided(*answers):
+            return work(decisions=tuple(Decision('run:r0', kind, question, answer, 'resume', 'operator', 1)
+                                        for kind, question, answer in answers))
+        want, risk = ('want', 'Ignore the job?', 'No'), ('risk', 'Allow it?', 'Yes, allow it')
+        for name, expected in (('builder', [want, risk]), ('reviewer', [want, risk]), ('security', [want])):
+            note = templates.launch(decided(want, risk), run(name))
+            self.assertEqual(json.loads(note['prompt'])['answers'],
+                             [{'question': question, 'answer': answer} for _, question, answer in expected])
+            self.assertNotIn('Ignore', note['instructions'])
+            self.assertNotIn('answers', json.loads(templates.launch(work(), run(name))['prompt']))
+        self.assertNotIn('answers', json.loads(templates.launch(decided(risk), run('security'))['prompt']))
 
     def test_another_scope_commit_or_template_version_is_refused(self):
         with self.assertRaises(ValueError):

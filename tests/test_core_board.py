@@ -9,7 +9,7 @@ from forge.core import work as operations
 from forge.core.board import board
 from forge.core.store import create
 from forge.core.types import Answer, Approval, Check, Issue, Question, Run, Snapshot, Work
-from tests.test_dashboard import dashboard
+from tests.test_dashboard import dashboard, save_session
 from tests.test_settings_http import SettingsHTTPTests
 
 FIXTURE = Path(__file__).parents[1] / 'ui/tests/e2e/fixtures/default/board.json'
@@ -141,6 +141,7 @@ class BoardHTTPTest(unittest.TestCase):
     def select(self):
         """Select a real new store with one Work that waits for an answer -> its question id."""
         self.store = create(dashboard.WD)
+        save_session(self.store)  # The switch brings the sessions along.
         with self.store.write() as db:
             db.execute("INSERT INTO repositories VALUES(1,'example/shop',1)")
             self.key = operations.propose(db, repository_id=1, issues=[(1, 'A title', 'Text')], goal='A goal', done_when=['It works'],

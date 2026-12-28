@@ -123,7 +123,9 @@ def create_locked(root, *, instance_id=None, fill=None):
         storage._new_file(pending, f'{LABEL}\n{destination}\n{store.instance_id}\n'.encode())
         os.rename(pending, marker)
         storage._fsync_directory(marker.parent)
+        store = required(root)
         (destination / _OURS).unlink()  # From here on it is in use, not a leftover.
+        return store
     except BaseException:
         marker.unlink(missing_ok=True)
         pending.unlink(missing_ok=True)
@@ -131,4 +133,3 @@ def create_locked(root, *, instance_id=None, fill=None):
         if made_state and marker.parent.exists():
             marker.parent.rmdir()
         raise
-    return required(root)

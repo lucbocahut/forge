@@ -9,6 +9,8 @@ Every accepted change raises `Work.version`. The schema writes `moves`.
 """
 from dataclasses import asdict, replace
 import json
+import re
+import time
 import uuid
 
 from ..store.canonical import _json, manifest_hash
@@ -22,6 +24,10 @@ COUNTERS = {'builds': ('builds_used', t.MAX_BUILDS), 'faults': ('faults_used', t
 JUDGES = {'review': 'verdict', 'security': 'security'}  # Check -> what its Run returns.
 FINISHED_SHOWN = 50
 FOREIGN_MERGE = 'foreign-merge:'  # Problem key: a bot merged without Forge.
+BUILD_ANSWERS = ('retry', 'use_new_text', 'keep_text')            # Another build, whatever the last one did.
+GO_ON_ANSWERS = BUILD_ANSWERS + ('more_minutes', 'allow_access')  # Go on after a Run that was stopped.
+FORGE = 'forge'                                                   # Who decided, when no person did.
+UNBLOCK_ANSWERS = ('resume', 'allow_access')                      # What a blocked Run asks for.
 
 
 def _require(ok, code, message):
@@ -59,8 +65,10 @@ def may_merge(work, checks):
 
 def question_current(work):
     """False when an answer would be refused: ask anew with `ask`. Pure."""
+    changed = changed_issues(work)
     return (work.ask is not None and work.ask.scope_hash == work.scope_hash and work.ask.commit_oid == work.head_oid
-            and tuple((number, digest) for number, _, _, digest in work.ask.issue_texts) == changed_issues(work))
+            and bool(work.ask.issue_texts) == bool(changed)
+            and all((number, digest) in changed for number, _, _, digest in work.ask.issue_texts))
 
 
 def difference(work, runs):
@@ -92,7 +100,7 @@ def _result(value):
 
 def _run(row):
     code, network, services = json.loads(row['access_json'])
-    return t.Run(**_plain(row, 'log_ref', 'returns', 'stopping'), access=(code, network, tuple(services)),
+    return t.Run(**_plain(row, 'log_ref', 'stopping'), access=(code, network, tuple(services)),
                  saw=tuple(map(tuple, json.loads(row['saw_json']))),
                  result=_result(json.loads(row['result_json'])) if row['result_json'] else None)
 
@@ -104,13 +112,16 @@ def _check(row):
 
 def _work(db, row):
     needs = tuple(json.loads(row['needs_json']))
-    return t.Work(**_plain(row, 'moved_why', 'merge_oid'), needs=needs, required=required_checks(needs),
+    return t.Work(**_plain(row, 'moved_why', 'merge_oid', 'go_ahead'), needs=needs, required=required_checks(needs),
                   issues=tuple(t.Issue(*issue) for issue in db.execute(
                       'SELECT number,title,body,text_hash,latest_hash,seen_hash,latest_title,latest_body '
                       'FROM work_issues WHERE work_id=? ORDER BY number', (row['id'],))),
                   done_when=tuple(json.loads(row['done_when_json'])),
                   approval=t.Approval(**json.loads(row['approval_json'])) if row['approval_json'] else None,
-                  ask=_question(json.loads(row['ask_json'])) if row['ask_json'] else None)
+                  ask=_question(json.loads(row['ask_json'])) if row['ask_json'] else None,
+                  decisions=tuple(t.Decision(*item) for item in db.execute(
+                      'SELECT subject,kind,question,answer,action,actor,at FROM decisions WHERE work_id=? ORDER BY sequence',
+                      (row['id'],))))
 
 
 _WORKS = 'SELECT w.*, r.full_name AS repository FROM works w JOIN repositories r ON r.id=w.repository_id '
@@ -143,6 +154,10 @@ def snapshot(db):
             _RUNS + f'WHERE {among} OR work_id IS NULL AND ordinal=(SELECT MAX(o.ordinal) FROM runs o '
             'WHERE o.work_id IS NULL AND o.repository_id=r.repository_id) ORDER BY started_at DESC,ordinal DESC', keys))),
         checks=tuple(map(_check, db.execute(f'SELECT * FROM checks WHERE {among} ORDER BY at,name', keys))))
+
+
+def _foreign_merge(db, work_id):
+    return db.execute('SELECT foreign_merge_json FROM works WHERE id=?', (work_id,)).fetchone()[0]
 
 
 def _live_run(db, work_id):
@@ -235,7 +250,7 @@ def approve(db, work_id, *, scope_hash, actor, labeled_at, edited_at, now):
     """The `ready` label, added by `actor` (people.Actor). For a group, `edited_at`
     is the latest edit of the parent, its list and every issue (None: never edited).
     """
-    _require(is_person(actor), 'not_a_person', 'Only a person with write access can approve')
+    _require(is_person(actor, db), 'not_a_person', 'Only a person with write access can approve')
     _require(edited_at is None or labeled_at > edited_at, 'edited_after_ready', 'An issue was edited after `ready`')
     _approve(db, get(db, work_id), scope_hash, actor.login, 'ready', now)
 
@@ -252,6 +267,18 @@ def approve_setup(db, work_id, *, now):
     _approve(db, work, work.scope_hash, plan[1], 'setup', now)
 
 
+def _supplied(missing, work, template, last):
+    """Does this template, or what a person allowed, now offer what a Run lacked?"""
+    def bare(name):
+        return (re.match('[a-z0-9_-]+', name.strip().lower()) or [name])[0]
+    name, offered = bare(missing.name), {*map(bare, template.tools + template.services)}
+    if template.network == 'packages':
+        offered |= {'network', 'packages'}
+    if missing.kind == 'access':  # Another template may offer more than a person allowed.
+        return name in map(bare, work.needs) or template.name == last['template'] and name in offered
+    return name in offered
+
+
 def _counts(db, work, template, input_oid, base_oid, conflict):
     """The tries this Run uses up, or a refusal when nothing asks for it."""
     kind = template.returns
@@ -260,21 +287,33 @@ def _counts(db, work, template, input_oid, base_oid, conflict):
     last = db.execute("SELECT * FROM runs WHERE work_id=? AND returns=? AND scope_hash=? AND (returns='change' "
                       'OR input_oid=? AND base_oid=?) ORDER BY ordinal DESC LIMIT 1',
                       (work.id, kind, work.scope_hash, input_oid, base_oid)).fetchone()
-    moved = db.execute('SELECT from_state,at FROM moves WHERE work_id=? ORDER BY sequence DESC LIMIT 1', (work.id,)).fetchone()
-    answered = moved['from_state'] == 'waiting' and (last is None or moved['at'] >= last['ended_at'])
     if last is None:
         return 'builds' if kind == 'change' else None
+    # An answer about one Run lets only that Run go on. Any other counts for the next Run.
+    about = db.execute('SELECT action,actor FROM decisions WHERE work_id=? AND subject=? ORDER BY sequence DESC LIMIT 1',
+                       (work.id, 'run:' + last['id'])).fetchone()
+    said = about[0] if about else db.execute('SELECT go_ahead FROM works WHERE id=?', (work.id,)).fetchone()[0]
     if last['ending'] == 'failed':
         return 'builds' if kind == 'change' and not last['fault'] else 'faults'
-    if last['ending'] != 'done':
-        if answered or last['stopping']:
+    if last['ending'] == 'blocked':
+        go_on = about and said in UNBLOCK_ANSWERS
+        lacked = _result(json.loads(last['result_json'])).missing if last['result_json'] else ()
+        # Forge can answer a worker's question; only a person can settle anything else.
+        _require(go_on and about['actor'] != FORGE or all(
+            go_on and item.kind == 'answer' or _supplied(item, work, template, last) for item in lacked),
+            'needs_answer', 'What the last Run lacked is still missing')
+        if go_on:
             return None
-        return 'swaps' if last['ending'] == 'blocked' and last['template'] != template.name else 'faults'
+        return 'swaps' if last['template'] != template.name else 'faults'
+    if last['ending'] == 'stopped':
+        return None if last['stopping'] or said in GO_ON_ANSWERS else 'faults'
     _require(kind == 'change', 'already_judged', 'This commit already has this verdict')
+    if last['ordinal'] != db.execute("SELECT MAX(ordinal) FROM runs WHERE work_id=? AND returns='change'", (work.id,)).fetchone()[0]:
+        return 'builds'  # An edit was made and undone: what was built since is not this.
     failing = {row[0] for row in db.execute(
         "SELECT name FROM checks WHERE work_id=? AND verdict='changes' AND commit_oid=? AND base_oid=? AND scope_hash=?",
         (work.id, work.head_oid, work.base_oid, work.scope_hash))}
-    _require(answered or work.state == 'checking' and (failing or conflict), 'nothing_to_build',
+    _require(said in BUILD_ANSWERS or work.state == 'checking' and (failing or conflict), 'nothing_to_build',
              'No check, conflict or answer asks for another build')
     return 'mac' if failing == {'mac'} else 'builds'
 
@@ -328,6 +367,8 @@ def start_run(db, work_id, *, version, template, provider, model, input_oid, bas
         column, limit = COUNTERS[counts]
         _require(getattr(work, column) < limit, 'limit_reached', 'No tries of this kind remain')
         fields[column] = getattr(work, column) + 1
+    if kind != 'plan':
+        fields['go_ahead'] = None  # An answer lets one Run start.
     ordinal = db.execute(f'SELECT COALESCE(MAX(ordinal),0)+1 FROM runs r WHERE {mine}', (work_id, repository_id)).fetchone()[0]
     values = dict(id=str(uuid.uuid4()), repository_id=repository_id, work_id=work_id, ordinal=ordinal, returns=kind,
                   template=template.name, template_hash=template.hash, provider=provider, model=model, input_oid=input_oid,
@@ -344,8 +385,8 @@ def start_run(db, work_id, *, version, template, provider, model, input_oid, bas
 
 
 def mark_running(db, run_id, *, fence, container_id):
-    """The container exists -> True, or False when this Run no longer owns it."""
-    row = db.execute("SELECT work_id FROM runs WHERE id=? AND fence=? AND state!='ended'", (run_id, fence)).fetchone()
+    """The container exists -> True, or False when this Run no longer owns it or must stop."""
+    row = db.execute("SELECT work_id FROM runs WHERE id=? AND fence=? AND state!='ended' AND stopping=0", (run_id, fence)).fetchone()
     if row is None:
         return False
     db.execute("UPDATE runs SET state='running' WHERE id=?", (run_id,))
@@ -357,8 +398,8 @@ def mark_running(db, run_id, *, fence, container_id):
 def end_run(db, run_id, *, fence, ending, minutes, now, result=None, fault=None,
             output_oid=None, tokens=None, log_ref=None):
     """Save how a Run ended -> True. An old fence or an ended Run: False, and
-    nothing changes. A Run whose issue changed ends as stopped, whatever is given,
-    and keeps `output_oid`. The lease stays until `release`.
+    nothing changes. An issue that changed gives its Run a new fence: with that
+    one it ends as stopped, whatever is given, and keeps `output_oid`. The lease stays until `release`.
     """
     row = db.execute("SELECT * FROM runs WHERE id=? AND fence=? AND state!='ended'", (run_id, fence)).fetchone()
     if row is None:
@@ -383,22 +424,30 @@ def release(db, run_id, *, now):
     db.execute('UPDATE leases SET released_at=? WHERE run_id=? AND released_at IS NULL', (now, run_id))
 
 
-def published(db, work_id, *, version, branch, pull_number, head_oid, base_oid, now):
+def published(db, work_id, *, version, branch, pull_number, head_oid, base_oid, base_ref, now):
     """GitHub shows the last build: building -> checking.
 
-    The publication receipt of that Run must name this exact head. While
+    The publication receipt of that Run must name this repository, branch, pull
+    request and head, and a Work keeps its branch and pull request. While
     checking, the same head with a new base only records the new base.
+    `base_ref` is the branch the pull request targets on GitHub now.
     """
     work = _open(db, work_id, version)
     _require(not changed_issues(work), 'issue_changed', 'An issue changed after approval')
+    _require(base_ref == work.base_branch, 'wrong_base', 'The pull request targets a branch that nobody approved')
     if work.state == 'checking' and (branch, pull_number, head_oid) == (work.branch, work.pull_number, work.head_oid):
         _set(db, work_id, base_oid=base_oid)
         return
     _require(work.state == 'building', 'not_building', 'Only a finished build is published')
-    build = db.execute(_RUNS + "WHERE r.work_id=? AND r.returns='change' ORDER BY r.ordinal DESC LIMIT 1",
-                       (work_id,)).fetchone()
-    _require(build and build['ending'] == 'done' and head_oid and build['published_oid'] == head_oid
-             and build['scope_hash'] == work.scope_hash, 'not_published', 'No receipt ties this commit to the last build')
+    build = db.execute("SELECT r.*,(SELECT p.receipt_json FROM publication_receipts p JOIN publication_intents i "
+                       "ON i.id=p.intent_id WHERE i.job_id=r.id) AS receipt FROM runs r WHERE r.work_id=? "
+                       "AND r.returns='change' ORDER BY r.ordinal DESC LIMIT 1", (work_id,)).fetchone()
+    receipt = json.loads(build['receipt'] or '{}') if build else {}
+    _require(build and build['ending'] == 'done' and head_oid and build['scope_hash'] == work.scope_hash
+             and [receipt.get(name) for name in ('repository_id', 'branch', 'pull_number', 'head_oid')]
+             == [work.repository_id, branch, pull_number, head_oid]
+             and work.branch in (None, branch) and work.pull_number in (None, pull_number),
+             'not_published', 'No receipt ties this commit and pull request to the last build')
     _move(db, work, 'checking', 'The build is published', now, branch=branch, pull_number=pull_number,
           head_oid=head_oid, base_oid=base_oid)
 
@@ -416,7 +465,8 @@ def record_check(db, work_id, name, *, commit_oid, base_oid, scope_hash, source,
     `source` is (run ordinal,) for review and security, and GitHub's
     (workflow run id, run number, attempt) for tests and mac. The verdict and
     findings of review and security come from the saved result of `run_id`; a
-    given verdict that differs is refused.
+    given verdict that differs is refused. A risk that a person accepted for this
+    commit and scope is not asked about again on another base.
     """
     work, source = get(db, work_id), tuple(source)
     if name in JUDGES:
@@ -428,7 +478,10 @@ def record_check(db, work_id, name, *, commit_oid, base_oid, scope_hash, source,
         if run['ending']:
             result = _result(json.loads(run['result_json']))
             findings = result.findings
-            said = 'ask' if result.verdict == 'pass' and result.concern else result.verdict
+            said = result.verdict
+            if said == 'pass' and result.concern:
+                areas = set(result.concern.areas)
+                said = 'pass' if areas and areas <= _accepted(db, work_id, commit_oid, scope_hash) else 'ask'
         _require(verdict in (None, said), 'invalid_check', 'The Run said something else')
         verdict = said
     else:
@@ -448,6 +501,14 @@ def record_check(db, work_id, name, *, commit_oid, base_oid, scope_hash, source,
     return True
 
 
+def _accepted(db, work_id, commit_oid, scope_hash):
+    """The areas of risk a person accepted for this commit and scope, on any base."""
+    rows = db.execute("SELECT r.result_json FROM checks c JOIN runs r ON r.id=c.run_id WHERE c.work_id=? AND c.name='security' "
+                      "AND c.commit_oid=? AND c.scope_hash=? AND c.verdict='pass' AND json_array_length(c.source_json)=2",
+                      (work_id, commit_oid, scope_hash))
+    return {area for row in rows for area in json.loads(row[0])['concern']['areas']}
+
+
 def _security_ask(db, work):
     """The exact check that asks about a risk: Run, commit, base, scope and areas."""
     row = db.execute("SELECT c.run_id,r.result_json FROM checks c JOIN runs r ON r.id=c.run_id WHERE c.work_id=? "
@@ -460,20 +521,24 @@ def _security_ask(db, work):
 def ask(db, work_id, question, *, version, now):
     """Set or replace the one open question -> its id. No Run may be live.
 
-    Fills id, scope_hash, commit_oid and issue_texts. While an issue is changed,
-    only a question offering use_new_text or keep_text is accepted. The wording
+    Fills id, scope_hash and commit_oid. While an issue is changed, only a question
+    offering use_new_text or keep_text is accepted. Its `issue_texts` are the changed
+    issues it shows, as they are now; the others are asked about next. The wording
     is `questions.validate`'s to judge; here only what an answer needs to work.
     """
     work = _open(db, work_id, version)
     _require(not _live_run(db, work_id), 'run_live', 'Stop the Run before asking')
     _require(not _merge_sent(db, work_id), 'merge_sent', 'A merge may already have happened')
-    texts = tuple((issue.number, issue.latest_title, issue.latest_body, issue.latest_hash)
-                  for issue in work.issues if issue.changed)
+    changed = [(issue.number, issue.latest_title, issue.latest_body, issue.latest_hash)
+               for issue in work.issues if issue.changed]
+    texts = tuple(map(tuple, question.issue_texts))
     actions = [item.do for item in question.answers]
-    _require(question.question and len(actions) in (2, 3) and len({item.id for item in question.answers}) == len(actions)
+    _require(question.question and question.subject and len(actions) in (2, 3) and len({item.id for item in question.answers}) == len(actions)
              and set(actions) <= set(t.ANSWER_ACTIONS), 'invalid_question', 'A question needs two or three known answers')
-    _require(bool(texts) == bool({'use_new_text', 'keep_text'} & set(actions)), 'issue_changed',
+    _require(bool(changed) == bool(texts) == bool({'use_new_text', 'keep_text'} & set(actions)), 'issue_changed',
              'A changed issue is asked about first, and only then')
+    _require(len(set(texts)) == len(texts) and set(texts) <= set(changed), 'issue_changed',
+             'The question shows a text that is not the one GitHub shows now')
     _require('accept_risk' not in actions or _security_ask(db, work), 'invalid_question',
              'The security check did not ask this')
     _require(work.approved or not {'more_minutes', 'allow_access'} & set(actions), 'not_approved',
@@ -493,6 +558,11 @@ def ask(db, work_id, question, *, version, now):
     return json.loads(asked)['id']
 
 
+def _decide(db, work_id, question_id, decision):
+    db.execute('INSERT INTO decisions(question_id,work_id,subject,kind,question,answer,action,actor,at) VALUES(?,?,?,?,?,?,?,?,?)',
+               (question_id, work_id, *asdict(decision).values()))
+
+
 def answer(db, work_id, *, ask_id, answer_id, actor, now):
     """The signed-in operator (people.Actor) answers the exact open question -> types.Answer.
 
@@ -500,12 +570,14 @@ def answer(db, work_id, *, ask_id, answer_id, actor, now):
     no longer the ones shown.
     """
     work = get(db, work_id)
-    _require(is_person(actor) and actor.source == 'operator', 'not_a_person', 'Only the signed-in operator can answer')
+    _require(is_person(actor, db) and actor.source == 'operator', 'not_a_person', 'Only the signed-in operator can answer')
     _require(work.ask and work.ask.id == ask_id and question_current(work), 'question_stale',
              'This question changed or was already answered')
     chosen = next((item for item in work.ask.answers if item.id == answer_id), None)
     _require(chosen, 'answer_unknown', 'This is not one of the answers')
     why, to, fields = f'{actor.login} answered: {chosen.label}', work.back_to, {}
+    _decide(db, work_id, ask_id, t.Decision(work.ask.subject, work.ask.kind, work.ask.question, chosen.label, chosen.do,
+                                            actor.login, now))
     if chosen.do == 'drop':
         _finish(db, work, 'dropped', why, now)
         return chosen
@@ -529,8 +601,10 @@ def answer(db, work_id, *, ask_id, answer_id, actor, now):
         fields = dict(minutes_limit=chosen.value)
     elif chosen.do == 'allow_access':
         fields = _rescope(db, work, now, actor.login, sorted({*work.needs, *chosen.value}))
-    elif chosen.do == 'retry':
-        fields = dict(builds_used=0, mac_rounds=0)
+    if chosen.do in ('retry', 'use_new_text', 'allow_access'):  # A fresh start; minutes never go back.
+        fields.update(builds_used=0, mac_rounds=0)
+    if not work.ask.subject.startswith('run:'):
+        fields['go_ahead'] = chosen.do
     _move(db, work, to, why, now, ask_json=None, back_to=None, **fields)
     return chosen
 
@@ -543,10 +617,22 @@ def set_problem(db, work_id, *, version, key, text):
         _set(db, work_id, problem_key=key, problem=text)
 
 
-def clear_problem(db, key):
-    """The fault is fixed: every Work it held goes on -> their ids."""
+def clear_problem(db, key, *, note=None, now=None):
+    """The fault is fixed: every Work it held goes on -> their ids.
+
+    `asks:<template>` and `repeats:<template>` hold a worker's own question. `note`
+    answers it: a Decision by Forge that lets only that blocked Run go on, once.
+    It allows no access, scope or risk. `now` is the time of that Decision.
+    """
     held = [row[0] for row in db.execute('SELECT id FROM works WHERE problem_key=?', (key,)).fetchall()]
+    asked, _, template = key.partition(':')
     for work_id in held:
+        run = asked in ('asks', 'repeats') and db.execute(
+            'SELECT id,ending FROM runs WHERE work_id=? AND template=? ORDER BY ordinal DESC LIMIT 1', (work_id, template)).fetchone()
+        if run and run['ending'] == 'blocked':
+            _decide(db, work_id, uuid.uuid4().hex, t.Decision(
+                'run:' + run['id'], 'do', get(db, work_id).problem, note or 'Go on with your own judgment', 'resume', FORGE,
+                time.time() if now is None else now))
         _set(db, work_id, problem=None, problem_key=None, faults_used=0, swaps_used=0)
     return held
 
@@ -554,9 +640,9 @@ def clear_problem(db, key):
 def observe_issue(db, repository_id, number, *, title, body, closed, now):
     """What GitHub shows now -> the unfinished Work's id, or None.
 
-    Before approval the new text is simply the text; after it, a live Run can only
-    end as stopped. Drops the Work once all its
-    issues are closed. A merge closes issues too: look at the pull request first.
+    Before approval the new text is simply the text; after it, a live Run gets a
+    new fence and can only end as stopped. Drops the Work once all its issues are
+    closed. A merge closes issues too: look at the pull request first.
     """
     row = db.execute('SELECT * FROM work_issues WHERE repository_id=? AND number=? AND active=1',
                      (repository_id, number)).fetchone()
@@ -574,12 +660,12 @@ def observe_issue(db, repository_id, number, *, title, body, closed, now):
             _set(db, work.id, **_rescope(db, work, now))
         work = get(db, work.id)
         if changed_issues(work):
-            db.execute("UPDATE runs SET stopping=1 WHERE work_id=? AND state!='ended' AND returns!='plan'", (work.id,))
+            db.execute("UPDATE runs SET stopping=1,fence=? WHERE work_id=? AND state!='ended' AND returns!='plan' "
+                       'AND stopping=0', (uuid.uuid4().hex, work.id))
         elif work.ask and work.ask.issue_texts:
             _move(db, work, work.back_to, 'The issue shows the approved text again', now, ask_json=None, back_to=None)
             work = get(db, work.id)
-    foreign = (work.problem_key or '').startswith(FOREIGN_MERGE)
-    if not foreign and not _merge_sent(db, work.id) and not db.execute(
+    if not _foreign_merge(db, work.id) and not _merge_sent(db, work.id) and not db.execute(
             'SELECT 1 FROM work_issues WHERE work_id=? AND closed=0', (work.id,)).fetchone():
         _finish(db, work, 'dropped', 'All its issues were closed', now)
     return work.id
@@ -590,17 +676,29 @@ def merged(db, work_id, *, pull_number, head_oid, merge_oid, actor, now):
 
     `actor` is GitHub's `merged_by`; having merged proves write access. A person
     may merge in any open state. A bot's merge counts only when Forge sent it, for this head;
-    otherwise the Work gets a problem -> False.
+    otherwise it is recorded and the Work gets a problem -> False. Forge's own merge
+    effect is settled here: confirmed, or refused when another head was merged.
     """
     work = get(db, work_id)
     _require(work.state != 'finished', 'finished', 'This Work is finished')
     _require(pull_number and work.pull_number == pull_number and merge_oid and actor.login, 'not_merged',
              "This does not show the merge of this Work's pull request")
-    if is_person(replace(actor, permission='write')):
+    sent = db.execute("SELECT * FROM effects WHERE work_id=? AND kind='merge' AND status IN ('sent','uncertain')",
+                      (work_id,)).fetchone()
+    ours = sent and json.loads(sent['payload_json'])['head_oid'] == head_oid
+    if ours:
+        db.execute("UPDATE effects SET status='confirmed',remote_id=?,updated_at=? WHERE id=?", (merge_oid, now, sent['id']))
+    elif sent:
+        retire_merge(db, sent['id'], pull_number=pull_number, head_oid=head_oid, state='closed', merged=True, now=now)
+    if is_person(replace(actor, permission='write'), db):
         why = f'merged by {actor.login} on GitHub'
-    elif _merge_sent(db, work_id) and work.state == 'checking' and head_oid == work.head_oid:
+    elif ours:
         why = 'GitHub shows the merge'
     else:
+        seen = _json(dict(pull_number=pull_number, head_oid=head_oid, merge_oid=merge_oid, login=actor.login))
+        if _foreign_merge(db, work_id) != seen:
+            _set(db, work_id, foreign_merge_json=seen)
+            work = get(db, work_id)
         set_problem(db, work_id, version=work.version, key=FOREIGN_MERGE + work_id,
                     text='Another program merged this pull request without Forge.')
         return False
@@ -623,32 +721,113 @@ def _finish(db, work, outcome, why, now, **fields):
           **fields)
 
 
+def _merge_target(work):
+    return {name: getattr(work, name) for name in ('repository_id', 'base_branch', 'branch', 'pull_number', 'head_oid', 'base_oid')}
+
+
 def _merge_guard(db, work_id, payload):
+    """`payload` may name less than the stored target, never anything else."""
     work = get(db, work_id)
     checks = map(_check, db.execute('SELECT * FROM checks WHERE work_id=?', (work_id,)).fetchall())
     _require(may_merge(work, checks) and not _live_run(db, work_id) and not _merge_sent(db, work_id)
-             and (payload.get('head_oid'), payload.get('base_oid')) == (work.head_oid, work.base_oid),
+             and not _foreign_merge(db, work_id) and {'head_oid', 'base_oid'} <= set(payload)
+             and payload.items() <= _merge_target(work).items(),
              'may_not_merge', 'The merge rule does not hold for this commit')
 
 
-def claim_merge(db, effect_id, *, now):
-    """Right before the request leaves: the merge rule again, then count the attempt."""
-    row = db.execute("SELECT * FROM effects WHERE id=? AND kind='merge' AND status IN ('intended','refused')",
+def claim_merge(db, effect_id, *, base_ref, now):
+    """Right before the request leaves: the merge rule again, then count the attempt
+    -> what to merge: repository_id, base_branch, branch, pull_number, head_oid and
+    base_oid. `base_ref` is the branch the pull request targets on GitHub now."""
+    row = db.execute("SELECT * FROM effects WHERE id=? AND kind='merge' AND status IN ('intended','refused') "
+                     'AND uncertain_at IS NULL AND proof_json IS NULL',
                      (effect_id,)).fetchone()
     _require(row, 'merge_sent', 'This merge may already have been sent')
-    _merge_guard(db, row['work_id'], json.loads(row['payload_json']))
+    target = json.loads(row['payload_json'])
+    _merge_guard(db, row['work_id'], target)
+    _require(base_ref == target['base_branch'], 'wrong_base', 'The pull request targets a branch that nobody approved')
     db.execute("UPDATE effects SET status='sent',attempts=attempts+1,updated_at=? WHERE id=?", (now, effect_id))
+    return target
+
+
+def retire_merge(db, effect_id, *, pull_number, head_oid, state, merged, now):
+    """A fresh read of the pull request, after a merge that may have been sent -> True
+    when it proves that this merge can no longer happen: closed without a merge, or
+    another head. The proof is kept and it is never sent again. False: only observe.
+    """
+    row = db.execute("SELECT * FROM effects WHERE id=? AND kind='merge' AND status IN ('sent','uncertain')",
+                     (effect_id,)).fetchone()
+    target = json.loads(row['payload_json']) if row else {}
+    _require(row and target['pull_number'] == pull_number, 'not_this_merge', 'This is not the pull request of an open merge')
+    if not head_oid or head_oid == target['head_oid'] and (state != 'closed' or merged is not False):
+        return False
+    proof = _json(dict(pull_number=pull_number, head_oid=head_oid, state=state, merged=merged))
+    db.execute("UPDATE effects SET status='refused',proof_json=?,updated_at=? WHERE id=?", (proof, now, effect_id))
+    return True
+
+
+def show_status(db, work_id, *, body, now):
+    """The text the status comment should show -> its revision. The newest wins: it
+    replaces one that was never sent; one that was sent stays open until `claim_status`.
+    Its effect holds only the revision; the text and GitHub's id are in `comments`.
+    """
+    row = db.execute('SELECT body,revision FROM comments WHERE work_id=?', (work_id,)).fetchone()
+    if row and row['body'] == body:
+        return row['revision']
+    revision = row['revision'] + 1 if row else 1
+    db.execute('INSERT INTO comments(work_id,body,revision) VALUES(?,?,?) ON CONFLICT(work_id) DO UPDATE '
+               'SET body=excluded.body,revision=excluded.revision', (work_id, body, revision))
+    db.execute("UPDATE effects SET status='refused',updated_at=? WHERE work_id=? AND kind='comment' "
+               "AND status='intended'", (now, work_id))
+    _save_intent(db, work_id, f'status:{work_id}:{revision}', 'comment', _json({'revision': revision}), now)
+    return revision
+
+
+def _known_comment(db, work_id, remote_id):
+    """The one status comment of this Work, by GitHub's id: kept, and never replaced."""
+    _require(not db.execute('SELECT 1 FROM comments WHERE work_id=? AND remote_id!=?', (work_id, str(remote_id))).fetchone(),
+             'other_comment', 'This Work already has another status comment')
+    db.execute('UPDATE comments SET remote_id=? WHERE work_id=?', (str(remote_id), work_id))
+
+
+def claim_status(db, work_id, *, found, now):
+    """Right before the newest text leaves -> (revision, body, comment id), or None
+    when GitHub already shows it. `found` is the id of the comment with this Work's
+    marker in a listing read just now, or None when it shows none. Edit the comment
+    with the returned id; create one only when that is None.
+    """
+    if found is not None:
+        _known_comment(db, work_id, found)
+    row = db.execute('SELECT * FROM comments WHERE work_id=? AND shown<revision', (work_id,)).fetchone()
+    if row is None:
+        return None
+    key = f"status:{work_id}:{row['revision']}"
+    db.execute("UPDATE effects SET status='refused',updated_at=? WHERE work_id=? AND kind='comment' AND key!=? "
+               "AND status IN ('sent','uncertain')", (now, work_id, key))
+    db.execute("UPDATE effects SET status='sent',attempts=attempts+1,updated_at=? WHERE key=?", (now, key))
+    return row['revision'], row['body'], row['remote_id']
+
+
+def status_shown(db, work_id, *, revision, remote_id, now):
+    """GitHub shows this revision, in the comment with this id."""
+    _known_comment(db, work_id, remote_id)
+    db.execute('UPDATE comments SET shown=MAX(shown,?) WHERE work_id=?', (revision, work_id))
+    db.execute("UPDATE effects SET status='confirmed',remote_id=?,updated_at=? WHERE key=? AND status IN ('sent','uncertain')",
+               (str(remote_id), now, f'status:{work_id}:{revision}'))
 
 
 def intend(db, work_id, *, key, kind, payload, now):
     """Save the intent of one GitHub effect, once per key -> effect id.
 
     The same key with another payload is refused. A merge needs `may_merge`, and
-    `head_oid` and `base_oid` of the Work in its payload.
-    kind: commit, push, pull, comment, check, merge, issue or label.
+    `head_oid` and `base_oid` of the Work in its payload; the Work's whole stored
+    target is saved. The status comment has `show_status`.
+    kind: commit, push, pull, check, merge, issue or label.
     """
+    _require(kind != 'comment', 'invalid_effect', 'The status comment is saved with show_status')
     text = _json(payload)
     if kind == 'merge':
+        text = _json({**_merge_target(get(db, work_id)), **payload})
         # One that was never sent and no longer fits makes room for this one.
         db.execute("UPDATE effects SET status='refused',updated_at=? WHERE work_id=? AND kind='merge' AND status='intended' "
                    'AND key!=?', (now, work_id, key))
@@ -660,6 +839,10 @@ def intend(db, work_id, *, key, kind, payload, now):
         _merge_guard(db, work_id, payload)
     if prior:
         return prior['id']
+    return _save_intent(db, work_id, key, kind, text, now)
+
+
+def _save_intent(db, work_id, key, kind, text, now):
     effect_id = str(uuid.uuid4())
     db.execute('INSERT INTO effects(id,work_id,key,kind,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
                (effect_id, work_id, key, kind, text, now, now))

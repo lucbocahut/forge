@@ -13,7 +13,7 @@ from .types import RETURNS, Missing, Template
 DIRECTORY = Path(__file__).resolve().parents[1] / 'templates'
 CHECKOUT = '/work/repository'
 SERVICES = ('mongodb', 'postgres', 'redis')
-GETS = ('issues', 'work', 'change', 'findings', 'test_results')
+GETS = ('issues', 'work', 'change', 'findings', 'test_results', 'answers')
 PROVIDERS = ('claude', 'codex')  # Those that take instructions apart from the assignment.
 MAX_JOB = 300  # One or two sentences. Anything longer belongs in a field, a tool or a check.
 
@@ -167,6 +167,11 @@ def assignment(work, run, findings=(), test_results=(), templates=None, *, repos
     if 'test_results' in gets and test_results:
         value['test_results'] = [dict(name=c.name, verdict=c.verdict, findings=[asdict(f) for f in c.findings])
                                  for c in test_results]
+    if 'answers' in gets:
+        # The security worker never hears what risk was accepted before, or it might stop reporting it on new code.
+        answers = [dict(question=d.question, answer=d.answer) for d in work.decisions
+                   if not (template.returns == 'security' and d.kind == 'risk')]
+        value.update({'answers': answers} if answers else {})
     if 'work' in gets and 'mac' in work.needs:
         value['tested_separately'] = ['mac']
     if template.services:
