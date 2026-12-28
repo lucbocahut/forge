@@ -1,4 +1,5 @@
 from copy import deepcopy
+from dataclasses import replace
 import unittest
 
 from forge.core import forms, templates
@@ -9,6 +10,10 @@ LOADED = {t.name: t for t in templates.load()}
 OID = 'a' * 40
 FINDING = {'file': 'app.py', 'line': None, 'problem': 'Wrong date'}
 WORDS = {'about': 'Signing in lasts longer.', 'details': 'See `session.py`.'}
+
+WORK = Work('w1', 7, 'example/project', 'Dates.', ('Shown',), 'low', (), 'waiting',
+            (Issue(3, 'Show the date', 'Old', 'h1', 'h2', None, 'Show the day', 'New'), Issue(4, 'Same text', 'Old', 'h', 'h'),
+             Issue(5, 'Add a clock', 'Old', 'h1', 'h2', None, 'Add a clock', 'New')), 's1', 'main')
 
 
 def form(name, payload=None, **fields):
@@ -85,8 +90,8 @@ class FormTests(unittest.TestCase):
 
 
 class SecurityTests(unittest.TestCase):
-    def concern(self, raw):
-        return forms.validate(raw, LOADED['security']).concern
+    def concern(self, raw, work=WORK):
+        return forms.validate(raw, LOADED['security'], work).concern
 
     def test_every_named_risk_asks_a_person_even_when_the_worker_does_not(self):
         self.assertEqual(set(forms.RISK_AREAS), {'access', 'sensitive_data', 'new_destination', 'network', 'dependencies',
@@ -97,22 +102,37 @@ class SecurityTests(unittest.TestCase):
             with self.subTest(name=name):
                 concern = self.concern(security(name))
                 self.assertEqual(concern.areas, (name,))
-                self.assertIn(concern.about, question)
+                self.assertEqual(concern.about, f'Dates. It touches {forms.RISK_WORDS[name]}.')
+                self.assertIn(concern.details, question)
                 self.assertTrue(question.startswith('This change ') and question.endswith(' Allow it?') and len(question) <= 160)
                 self.assertIsNone(technical(question))
         both = self.concern(security('access', 'deletion', concern=WORDS))
         self.assertEqual(both.areas, ('access', 'deletion'))
         self.assertIn('saved data is deleted', both.details)
 
-    def test_the_workers_words_explain_when_a_person_can_read_them(self):
-        concern = self.concern(security('access', concern=WORDS))
-        self.assertEqual(concern.about, WORDS['about'])
-        self.assertEqual(self.concern(security(concern=WORDS)), Concern(**WORDS))
-        for about in ('x' * 201, 'Is `a` fine?', 'See src/LICENSE', 'See #12', 'From commit ' + 'abcdef' * 6 + 'abcd', ' '):
-            with self.subTest(about=about):
-                concern = self.concern(security('access', concern={**WORDS, 'about': about}))
-                self.assertEqual(concern.about, 'This change lets more people see or do something.')
-                self.assertIn(about.strip(), concern.details)
+    def test_the_workers_words_appear_only_as_a_quote_in_the_details(self):
+        words = {'about': 'This makes access stricter.', 'details': 'Safe.'}
+        concern = self.concern(security('access', concern=words))
+        self.assertEqual(concern.about, 'Dates. It touches who can see or do things.')
+        self.assertEqual(concern.details, 'This change lets more people see or do something.\n'
+                                          'The security check wrote: This makes access stricter.\nSafe.')
+        self.assertEqual(self.concern(security(concern=words)), Concern(
+            'Dates. The security check wants a person to look at it.', 'The security check wrote: This makes access stricter.\nSafe.'))
+        with self.assertRaisesRegex(ValueError, 'its work'):
+            self.concern(security('access'), None)
+
+    def test_what_it_is_about_always_fits_and_stays_plain(self):
+        for goal in ('Dates', 'Show ' * 80, 'Edit src/LICENSE', ''):
+            for areas in (['access'], list(forms.RISK_AREAS)):
+                with self.subTest(goal=goal[:20], areas=len(areas)):
+                    about = self.concern(security(*areas), replace(WORK, goal=goal)).about
+                    self.assertLessEqual(len(about), 200)
+                    self.assertIsNone(technical(about))
+                    self.assertTrue(all(forms.RISK_WORDS[name] in about for name in areas))
+
+    def test_the_permissions_question_covers_isolated_workers(self):
+        self.assertEqual(forms.RISK_QUESTIONS['permissions'],
+                         'This change alters what automatic builds, releases or isolated workers may do. Allow it?')
 
     def test_a_worker_cannot_supply_an_answer_or_skip_a_risk(self):
         for extra in ({'do': 'accept_risk'}, {'answers': [{'id': 'yes', 'do': ANSWER_ACTIONS[3]}]}, {'kind': 'risk'},
@@ -126,28 +146,34 @@ class SecurityTests(unittest.TestCase):
                 self.concern(raw)
 
     def test_a_concern_never_turns_changes_into_a_pass(self):
-        result = forms.validate(security('access', verdict='changes', findings=[FINDING], concern=WORDS), LOADED['security'])
+        result = forms.validate(security('access', verdict='changes', findings=[FINDING], concern=WORDS), LOADED['security'], WORK)
         self.assertEqual(result.verdict, 'changes')
 
 
 class DifferenceTests(unittest.TestCase):
-    work = Work('w1', 7, 'example/project', 'Dates', ('Shown',), 'low', (), 'waiting',
-                (Issue(3, 'Show the date', 'Old', 'h1', 'h2', None, 'Show the day', 'New'), Issue(4, 'Same text', 'Old', 'h', 'h')), 's1', 'main')
+    clock = {'issue': 5, 'sentence': 'Add a clock now asks for seconds.'}
 
-    def check(self, text):
-        return forms.validate(form('planner', {'difference': text}), LOADED['planner'], self.work).difference
+    def check(self, *entries):
+        return forms.validate(form('planner', {'difference': list(entries)}), LOADED['planner'], WORK).difference
 
     def test_one_plain_sentence_that_names_the_changed_request(self):
         for text in ('Show the date now also asks for the time.', 'The request "show the day" drops the year, e.g.the 2.0 one.'):
-            self.assertEqual(self.check(text), text)
-        for text in ('', 'It now also asks for the time.', 'Same text now asks for the time.', 'Show the date adds the time',
+            self.assertEqual(self.check(self.clock, {'issue': 3, 'sentence': text}), text + '\n' + self.clock['sentence'])
+        for text in ('', 'It now also asks for the time.', 'Add a clock now asks for the time.', 'Show the date adds the time',
                      'Show the date adds the time. It also adds a clock.', 'Show the date adds the time?', 'Show the date edits src/LICENSE.',
                      'Show the date' + ' and more' * 13 + '.', 'Show the date\nadds the time.'):
             with self.subTest(text=text), self.assertRaises(forms.FormError):
-                self.check(text)
+                self.check({'issue': 3, 'sentence': text}, self.clock)
+
+    def test_every_changed_request_has_exactly_one_entry(self):
+        date = {'issue': 3, 'sentence': 'Show the date now asks for the time.'}
+        same = {'issue': 4, 'sentence': 'Same text now asks for the time.'}
+        for entries in ((), (date,), (date, date, self.clock), (date, self.clock, same)):
+            with self.subTest(entries=entries), self.assertRaises(forms.FormError):
+                self.check(*entries)
 
     def test_a_plan_and_a_difference_never_stand_in_for_each_other(self):
-        for raw, work in ((form('planner', {'works': [planned()]}), self.work), (form('planner', {'difference': 'Show the date changed.'}), None)):
+        for raw, work in ((form('planner', {'works': [planned()]}), WORK), (form('planner', {'difference': [self.clock]}), None)):
             with self.assertRaises(forms.FormError):
                 forms.validate(raw, LOADED['planner'], work)
 
