@@ -264,7 +264,7 @@ any interruption, run the same command again.
 
 To go back, run `bin/forge update --switch-back`, check out the version from before,
 and run `bin/forge update --no-pull`. This works without the new store. It removes
-the workers of this installation and leaves the new store on disk, unused.
+the workers of this installation, signs everyone out and leaves the new store on disk, unused.
 
 ### When a later version changes the new store
 

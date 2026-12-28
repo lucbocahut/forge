@@ -291,6 +291,15 @@ CREATE TABLE repositories (
     full_name TEXT NOT NULL UNIQUE,
     enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1))
 ) STRICT;
+-- A repository that was switched off: only a `ready` label set after this time
+-- counts. Switching it on again moves the time forward.
+CREATE TABLE ready_after (
+    repository_id INTEGER PRIMARY KEY REFERENCES repositories(id),
+    at REAL NOT NULL
+) STRICT;
+CREATE TRIGGER repository_switched AFTER UPDATE OF enabled ON repositories
+WHEN NEW.enabled != OLD.enabled AND (NOT NEW.enabled OR EXISTS (SELECT 1 FROM ready_after WHERE repository_id = NEW.id))
+BEGIN INSERT INTO ready_after VALUES(NEW.id, unixepoch('subsec')) ON CONFLICT(repository_id) DO UPDATE SET at = excluded.at; END;
 CREATE TABLE configuration (
     domain TEXT NOT NULL,
     subject TEXT NOT NULL,

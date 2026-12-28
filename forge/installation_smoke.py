@@ -1,6 +1,7 @@
 """Installation-bound smoke work and atomic handover to selected repositories."""
 from copy import deepcopy
 from datetime import datetime
+import json
 import math
 import re
 import time
@@ -418,7 +419,9 @@ class InstallationSmoke:
                                           subject=self.generation, expected_revision=saved['revision'])
             self.configuration.replace_in(db, 'runtime.json', runtime, expected_revision=runtime_row['revision'] if runtime_row else 0)
             self.configuration.replace_in(db, 'factory.json', config, expected_revision=config_revision)
-            db.execute('UPDATE repositories SET enabled=0')
+            # Only a real change counts as switching off.
+            db.execute('UPDATE repositories SET enabled=0 WHERE enabled=1 AND id NOT IN (SELECT value FROM json_each(?))',
+                       (json.dumps([repo['id'] for repo in config['repositories'] if repo['enabled']]),))
             for target in config['repositories']:
                 db.execute('INSERT INTO repositories(id,full_name,enabled) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET '
                            'full_name=excluded.full_name,enabled=excluded.enabled', (target['id'], target['name'], int(target['enabled'])))
