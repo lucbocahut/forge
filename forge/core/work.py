@@ -26,6 +26,7 @@ FINISHED_SHOWN = 50
 FOREIGN_MERGE = 'foreign-merge:'  # Problem key: a bot merged without Forge.
 BUILD_ANSWERS = ('retry', 'use_new_text', 'keep_text')            # Another build, whatever the last one did.
 GO_ON_ANSWERS = BUILD_ANSWERS + ('more_minutes', 'allow_access')  # Go on after a Run that was stopped.
+LAPSED = 'The group changed. Set ready again to go on.'
 FORGE = 'forge'                                                   # Who decided, when no person did.
 UNBLOCK_ANSWERS = ('resume', 'allow_access')                      # What a blocked Run asks for.
 
@@ -39,9 +40,9 @@ def text_hash(title, body):
     return manifest_hash([title, body])
 
 
-def scope_hash(repository_id, issues, goal, done_when, risk, needs, base_branch):
-    """What an approval covers. `issues` holds (number, title, body)."""
-    return manifest_hash(dict(repository_id=repository_id, issues=sorted(map(list, issues)), goal=goal,
+def scope_hash(repository_id, issues, goal, done_when, risk, needs, base_branch, members=()):
+    """What an approval covers. `issues` holds (number, title, body), `members` a whole group."""
+    return manifest_hash(dict({'members': list(members)} if members else {}, repository_id=repository_id, issues=sorted(map(list, issues)), goal=goal,
                               done_when=list(done_when), risk=risk, needs=sorted(needs), base_branch=base_branch))
 
 
@@ -113,11 +114,11 @@ def _check(row):
 
 def _work(db, row):
     needs = tuple(json.loads(row['needs_json']))
-    return t.Work(**_plain(row, 'moved_why', 'merge_oid', 'go_ahead'), needs=needs, required=required_checks(needs),
+    return t.Work(**_plain(row, 'moved_why', 'merge_oid', 'go_ahead', 'ready_at'), needs=needs, required=required_checks(needs),
                   issues=tuple(t.Issue(*issue) for issue in db.execute(
                       'SELECT number,title,body,text_hash,latest_hash,seen_hash,latest_title,latest_body '
                       'FROM work_issues WHERE work_id=? ORDER BY number', (row['id'],))),
-                  done_when=tuple(json.loads(row['done_when_json'])),
+                  done_when=tuple(json.loads(row['done_when_json'])), members=tuple(json.loads(row['members_json'])),
                   approval=t.Approval(**json.loads(row['approval_json'])) if row['approval_json'] else None,
                   ask=_question(json.loads(row['ask_json'])) if row['ask_json'] else None,
                   decisions=tuple(t.Decision(*item) for item in db.execute(
@@ -201,15 +202,17 @@ def _rescope(db, work, now, person=None, needs=None):
     that extends an approval, and never makes one."""
     needs = list(work.needs if needs is None else needs)
     issues = [tuple(row) for row in db.execute('SELECT number,title,body FROM work_issues WHERE work_id=?', (work.id,))]
-    scope = scope_hash(work.repository_id, issues, work.goal, work.done_when, work.risk, needs, work.base_branch)
-    approval = _json(asdict(t.Approval(person, 'board', scope, now))) if person and work.approved else None
+    kept = person and work.approved
+    scope = scope_hash(work.repository_id, issues, work.goal, work.done_when, work.risk, needs, work.base_branch, work.members if kept else ())
+    approval = _json(asdict(t.Approval(person, 'board', scope, now))) if kept else None
     return dict(needs_json=_json(needs), scope_hash=scope, approval_json=approval)
 
 
-def propose(db, *, repository_id, issues, goal, done_when, risk, needs, base_branch, now):
+def propose(db, *, repository_id, issues, goal, done_when, risk, needs, base_branch, now, work_id=None):
     """Make a planned Work from (number, title, body) issues -> work id.
 
     Replaces planned Works that nobody approved and that hold one of the issues.
+    With `work_id` it fills that unapproved Work anew, also one whose approval lapsed.
     Refuses `issue_taken` when an issue is in any other unfinished Work.
     """
     issues, done_when, needs = sorted(map(tuple, issues)), list(done_when), sorted(set(needs))
@@ -219,8 +222,10 @@ def propose(db, *, repository_id, issues, goal, done_when, risk, needs, base_bra
              'invalid_work', 'A Work needs issues, a goal, a risk and a base branch')
     held = [get(db, row[0]) for row in db.execute(
         'SELECT DISTINCT w.id FROM work_issues i JOIN works w ON w.id=i.work_id WHERE i.active=1 AND i.repository_id=? '
-        'AND i.number IN (SELECT value FROM json_each(?)) ORDER BY w.position', (repository_id, _json(numbers))).fetchall()]
-    _require(all(work.state == 'planned' and not work.approval for work in held),
+        'AND i.number IN (SELECT value FROM json_each(?)) ORDER BY w.position', (repository_id, _json(numbers))).fetchall() if row[0] != work_id]
+    lapsed = any(work.lapsed for work in held)
+    held = [get(db, work_id), *held] if work_id else held
+    _require(not lapsed and all(work.state == 'planned' and not work.approval and work.repository_id == repository_id for work in held),
              'issue_taken', 'An issue is already in an unfinished Work')
     fields = dict(goal=goal, done_when_json=_json(done_when), risk=risk, needs_json=_json(needs), base_branch=base_branch,
                   scope_hash=scope_hash(repository_id, issues, goal, done_when, risk, needs, base_branch))
@@ -247,20 +252,37 @@ def propose(db, *, repository_id, issues, goal, done_when, risk, needs, base_bra
     return work_id
 
 
-def _approve(db, work, scope, person, source, now):
+def _approve(db, work, scope, person, source, now, **fields):
     _require(work.state == 'planned', 'not_planned', 'Only a planned Work can be approved')
     _require(work.scope_hash == scope, 'stale', 'The approval is for another scope')
     if not work.approved:
-        _set(db, work.id, approval_json=_json(asdict(t.Approval(person, source, scope, now))))
+        _set(db, work.id, approval_json=_json(asdict(t.Approval(person, source, scope, now))), **fields)
 
 
-def approve(db, work_id, *, scope_hash, actor, labeled_at, edited_at, now):
+def approve(db, work_id, *, scope_hash, actor, labeled_at, edited_at, now, parent=None, members=()):
     """The `ready` label, added by `actor` (people.Actor). For a group, `edited_at`
-    is the latest edit of the parent, its list and every issue (None: never edited).
+    is the latest edit of the parent, its list and every issue (None: never edited),
+    `parent` its number and `members` every issue below it, open or closed. A Work
+    whose approval lapsed keeps its branch, commit, pull request and Runs, and starts
+    a new scope with fresh tries.
     """
     _require(is_person(actor, db), 'not_a_person', 'Only a person with write access can approve')
     _require(edited_at is None or labeled_at > edited_at, 'edited_after_ready', 'An issue was edited after `ready`')
-    _approve(db, get(db, work_id), scope_hash, actor.login, 'ready', now)
+    work, members, fields = get(db, work_id), sorted(members), {}
+    _require(work.scope_hash == scope_hash, 'stale', 'The approval is for another scope')
+    ready_at = db.execute('SELECT ready_at FROM works WHERE id=?', (work_id,)).fetchone()[0]
+    _require(not work.lapsed or labeled_at > ready_at, 'edited_after_ready', 'The group changed after `ready`')
+    if parent or members:
+        _require(parent and parent not in members and len(set(members)) == len(members)
+                 and {issue.number for issue in work.issues} <= set(members), 'invalid_group', 'This is not the group of this Work')
+    if work.lapsed:
+        fields = dict(builds_used=0, mac_rounds=0)
+    if members and not work.approved:
+        # What was built and checked before the list changed was for another scope, also when the old list is back.
+        scope_hash = manifest_hash([scope_hash, members, now])
+        work = replace(work, scope_hash=scope_hash)
+    _approve(db, work, scope_hash, actor.login, 'ready', now, scope_hash=scope_hash, parent_number=parent,
+             members_json=_json(members), ready_at=labeled_at, **fields)
 
 
 def approve_setup(db, work_id, *, now):
@@ -720,6 +742,24 @@ def observe_issue(db, repository_id, number, *, title, body, closed, now):
             'SELECT 1 FROM work_issues WHERE work_id=? AND closed=0', (work.id,)).fetchone():
         _finish(db, work, 'dropped', 'All its issues were closed', now)
     return work.id
+
+
+def observe_group(db, work_id, *, members, now):
+    """Every issue below the parent issue now, open or closed -> True when the approval lapses.
+
+    A person approved exactly the list they saw. With another list the Work goes back to
+    planned until a person approves again; the old list coming back is not enough. A merge
+    that may have happened is settled first.
+    """
+    work = get(db, work_id)
+    if work.state == 'finished' or not work.approval or work.parent_number is None or _merge_sent(db, work_id) \
+            or sorted(members) == list(work.members):
+        return False
+    db.execute("UPDATE runs SET stopping=1,fence=? WHERE work_id=? AND state!='ended' AND stopping=0", (uuid.uuid4().hex, work_id))
+    if {issue.number for issue in work.issues} & set(members):  # An issue that was taken out is free again.
+        db.execute('DELETE FROM work_issues WHERE work_id=? AND number NOT IN (SELECT value FROM json_each(?))', (work_id, _json(list(members))))
+    _move(db, work, 'planned', LAPSED, now, ask_json=None, back_to=None, go_ahead=None, **_rescope(db, work, now))
+    return True
 
 
 def merged(db, work_id, *, pull_number, head_oid, merge_oid, actor, now):

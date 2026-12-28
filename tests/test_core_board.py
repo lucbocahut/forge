@@ -51,6 +51,12 @@ QUESTION = Question(kind='want', about='Stock warnings.', question='“Pause war
 class PaperTest(unittest.TestCase):
     """The four things that really happened, drawn from Work, Run and Check alone."""
 
+    def test_a_group_that_changed_says_what_to_do(self):
+        view = shown(work(parent_number=5, members=(1, 2)))
+        self.assertEqual((view['state'], view['approved'], view['why']), ('planned', None, 'The group changed. Set ready again to go on.'))
+        for other in (work(), work(parent_number=5, approval=APPROVED), work(parent_number=5, state='finished', outcome='dropped')):
+            self.assertIsNone(shown(other)['why'])
+
     def test_the_first_test_issue_shows_that_setup_approved_it(self):
         self.assertIsNone(shown(work())['approved'])
         self.assertEqual(shown(work(approval=replace(APPROVED, source='setup')))['approved'], 'setup')
