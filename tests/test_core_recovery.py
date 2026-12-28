@@ -198,7 +198,7 @@ TABLE = (
      able(), 'want'),
     ('a repaired template is used again, not one from another scope', FIRST,
      (blocked(1, 'builder', Missing('tool', 'python', '')), run(2, 'other', out='c2', scope_hash='s2')), (), able(BUILDER, OTHER),
-     RunNext('builder', None, (), 'faults')),
+     RunNext('builder', 'claude', (), 'faults')),
     # Access that a person refused.
     ('asked again', REFUSED, (LACKS, AGAIN_LACKS), (), able(BUILDER, DATABASE), 'repeats:builder'),
     ('asked again as a service', REFUSED, (LACKS, blocked(2, 'builder', Missing('service', 'postgres', ''))), (),
