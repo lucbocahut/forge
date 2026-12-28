@@ -1034,6 +1034,38 @@ class WorkTests(unittest.TestCase):
         self.assertEqual((item.needs, item.scope_hash, item.approval, len(item.decisions)),
                          (before.needs, before.scope_hash, before.approval, 4))
 
+    def test_forge_goes_on_without_access_only_after_a_person_refused_it(self):
+        def lacks(*names, kind='access'):
+            run = self.start(key)
+            self.end(run, 'blocked', result=t.Result('blocked', 'Stuck.', missing=tuple(
+                t.Missing(kind, name, 'Needed.') for name in names)))
+            return run
+
+        def cleared(note=None):
+            self.do(work.set_problem, key, version=self.get(key).version, key='repeats:builder', text='It asks again.')
+            self.do(work.clear_problem, 'repeats:builder', note=note)
+        key = self.approved()
+        before = self.get(key)
+        first = lacks('postgres')
+        cleared()
+        self.no_start('needs_answer', key)  # Nobody was asked about it.
+        asked = replace(question(), kind='more', subject='run:' + first.id)
+        shown = self.do(work.ask, key, asked, version=self.get(key).version)
+        self.do(work.answer, key, ask_id=shown, answer_id='resume', actor=OPERATOR)
+        lacks('postgres 16')
+        self.no_start('needs_answer', key)  # Only a cleared problem lets it try again,
+        cleared('Use a file.')
+        self.assertEqual(self.get(key).decisions[-1].answer,
+                         'This access was refused: postgres. The work must be done without it. Use a file.')
+        lacks('postgres')
+        self.no_start('needs_answer', key)  # and only once.
+        cleared()
+        lacks('postgres', 'redis')
+        cleared()
+        self.no_start('needs_answer', key)  # Nobody was asked about the second one.
+        item = self.get(key)
+        self.assertEqual((item.needs, item.scope_hash, item.approval), (before.needs, before.scope_hash, before.approval))
+
     def test_clearing_any_other_problem_decides_nothing(self):
         key = self.approved()
         self.end(self.start(key), 'failed', fault='forge')

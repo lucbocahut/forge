@@ -86,6 +86,9 @@ def decided(do, subject='run:r1', kind='want', question='A worker asks: "Which c
 
 
 RESUMED = dict(FIRST, decisions=(decided('resume'),))
+LACKS, AGAIN_LACKS = blocked(1, 'builder', ACCESS), blocked(2, 'builder', ACCESS)
+REFUSED = dict(FIRST, decisions=(decided('resume', kind='more'),))
+CLEARED = dict(FIRST, decisions=(decided('resume', kind='more'), replace(decided('resume', 'run:r2', 'do'), actor='forge')))
 RISKY = run(2, 'security', result=Result('done', '', verdict='pass', concern=CONCERN))
 VAGUE = run(2, 'security', result=Result('done', '', verdict='pass', concern=UNDESCRIBED))
 ASKS = check('security', 'ask', run_id='r2')
@@ -193,6 +196,19 @@ TABLE = (
      (TESTED, check('mac', 'changes', findings=(BAD,))), able(), RunNext('builder', 'claude', (BAD,), 'mac')),
     ('eight Mac rounds', dict(needs=('mac',), mac_rounds=8), (BUILT,), (TESTED, check('mac', 'changes')),
      able(), 'want'),
+    # Access that a person refused.
+    ('asked again', REFUSED, (LACKS, AGAIN_LACKS), (), able(BUILDER, DATABASE), 'repeats:builder'),
+    ('asked again as a service', REFUSED, (LACKS, blocked(2, 'builder', Missing('service', 'postgres', ''))), (),
+     able(BUILDER, DATABASE), 'repeats:builder'),
+    ('it goes on without', CLEARED, (LACKS, AGAIN_LACKS), (), able(BUILDER, DATABASE), RunNext('builder')),
+    ('and asks once more', CLEARED, (LACKS, AGAIN_LACKS, blocked(3, 'builder', ACCESS)), (), able(BUILDER, DATABASE),
+     'repeats:builder'),
+    ('other access is a new question', REFUSED, (LACKS, blocked(2, 'builder', ACCESS, Missing('access', 'network', ''))), (),
+     able(replace(BUILDER, network='none'), BUILDER), 'more'),
+    ('another scope may ask', dict(REFUSED, scope_hash='s2', approval=Approval('op', 'board', 's2', 1)),
+     (LACKS, replace(AGAIN_LACKS, scope_hash='s2')), (), able(BUILDER, DATABASE), 'more'),
+    ('what only Forge can set up was cleared', dict(FIRST, decisions=(decided('resume', kind='do'),)),
+     (blocked(1, 'builder', Missing('answer', 'Can you install it?', '')),), (), able(), RunNext('builder')),
     # Limits and risk.
     ('no minutes left', dict(minutes_used=240), (BUILT,), (TESTED,), able(), 'more'),
     ('less than a minute left', dict(minutes_used=239.5), (BUILT,), (TESTED,), able(), 'more'),
@@ -357,6 +373,7 @@ class World:
         self.author, self.truth = {}, {}
         # Against a head and scope, on any base: open risks, what a person accepted, and who wanted changes.
         self.flagged, self.accepted, self.rejected = defaultdict(set), defaultdict(set), set()
+        self.refused = defaultdict(set)  # Access, by scope.
         self.quiet = []      # Runs since a person, a repair or GitHub last changed anything.
         self.answered = None
         self.issues = {n: f'Quiet nights {n}' for n in range(pick([1, 1, 2]))}
@@ -480,8 +497,10 @@ class World:
 
     def ask(self, step, _):
         question = questions.validate(step.question)
+        asked = {name for item in question.answers if item.do == 'allow_access' for name in item.value}
+        assert not asked & self.refused[self.work.scope_hash], 'asked again for what was refused'
         for old in self.work.decisions:
-            if question.subject.startswith('run:') and old.subject.startswith('run:'):
+            if question.kind == old.kind == 'want' and question.subject[:4] == old.subject[:4] == 'run:':
                 assert old.question != question.question, 'asked again after an answer'
         last = next((r for r in store.snapshot(self.db).runs if r.work_id == self.id), None)
         if self.quiet and last.fault:  # Nothing has happened since the fault.
@@ -509,6 +528,8 @@ class World:
                 self.truth[('security', *self.exact())] = 'pass'
                 this = work.head_oid, work.scope_hash
                 self.accepted[this] |= self.flagged.pop(this)
+            if answer.do == 'resume' and work.ask.kind == 'more':
+                self.refused[work.scope_hash] |= {name for item in work.ask.answers if item.do == 'allow_access' for name in item.value}
             self.do(store.answer, self.id, ask_id=work.ask.id, answer_id=answer.id, actor=self.OPERATOR)
             self.quiet, self.answered = [], work.ask.question
         elif step.why == 'problem':
@@ -519,8 +540,8 @@ class World:
                 replace(t, tools=t.tools + names) for t in self.available.templates))
             store.clear_problem(self.db, work.problem_key)
             self.quiet = []
-            if work.problem_key.startswith(('asks:', 'repeats:')):  # Only a clearer request helps.
-                self.edit(World.clock)
+            now = self.work
+            assert (now.needs, now.scope_hash, now.approval) == (work.needs, work.scope_hash, work.approval), 'granted something'
         elif step.why == 'publish':
             build = next(r for r in store.snapshot(self.db).runs if r.work_id == self.id and r.output_oid and r.ending == 'done')
             head = build.published_oid or f'signed-{World.clock}'
@@ -608,6 +629,12 @@ class Walk(unittest.TestCase):
         self.assertEqual(world.work.ask.about, CONCERN.about)
         judged = [r for r in store.snapshot(world.db).runs if r.returns == 'security']
         self.assertEqual([r.input_oid for r in judged], [world.work.head_oid] * 3)
+
+    def test_refused_access_then_a_new_scope(self):
+        """Seed 2216 once made recovery start a run that the store refused."""
+        world = self.world(2216)
+        while world.work.state != 'finished':
+            world.step()
 
     def test_every_story_ends_within_the_limits(self):
         outcomes = Counter()
