@@ -177,7 +177,9 @@ class ContainerRunner:
             else:
                 bundles = []
             role = job.get('role')
-            if role == 'triage':
+            if 'note' in job:
+                note = dict(job['note'])  # A template's run: the caller prepared the whole assignment.
+            elif role == 'triage':
                 from .contracts import triage_note
                 note = triage_note(job)
             elif role == 'discussion':
@@ -190,7 +192,8 @@ class ContainerRunner:
                         proxy='http://forge-egress:3128', provider=self.config.get('provider', 'codex'),
                         model=model(self.config) if enabled(self.config) else self.config.get('model'), boundary_environment=self.boundary().environment())
             previous = source.mirror.prepared(job['id'])
-            authorization = previous['publication_authorization'] if previous else publication_authorization(job, source.github)
+            authorization = (previous['publication_authorization'] if previous else
+                             {} if 'note' in job else publication_authorization(job, source.github))
             prepared = source.prepare(job, note, publication_authorization=authorization, bundle_inputs=bundles)
             self.source_record(job)
             boundary = self.boundary(job).prepare(job, input_directory=prepared.input_directory,
@@ -268,7 +271,7 @@ class ContainerRunner:
 
     @staticmethod
     def name(job):
-        return 'forge-job-' + identifier(job['id'])
+        return 'forge-job-' + identifier((job.get('container') or job['id']).removeprefix('forge-job-'))
 
     def inspect(self, job, *, deadline=None, resources=False):
         name = self.name(job)

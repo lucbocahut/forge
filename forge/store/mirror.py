@@ -188,6 +188,9 @@ class MirrorStore:
 
     def authority_in(self, db, job_id):
         """Read exact live ownership from all execution domains in one snapshot."""
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'").fetchone():
+            from ..core.containers import authority_in
+            return authority_in(db, job_id, self.clock())
         from .transitions import Lifecycle
         from .recovery import execution_gates
         from .models import TransitionError
