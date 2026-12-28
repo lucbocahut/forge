@@ -283,13 +283,16 @@ def _counts(db, work, template, input_oid, base_oid, conflict):
     last = db.execute("SELECT * FROM runs WHERE work_id=? AND returns=? AND scope_hash=? AND (returns='change' "
                       'OR input_oid=? AND base_oid=?) ORDER BY ordinal DESC LIMIT 1',
                       (work.id, kind, work.scope_hash, input_oid, base_oid)).fetchone()
-    said = db.execute('SELECT go_ahead FROM works WHERE id=?', (work.id,)).fetchone()[0]
     if last is None:
         return 'builds' if kind == 'change' else None
+    # An answer about one Run lets only that Run go on. Any other counts for the next Run.
+    about = db.execute('SELECT action FROM decisions WHERE work_id=? AND subject=? ORDER BY sequence DESC LIMIT 1',
+                       (work.id, 'run:' + last['id'])).fetchone()
+    said = about[0] if about else db.execute('SELECT go_ahead FROM works WHERE id=?', (work.id,)).fetchone()[0]
     if last['ending'] == 'failed':
         return 'builds' if kind == 'change' and not last['fault'] else 'faults'
     if last['ending'] == 'blocked':
-        if said in UNBLOCK_ANSWERS:
+        if about and said in UNBLOCK_ANSWERS:
             return None
         lacked = _result(json.loads(last['result_json'])).missing if last['result_json'] else ()
         _require(all(_supplied(item, work, template, last) for item in lacked),
@@ -412,15 +415,17 @@ def release(db, run_id, *, now):
     db.execute('UPDATE leases SET released_at=? WHERE run_id=? AND released_at IS NULL', (now, run_id))
 
 
-def published(db, work_id, *, version, branch, pull_number, head_oid, base_oid, now):
+def published(db, work_id, *, version, branch, pull_number, head_oid, base_oid, base_ref, now):
     """GitHub shows the last build: building -> checking.
 
     The publication receipt of that Run must name this repository, branch, pull
     request and head, and a Work keeps its branch and pull request. While
     checking, the same head with a new base only records the new base.
+    `base_ref` is the branch the pull request targets on GitHub now.
     """
     work = _open(db, work_id, version)
     _require(not changed_issues(work), 'issue_changed', 'An issue changed after approval')
+    _require(base_ref == work.base_branch, 'wrong_base', 'The pull request targets a branch that nobody approved')
     if work.state == 'checking' and (branch, pull_number, head_oid) == (work.branch, work.pull_number, work.head_oid):
         _set(db, work_id, base_oid=base_oid)
         return
@@ -580,7 +585,9 @@ def answer(db, work_id, *, ask_id, answer_id, actor, now):
         fields = _rescope(db, work, now, actor.login, sorted({*work.needs, *chosen.value}))
     if chosen.do in ('retry', 'use_new_text', 'allow_access'):  # A fresh start; minutes never go back.
         fields.update(builds_used=0, mac_rounds=0)
-    _move(db, work, to, why, now, ask_json=None, back_to=None, go_ahead=chosen.do, **fields)
+    if not work.ask.subject.startswith('run:'):
+        fields['go_ahead'] = chosen.do
+    _move(db, work, to, why, now, ask_json=None, back_to=None, **fields)
     return chosen
 
 
@@ -685,7 +692,7 @@ def _finish(db, work, outcome, why, now, **fields):
 
 
 def _merge_target(work):
-    return {name: getattr(work, name) for name in ('repository_id', 'branch', 'pull_number', 'head_oid', 'base_oid')}
+    return {name: getattr(work, name) for name in ('repository_id', 'base_branch', 'branch', 'pull_number', 'head_oid', 'base_oid')}
 
 
 def _merge_guard(db, work_id, payload):
@@ -698,15 +705,17 @@ def _merge_guard(db, work_id, payload):
              'may_not_merge', 'The merge rule does not hold for this commit')
 
 
-def claim_merge(db, effect_id, *, now):
+def claim_merge(db, effect_id, *, base_ref, now):
     """Right before the request leaves: the merge rule again, then count the attempt
-    -> what to merge: repository_id, branch, pull_number, head_oid and base_oid."""
+    -> what to merge: repository_id, base_branch, branch, pull_number, head_oid and
+    base_oid. `base_ref` is the branch the pull request targets on GitHub now."""
     row = db.execute("SELECT * FROM effects WHERE id=? AND kind='merge' AND status IN ('intended','refused') "
                      'AND uncertain_at IS NULL AND proof_json IS NULL',
                      (effect_id,)).fetchone()
     _require(row, 'merge_sent', 'This merge may already have been sent')
     target = json.loads(row['payload_json'])
     _merge_guard(db, row['work_id'], target)
+    _require(base_ref == target['base_branch'], 'wrong_base', 'The pull request targets a branch that nobody approved')
     db.execute("UPDATE effects SET status='sent',attempts=attempts+1,updated_at=? WHERE id=?", (now, effect_id))
     return target
 
@@ -728,9 +737,9 @@ def retire_merge(db, effect_id, *, pull_number, head_oid, state, merged, now):
 
 
 def show_status(db, work_id, *, body, now):
-    """The text the status comment should show -> its revision. The newest wins: an
-    older one that waits is not sent any more. Its effect holds only the revision;
-    the text and GitHub's id of the comment are in `comments`.
+    """The text the status comment should show -> its revision. The newest wins: it
+    replaces one that was never sent; one that was sent stays open until `claim_status`.
+    Its effect holds only the revision; the text and GitHub's id are in `comments`.
     """
     row = db.execute('SELECT body,revision FROM comments WHERE work_id=?', (work_id,)).fetchone()
     if row and row['body'] == body:
@@ -739,14 +748,40 @@ def show_status(db, work_id, *, body, now):
     db.execute('INSERT INTO comments(work_id,body,revision) VALUES(?,?,?) ON CONFLICT(work_id) DO UPDATE '
                'SET body=excluded.body,revision=excluded.revision', (work_id, body, revision))
     db.execute("UPDATE effects SET status='refused',updated_at=? WHERE work_id=? AND kind='comment' "
-               "AND status IN ('intended','sent','uncertain')", (now, work_id))
+               "AND status='intended'", (now, work_id))
     _save_intent(db, work_id, f'status:{work_id}:{revision}', 'comment', _json({'revision': revision}), now)
     return revision
 
 
+def _known_comment(db, work_id, remote_id):
+    """The one status comment of this Work, by GitHub's id: kept, and never replaced."""
+    _require(not db.execute('SELECT 1 FROM comments WHERE work_id=? AND remote_id!=?', (work_id, str(remote_id))).fetchone(),
+             'other_comment', 'This Work already has another status comment')
+    db.execute('UPDATE comments SET remote_id=? WHERE work_id=?', (str(remote_id), work_id))
+
+
+def claim_status(db, work_id, *, found, now):
+    """Right before the newest text leaves -> (revision, body, comment id), or None
+    when GitHub already shows it. `found` is the id of the comment with this Work's
+    marker in a listing read just now, or None when it shows none. Edit the comment
+    with the returned id; create one only when that is None.
+    """
+    if found is not None:
+        _known_comment(db, work_id, found)
+    row = db.execute('SELECT * FROM comments WHERE work_id=? AND shown<revision', (work_id,)).fetchone()
+    if row is None:
+        return None
+    key = f"status:{work_id}:{row['revision']}"
+    db.execute("UPDATE effects SET status='refused',updated_at=? WHERE work_id=? AND kind='comment' AND key!=? "
+               "AND status IN ('sent','uncertain')", (now, work_id, key))
+    db.execute("UPDATE effects SET status='sent',attempts=attempts+1,updated_at=? WHERE key=?", (now, key))
+    return row['revision'], row['body'], row['remote_id']
+
+
 def status_shown(db, work_id, *, revision, remote_id, now):
     """GitHub shows this revision, in the comment with this id."""
-    db.execute('UPDATE comments SET shown=MAX(shown,?),remote_id=? WHERE work_id=?', (revision, str(remote_id), work_id))
+    _known_comment(db, work_id, remote_id)
+    db.execute('UPDATE comments SET shown=MAX(shown,?) WHERE work_id=?', (revision, work_id))
     db.execute("UPDATE effects SET status='confirmed',remote_id=?,updated_at=? WHERE key=? AND status IN ('sent','uncertain')",
                (str(remote_id), now, f'status:{work_id}:{revision}'))
 
