@@ -24,8 +24,8 @@ from .types import AskNext, Available, MergeNext, ProblemNext, RunNext, WaitNext
 LOG = logging.getLogger(__name__)
 TESTS_WORKFLOW = '.github/workflows/ci.yml'
 SEEN_AGAIN = ('tests-', 'mac-', 'pull:', 'merge:', 'wait:')  # Problems the next look at GitHub can end.
-# What a new version of Forge does not end: a merge by another program, and a worker's own question.
-KEPT_PROBLEMS = ('foreign-merge:', 'asks:', 'repeats:', 'undescribed-risk:')
+# What a new version of Forge does not end: a merge by another program, a worker's own question, and a leak.
+KEPT_PROBLEMS = ('foreign-merge:', 'asks:', 'repeats:', 'undescribed-risk:', 'leaked-key:')
 SAME_ERROR_TIMES = 3
 NOT_YET = 'GitHub does not show yet that this can be merged.'
 # The first word of a WaitNext that may not last. The others are for a person, or have a deadline of their own.

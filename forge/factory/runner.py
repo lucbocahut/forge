@@ -226,6 +226,12 @@ class ContainerRunner:
         except (OSError, ValueError):
             return {}
 
+    def delivered(self, job):
+        """The keys this worker was given, or None when that is not known. A login file also holds
+        addresses, scopes and plan names, which are no keys."""
+        values = self.job_secrets(job).get('values') or ()
+        return [value for value in values if not re.fullmatch(r'https?://\S+|[a-z_]+(:[a-z_]+)+|default_\w+', value)] or None
+
     def _scrub_values(self, job):
         stored = self.job_secrets(job)
         return ([self.environ.get(name, '') for name in self.config['provider_environment']]
@@ -585,7 +591,11 @@ class ContainerRunner:
                 entries = archive.getmembers()
                 if len(entries) != 1 or not entries[0].isfile() or entries[0].size > result_limit:
                     raise ValueError('Invalid result artifact')
-                captured['result'] = json.loads(scrub(archive.extractfile(entries[0]).read().decode(), secrets), object_pairs_hook=unique)
+                text = archive.extractfile(entries[0]).read().decode()
+                captured['result'] = json.loads(scrub(text, secrets), object_pairs_hook=unique)
+                from ..publication_artifacts import carries
+                if carries((text + json.dumps(json.loads(text), ensure_ascii=False)).encode(), self.delivered(job) or ()):
+                    captured['leaked'] = True  # Scrubbing hides it, so it is noted here.
         except (RunnerError, ValueError, tarfile.TarError, UnicodeError):
             captured['missing'].append('valid result artifact')
         try:

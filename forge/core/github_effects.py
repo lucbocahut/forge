@@ -16,6 +16,7 @@ import uuid
 from ..factory.github import GitHubBudgetExhausted, GitHubUnavailable
 from ..factory.publisher_runtime import PublicationRuntime
 from ..factory.source_inputs import digest
+from ..publication_artifacts import PublicationClaim
 from ..request_metrics import RequestBudgetExhausted
 from ..store.db import StoreError
 from ..store.models import IdempotencyConflict, TransitionError
@@ -196,7 +197,12 @@ class Builds:
             return {'result': {'output_commit': db.execute('SELECT output_oid FROM runs WHERE id=?', (run_id,)).fetchone()[0]}}
 
     def bundle(self, run_id):
-        return self.captures.bundle(self._ref(run_id))
+        """Only what was compared with the keys its worker had."""
+        ref = self._ref(run_id)
+        keys = self.captures.capture(ref).get('keys')
+        if keys != 'absent':
+            raise PublicationClaim(**(keys or {'code': 'keys_unchecked'}))
+        return self.captures.bundle(ref)
 
 
 class GitHubEffects:
