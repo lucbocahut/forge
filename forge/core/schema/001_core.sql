@@ -20,6 +20,9 @@ CREATE TABLE works (
     back_to TEXT CHECK (back_to IN ('planned','building','checking')),
     scope_hash TEXT NOT NULL CHECK (length(scope_hash) = 64),
     approval_json TEXT CHECK (approval_json IS NULL OR json_type(approval_json) = 'object'),
+    parent_number INTEGER CHECK (parent_number > 0), -- Of a group, with all its issues, as a person approved it.
+    members_json TEXT NOT NULL DEFAULT '[]' CHECK (json_type(members_json) = 'array'),
+    ready_at REAL, -- The time of the last label that counted. One label never counts twice.
     base_branch TEXT NOT NULL,
     branch TEXT,
     pull_number INTEGER CHECK (pull_number > 0),
@@ -195,7 +198,8 @@ CREATE TRIGGER work_moves_legally BEFORE UPDATE OF state ON works WHEN NEW.state
     OR OLD.state != 'finished' AND NEW.state = 'finished'
     OR OLD.state IN ('planned','building','checking') AND NEW.state = 'waiting' AND NEW.back_to = OLD.state
     OR OLD.state = 'waiting' AND NEW.state = OLD.back_to
-    OR OLD.state = 'waiting' AND OLD.back_to = 'checking' AND NEW.state = 'building')
+    OR OLD.state = 'waiting' AND OLD.back_to = 'checking' AND NEW.state = 'building'
+    OR OLD.state != 'finished' AND NEW.state = 'planned' AND NEW.approval_json IS NULL AND NEW.parent_number IS NOT NULL)
 BEGIN SELECT RAISE(ABORT,'illegal move'); END;
 CREATE TRIGGER work_builds_only_approved BEFORE UPDATE OF state ON works
 WHEN NEW.state = 'building' AND json_extract(NEW.approval_json,'$.scope_hash') IS NOT NEW.scope_hash

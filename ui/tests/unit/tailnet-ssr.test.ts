@@ -45,7 +45,7 @@ describe('Tailscale identity across server rendering', () => {
     }
     // useForgeApi retains raw response access for ETags and timing headers.
     const request = createFetch({ fetch: localFetch as typeof fetch })
-    const response = await request.raw('/api/issues', { headers: { host: origin }, ...{ context: page.context } })
+    const response = await request.raw('/api/runtime', { headers: { host: origin }, ...{ context: page.context } })
     expect(response._data.operator).toEqual({ id: 1000 })
     expect(calls).toHaveLength(3)
     expect(calls.every(row => !row.socket && row.login === 'operator@example.com')).toBe(true)

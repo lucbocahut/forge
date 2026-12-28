@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  accountAlert, accountAlerts, accountHref, accountsHeadline, accountsPill, accountsSignature, downAccounts, type CodingAccount,
+  accountAlert, accountAlerts, accountHref, accountsPill, accountsSignature, downAccounts, type CodingAccount,
 } from '../../app/utils/accounts'
 
 const clock = (at: number) => new Date(at * 1000).toISOString().slice(11, 16)
@@ -44,7 +44,6 @@ describe('coding account alerts', () => {
     const all = [account('codex', 'ok'), account('claude', 'ok')]
     expect(accountAlerts(all, clock)).toEqual([])
     expect(accountsPill(all)).toBeNull()
-    expect(accountsHeadline(all)).toBeNull()
     expect(accountsSignature(all)).toBe('')
     expect(accountAlerts(undefined, clock)).toEqual([])
   })
@@ -54,7 +53,6 @@ describe('coding account alerts', () => {
     expect(accountAlerts(all, clock).map(a => a.provider)).toEqual(['codex', 'claude'])
     expect(accountsPill(all)).toBe('2 accounts down')
     expect(accountsPill([all[1]!])).toBe('1 account down')
-    expect(accountsHeadline([all[1]!])).toBe('Codex signed out')
     expect(downAccounts(all)).toHaveLength(2)
   })
 

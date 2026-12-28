@@ -207,10 +207,17 @@ class Work:
     created_at: float = 0
     moved_at: float = 0
     decisions: tuple = ()  # Oldest first.
+    parent_number: int | None = None  # The parent issue of an approved group.
+    members: tuple = ()    # Every issue below it when a person approved, open or closed.
 
     @property
     def approved(self):
         return self.approval is not None and self.approval.scope_hash == self.scope_hash
+
+    @property
+    def lapsed(self):
+        """Its group changed after a person approved it: only a new `ready` lets it go on."""
+        return self.state == 'planned' and self.approval is None and self.parent_number is not None
 
 
 @dataclass(frozen=True)

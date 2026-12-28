@@ -29,7 +29,7 @@ describe('login setup readiness', () => {
   })
   afterEach(() => { wrapper?.unmount(); wrapper = undefined; vi.useRealTimers() })
   async function mount() {
-    wrapper = await mountSuspended(Login, { global: { stubs: { SignInScene: true } } })
+    wrapper = await mountSuspended(Login)
     await flushPromises()
     return wrapper
   }

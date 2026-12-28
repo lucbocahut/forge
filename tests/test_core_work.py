@@ -807,6 +807,111 @@ class WorkTests(unittest.TestCase):
         self.edit(1, 'Third')
         self.assertFalse(self.may_merge(key))
 
+    # A group that changes
+
+    def ready(self, key, *members, **values):
+        """A person labels the parent issue 50 while it lists these issues."""
+        self.do(work.approve, key, **{**self.label(key), 'parent': 50, 'members': members, **values})
+
+    def group(self, key, *members):
+        return self.do(work.observe_group, key, members=members)
+
+    def test_an_approval_is_for_the_group_that_was_seen(self):
+        key = self.propose(1, 2)
+        for wrong in (dict(parent=None), dict(members=()), dict(members=(1, 3)), dict(members=(1, 2, 50)), dict(members=(1, 2, 2))):
+            self.refused('invalid_group', work.approve, key, **{**self.label(key), 'parent': 50, 'members': (1, 2), **wrong})
+        self.ready(key, 3, 2, 1)  # The third is closed already.
+        item = self.get(key)
+        self.assertEqual((item.parent_number, item.members, item.approved, item.lapsed), (50, (1, 2, 3), True, False))
+        self.assertFalse(self.group(key, 2, 1, 3))
+        self.assertEqual(self.get(key), item)
+        single = self.approved(9)
+        self.assertFalse(self.group(single, 9))
+        self.assertEqual((self.get(single).parent_number, self.get(single).members), (None, ()))
+
+    def test_a_group_that_changes_loses_its_approval(self):
+        for state in ('planned', 'building', 'checking', 'waiting'):
+            for members in ((1, 2, 3), (1,)):
+                with self.subTest(state=state, members=members):
+                    key = self.propose(1, 2)
+                    self.ready(key, 1, 2)
+                    if state != 'planned':
+                        run = self.start(key)
+                        self.end(run, output_oid=oid('9'))
+                    if state in ('checking', 'waiting'):
+                        self.receipt(run, oid('a'))
+                        self.do(work.published, key, **self.publish(key, oid('a')))
+                    if state == 'waiting':
+                        shown = self.ask(key)
+                    before = self.get(key)
+                    self.assertEqual(before.state, state)
+                    self.assertTrue(self.group(key, *members))
+                    item = self.get(key)
+                    self.assertEqual((item.state, item.approval, item.lapsed, item.ask, item.problem), ('planned', None, True, None, None))
+                    self.assertEqual((item.branch, item.head_oid, item.pull_number), (before.branch, before.head_oid, before.pull_number))
+                    self.assertEqual(self.sql('SELECT moved_why FROM works WHERE id=?', key), [(work.LAPSED,)])
+                    self.assertEqual([issue.number for issue in item.issues], [n for n in (1, 2) if n in members])
+                    self.no_start('not_approved', key)
+                    if state == 'waiting':
+                        self.refused('question_stale', work.answer, key, ask_id=shown, answer_id='resume', actor=OPERATOR)
+                    if state == 'building':
+                        self.receipt(run, oid('a'))
+                        self.refused('not_building', work.published, key, **self.publish(key, oid('a')))
+                    self.assertFalse(self.group(key, 1, 2))  # The old list again: only a person approves.
+                    self.assertFalse(self.get(key).approved)
+                    self.refused('issue_taken', work.propose, repository_id=REPO, issues=[(1, 'T', 'B')], goal='Other', done_when=[],
+                                 risk='low', needs=[], base_branch='main')
+                    self.do(work.drop, key, version=self.get(key).version, why='No')
+
+    def test_a_group_that_changes_stops_its_run(self):
+        key = self.propose(1, 2)
+        self.ready(key, 1, 2)
+        run = self.start(key)
+        self.group(key, 1, 2, 3)
+        now = self.snapshot().runs[0]
+        self.assertNotEqual(now.fence, run.fence)
+        self.assertFalse(self.end(run, output_oid=oid('8'), free=False))
+        self.end(now, output_oid=oid('9'))
+        self.assertEqual((self.snapshot().runs[0].ending, self.get(key).state), ('stopped', 'planned'))
+
+    def test_a_group_that_changes_never_merges_and_a_sent_merge_is_settled_first(self):
+        key = self.propose(1, 2)
+        self.ready(key, 1, 2)
+        self.built(key)
+        self.github(key)
+        self.judge(key, 'review')
+        self.judge(key, 'security')
+        effect = self.merge_intent(key)
+        self.do(work.claim_merge, effect, base_ref='main')
+        before = self.get(key)
+        self.assertFalse(self.group(key, 1))
+        self.assertEqual(self.get(key), before)
+        self.do(work.retire_merge, effect, pull_number=5, head_oid=oid('a'), state='closed', merged=False)
+        second = self.merge_intent(key, 'merge:2')
+        self.assertTrue(self.group(key, 1))
+        self.refused('may_not_merge', work.claim_merge, second, base_ref='main')
+        self.assertTrue(self.merge(key))  # A person still may.
+
+    def test_a_changed_group_is_approved_again_with_its_new_list(self):
+        for members in ((1, 2, 3), (1, 2)):
+            with self.subTest(members=members):
+                key = self.propose(1, 2)
+                self.ready(key, 1, 2)
+                self.built(key)
+                self.github(key)
+                before = self.get(key)
+                self.group(key, 1, 2, 3)
+                self.do(work.propose, repository_id=REPO, issues=[(n, f'Title {n}', f'Body {n}') for n in members], goal='Alerts work',
+                        done_when=['An alert arrives'], risk='normal', needs=[], base_branch='main', work_id=key)
+                self.refused('edited_after_ready', work.approve, key, **self.label(key), parent=50, members=members)  # The old label.
+                self.ready(key, *members, labeled_at=30)
+                item = self.get(key)
+                self.assertEqual((item.approved, item.lapsed, item.members, item.builds_used, item.branch, item.head_oid, item.pull_number),
+                                 (True, False, members, 0, 'forge/1', oid('a'), 5))
+                self.assertNotEqual(item.scope_hash, before.scope_hash)
+                self.assertEqual(self.start(key).ordinal, 2)
+                self.do(work.drop, key, version=self.get(key).version, why='No')
+
     def test_a_question_about_a_change_that_was_undone_goes_away(self):
         key = self.approved()
         self.edit(1, 'Second')
@@ -928,6 +1033,38 @@ class WorkTests(unittest.TestCase):
         item = self.get(key)
         self.assertEqual((item.needs, item.scope_hash, item.approval, len(item.decisions)),
                          (before.needs, before.scope_hash, before.approval, 4))
+
+    def test_forge_goes_on_without_access_only_after_a_person_refused_it(self):
+        def lacks(*names, kind='access'):
+            run = self.start(key)
+            self.end(run, 'blocked', result=t.Result('blocked', 'Stuck.', missing=tuple(
+                t.Missing(kind, name, 'Needed.') for name in names)))
+            return run
+
+        def cleared(note=None):
+            self.do(work.set_problem, key, version=self.get(key).version, key='repeats:builder', text='It asks again.')
+            self.do(work.clear_problem, 'repeats:builder', note=note)
+        key = self.approved()
+        before = self.get(key)
+        first = lacks('postgres')
+        cleared()
+        self.no_start('needs_answer', key)  # Nobody was asked about it.
+        asked = replace(question(), kind='more', subject='run:' + first.id)
+        shown = self.do(work.ask, key, asked, version=self.get(key).version)
+        self.do(work.answer, key, ask_id=shown, answer_id='resume', actor=OPERATOR)
+        lacks('postgres 16')
+        self.no_start('needs_answer', key)  # Only a cleared problem lets it try again,
+        cleared('Use a file.')
+        self.assertEqual(self.get(key).decisions[-1].answer,
+                         'This access was refused: postgres. The work must be done without it. Use a file.')
+        lacks('postgres')
+        self.no_start('needs_answer', key)  # and only once.
+        cleared()
+        lacks('postgres', 'redis')
+        cleared()
+        self.no_start('needs_answer', key)  # Nobody was asked about the second one.
+        item = self.get(key)
+        self.assertEqual((item.needs, item.scope_hash, item.approval), (before.needs, before.scope_hash, before.approval))
 
     def test_clearing_any_other_problem_decides_nothing(self):
         key = self.approved()
