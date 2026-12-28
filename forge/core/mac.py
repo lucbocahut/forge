@@ -81,13 +81,15 @@ def newest(work, runs, *, workflow_id, workflow=WORKFLOW):
 
 # The verdict
 
-def read(work, run, *, now, published_at, workflow_id, workflow_blob, trusted_blob,
-         suite=None, jobs=(), log=None, artifacts=(), workflow=WORKFLOW, label=LABEL,
+def read(work, run, *, now, published_at, workflow_id, runner_id, workflow_blob,
+         trusted_blob, suite=None, jobs=(), log=None, artifacts=(), workflow=WORKFLOW, label=LABEL,
          answer_seconds=ANSWER_SECONDS, build_seconds=BUILD_SECONDS):
     """Decide the check from the newest run of the Work's head commit.
 
     published_at    when Forge published the head, in Unix seconds
     workflow_id     GitHub's id for the workflow, kept since the repository was connected
+    runner_id       GitHub's id for the runner that setup made for this repository, from the
+                    settings. Without it nothing passes
     workflow_blob   git's id for the workflow file at the head commit, or None
     trusted_blob    the same file at the base commit, or None
     suite           GET /check-suites/{run.check_suite_id}: which app made the run.
@@ -128,11 +130,14 @@ def read(work, run, *, now, published_at, workflow_id, workflow_blob, trusted_bl
         # Jobs appear a moment after the run does.
         late = now - _seconds(run.get('run_started_at'), published_at) > answer_seconds
         return reading('pending', problem='mac-not-run' if done or late else None)
-    if label not in (job.get('labels') or ()):
+    # The label can be given to any runner. Only the one that setup made counts.
+    taken = job.get('runner_id') or None
+    if label not in (job.get('labels') or ()) or (
+            taken is not None and (type(runner_id) is not int or taken != runner_id)):
         return reading('pending', problem='mac-wrong-runner')
 
     if job.get('status') != 'completed':
-        if job.get('runner_id'):
+        if taken:
             started, limit, late = job.get('started_at'), build_seconds, 'mac-stuck'
         else:
             started, limit, late = job.get('created_at'), answer_seconds, 'mac-no-answer'
@@ -142,7 +147,7 @@ def read(work, run, *, now, published_at, workflow_id, workflow_blob, trusted_bl
     result = job.get('conclusion')
     if result == 'skipped':
         return reading('pending', problem='mac-not-run')
-    if not job.get('runner_id'):
+    if not taken:
         # GitHub gives up on a job nobody took, and calls that a failure or a cancellation.
         return reading('pending', problem='mac-no-answer')
     step = next((item for item in job.get('steps') or () if item.get('name') == STEP), {})

@@ -16,34 +16,42 @@ from ..mirror.policy import MirrorError
 from ..request_metrics import RequestBudgetExhausted
 from ..store.configuration import Configuration
 from ..store.db import StoreError
-from . import board, observe, setup_issue, status, templates, work as works
+from . import board, observe, questions, setup_issue, status, templates, work as works
 from .github_effects import announce
-from .types import AskNext, Available, MergeNext, ProblemNext, RunNext
+from .types import AskNext, Available, MergeNext, ProblemNext, RunNext, WaitNext
 
 LOG = logging.getLogger(__name__)
 MODES = ('running', 'paused', 'draining')
 TESTS_WORKFLOW = '.github/workflows/ci.yml'
-SEEN_AGAIN = ('tests-', 'mac-', 'pull:', 'merge:')  # Problems the next look at GitHub can end.
+SEEN_AGAIN = ('tests-', 'mac-', 'pull:', 'merge:', 'wait:')  # Problems the next look at GitHub can end.
 HELD_BY_A_PERSON = 'foreign-merge:'                 # The one problem a new version of Forge does not end.
 STATUS_SECONDS = 24 * 60 * 60
 SAME_ERROR_TIMES = 3
+# The first word of a WaitNext that may not last. The others are for a person, or have a deadline of their own.
+WAITS = {'check': 'A check on GitHub is not finished after half an hour.', 'verdict': 'The answer of a check was not saved.'}
 # The outside world gave no clear answer. Nothing is concluded; the next pass looks again.
 UNCLEAR = (GitHubUnavailable, RequestBudgetExhausted, RunnerError, MirrorError, BlockingIOError)
+
+
+class Waiting(Exception):
+    """Something Forge needs is not there right now. The text is for a person."""
 
 
 class Engine:
     """`config()` is the runtime configuration, `providers()` the signed-in entries
     of its provider pool, `workflow(repository_id)` the file that runs the tests.
+    `mac_runner(repository_id)` is GitHub's id of the Mac that setup made for it; without one no Mac build passes.
     `generation` names this version of Forge and its worker image.
     """
 
     def __init__(self, store, github, containers, effects, *, after, config, providers, generation='',
-                 workflow=lambda repository_id: TESTS_WORKFLOW, loaded=None, clock=time.time):
+                 workflow=lambda repository_id: TESTS_WORKFLOW, mac_runner=lambda repository_id: None, loaded=None,
+                 clock=time.time):
         self.store, self.github, self.containers, self.effects = store, github, containers, effects
         self.after, self.config, self.providers, self.generation = after, config, providers, generation
-        self.workflow, self.clock = workflow, clock
+        self.workflow, self.mac_runner, self.clock = workflow, mac_runner, clock
         self.templates = templates.load() if loaded is None else loaded
-        self.stopping, self.errors, self.repositories = threading.Event(), {}, {}
+        self.stopping, self.errors, self.since, self.repositories = threading.Event(), {}, {}, {}
         containers.settle, containers.allowed = self.settle, lambda: self.mode() != 'paused'
 
     # Start, pause, drain, stop.
@@ -114,8 +122,15 @@ class Engine:
         try:
             step(*args)
             self.errors.pop(name, None)
-        except UNCLEAR as error:
+            self.since.pop(name, None)
+            if any(work.problem_key == 'wait:' + name for work in self._snapshot().works):
+                with self.store.write() as db:
+                    works.clear_problem(db, 'wait:' + name)
+        except (Waiting, *UNCLEAR) as error:
             LOG.info('%s: %s; looking again next time', name, error)
+            if self.clock() - self.since.setdefault(name, self.clock()) >= observe.LATE:  # Nothing waits for long unseen.
+                self._concerned(name, ProblemNext('wait:' + name, str(error) if isinstance(error, Waiting) else
+                                                  'Forge gets no clear answer from GitHub or from a worker.'))
         except StoreError as error:
             LOG.info('%s: %s (%s)', name, error, error.code)
         except Exception as error:
@@ -124,7 +139,15 @@ class Engine:
             times = self.errors.get(name, (kind, 0))
             self.errors[name] = (kind, times[1] + 1 if times[0] == kind else 1)
             if self.errors[name][1] == SAME_ERROR_TIMES:
-                self._problem(name, ProblemNext('engine:' + kind, 'Forge runs into the same error each time.'))
+                self._concerned(name, ProblemNext('engine:' + kind, 'Forge runs into the same error each time.'))
+
+    def _concerned(self, name, problem):
+        """Set a problem on every open Work that `name`, a Work, a Run or a repository, holds up."""
+        snapshot = self._snapshot()
+        held = {run.work_id for run in snapshot.runs if run.id == name}
+        for work in snapshot.works:
+            if work.state != 'finished' and (work.id == name or work.id in held or work.repository == name):
+                self._problem(work.id, problem)
 
     def _snapshot(self):
         with self.store.read_snapshot() as db:
@@ -202,26 +225,48 @@ class Engine:
 
     def advance(self, work_id):
         work, runs, _ = self._read(work_id)
-        item = dict(repo=work.repository, repo_id=work.repository_id)
-        if work.pull_number and not self._follow(item, work, runs):
-            return
+        item, conflict = dict(repo=work.repository, repo_id=work.repository_id), False
+        if work.problem_key == 'wait:' + work_id:
+            self._problem(work_id, None)  # Try again. It comes back at once if nothing changed.
+        if work.pull_number:
+            pr = self.github.pr(item, work.pull_number)
+            if not self._follow(item, work, runs, pr):
+                return
+            conflict = pr.get('mergeable') is False
         work, runs, _ = self._read(work_id)
         if not self._publish(work, runs):
             return
         work, runs, checks = self._read(work_id)
         step = self.after(work, runs, checks, Available(self.templates, tuple(dict.fromkeys(e['provider'] for e in self._pool()))))
+        if (conflict and work.state == 'checking' and work.approved and not work.problem and not works.changed_issues(work)
+                and not isinstance(step, (AskNext, ProblemNext))):
+            # Recovery cannot see a conflict. No check of this version matters any more.
+            last = next(run for run in runs if run.access[0] == 'write')
+            step = RunNext(last.template, None, (observe.merge_base(work, work.base_oid),))
+        else:
+            conflict = False
         live = next((run for run in runs if run.state != 'ended'), None)
-        if live and isinstance(step, (RunNext, AskNext, ProblemNext)):
+        if live and not isinstance(step, WaitNext):
             self.containers.step(live.id, stop='Something else comes first.')
+            return
+        word = step.why.split(' ')[0] if isinstance(step, WaitNext) else None
+        if word in WAITS:
+            raise Waiting(WAITS[word])
+        if word == 'provider':
+            built = next((run.provider for run in runs if run.published_oid and run.published_oid == work.head_oid), None)
+            self._no_provider(work, built if work.state == 'checking' else None)
         elif isinstance(step, AskNext):
-            with self.store.write() as db:
-                works.ask(db, work_id, step.question, version=work.version, now=self.clock())
+            self._ask(work, step.question)
         elif isinstance(step, ProblemNext):
             self._problem(work_id, step)
         elif self.mode() == 'running' and isinstance(step, RunNext):
-            self._start(item, work, checks, step)
+            self._start(item, work, checks, step, conflict)
         elif self.mode() == 'running' and isinstance(step, MergeNext):
             self._merge(work)
+
+    def _ask(self, work, question):
+        with self.store.write() as db:
+            works.ask(db, work.id, question, version=work.version, now=self.clock())
 
     def _problem(self, work_id, problem):
         """Set it, or with None end the kind of problem that a look at GitHub can end."""
@@ -235,9 +280,8 @@ class Engine:
             elif work.problem_key and work.problem_key.startswith(SEEN_AGAIN):
                 works.clear_problem(db, work.problem_key)
 
-    def _follow(self, item, work, runs):
+    def _follow(self, item, work, runs, pr):
         """Read the pull request and what GitHub says about it. False: nothing else may happen to this Work now."""
-        pr = self.github.pr(item, work.pull_number)
         settled = self.effects.settle_merge(work, pr)
         if settled == 'stuck':
             self._problem(work.id, ProblemNext('merge:' + work.id, 'GitHub does not say whether the merge happened.'))
@@ -245,14 +289,15 @@ class Engine:
             return False
         if work.state != 'checking':
             return True
-        if pr.get('state') != 'open' or (pr.get('head') or {}).get('sha') != work.head_oid:
+        if pr.get('state') != 'open' or pr.get('draft') is not False or (pr.get('head') or {}).get('sha') != work.head_oid or (
+                pr.get('base') or {}).get('ref') != work.base_branch:
             self._problem(work.id, ProblemNext('pull:' + work.id, 'The pull request was closed or changed by someone else.'))
             return False
         tip = observe.base_tip(self.github, item, work.base_branch)
         if tip != work.base_oid and not works.changed_issues(work):
             with self.store.write() as db:
                 works.published(db, work.id, version=work.version, branch=work.branch, pull_number=work.pull_number,
-                                head_oid=work.head_oid, base_oid=tip, now=self.clock())
+                                head_oid=work.head_oid, base_oid=tip, base_ref=pr['base']['ref'], now=self.clock())
             work = self._read(work.id)[0]
         live = next((run for run in runs if run.state != 'ended'), None)
         if live and (live.input_oid, live.base_oid) != (work.head_oid, work.base_oid):
@@ -262,17 +307,17 @@ class Engine:
 
     def _read_checks(self, item, work, pr):
         """Save what GitHub's own checks say -> the first problem among them, or None."""
-        if pr.get('mergeable') is False:
-            readings = [observe.mac.Reading(observe.stale(work, self.clock()))]
-        else:
+        readings = []
+        if pr.get('mergeable') is not False:  # With a conflict GitHub runs no checks, and old ones say nothing.
             found = observe.workflow_runs(self.github, item, work)
             file = self.workflow(work.repository_id)
             readings = [observe.tests(self.github, item, work, found, file, self._workflow_id(item, file), self.clock())]
             if 'mac' in work.needs and self.github.contains(item, work.base_oid, work.head_oid):
                 readings.append(observe.mac_build(
-                    self.github, item, work, found, self._workflow_id(item, observe.mac.WORKFLOW), self.clock()))
+                    self.github, item, work, found, self._workflow_id(item, observe.mac.WORKFLOW),
+                    self.mac_runner(work.repository_id), self.clock()))
             elif 'mac' in work.needs:  # The Mac builds the head itself, so the head must hold the base.
-                readings.append(observe.mac.Reading(observe.stale(work, self.clock(), 'mac')))
+                readings.append(observe.mac.Reading(observe.stale(work, self.clock())))
         for check in (reading.check for reading in readings):
             if check.source:
                 with self.store.write() as db:
@@ -328,7 +373,7 @@ class Engine:
             resting = {row[0] for row in db.execute('SELECT provider FROM provider_cooldowns WHERE retry_at>?', (self.clock(),))}
         return [e for e in self.providers() if e['provider'] in templates.PROVIDERS and e['provider'] not in resting]
 
-    def _start(self, item, work, checks, step):
+    def _start(self, item, work, checks, step, conflict=False):
         template = next(t for t in self.templates if t.name == step.template)
         pool = [e for e in self._pool() if e['provider'] != step.avoid_provider]
         if not pool and template.returns not in ('verdict', 'security') and template.model != 'other':
@@ -340,6 +385,7 @@ class Engine:
             if not missing:
                 break
         if not pool:
+            self._no_provider(work, step.avoid_provider)
             return
         if missing:
             self._problem(work.id, ProblemNext('missing:' + ','.join(sorted(m.name for m in missing)),
@@ -347,21 +393,44 @@ class Engine:
             return
         slot = self._slot()
         if slot is None or not self.containers.room(entry['provider'], entry['model']):
-            return
+            raise Waiting('This computer has no room for another worker.')
         base, findings = work.base_oid, step.findings
         if template.returns not in ('verdict', 'security'):
             base = observe.base_tip(self.github, item, work.base_branch)
             if template.returns == 'change' and work.head_oid and not self.github.contains(item, base, work.head_oid):
                 note = observe.merge_base(work, base)
                 findings = (note, *(f for f in findings if f != note))
+        try:
+            run = self._save_run(work, template, entry, base, slot, checks, findings, conflict)
+        except StoreError as error:
+            question = {'limit_reached': lambda: questions.goal_not_reached(work, findings),
+                        'minutes_used_up': lambda: questions.more_minutes(work)}.get(error.code)
+            if template.returns != 'change' or question is None:
+                raise
+            self._ask(work, question())
+            return
+        self.containers.step(run.id)
+
+    def _save_run(self, work, template, entry, base, slot, checks, findings, conflict):
         with self.store.write() as db:
             run = works.start_run(db, work.id, version=work.version, template=template, provider=entry['provider'],
                                   model=entry['model'], input_oid=work.head_oid or base, base_oid=base, slot=slot,
-                                  container='forge-job-' + str(uuid.uuid4()), counts=step.counts, now=self.clock())
+                                  container='forge-job-' + str(uuid.uuid4()), conflict=conflict, now=self.clock())
             results = [c for c in checks if c.name in ('tests', 'mac') and (c.commit_oid, c.base_oid, c.scope_hash)
                        == (run.input_oid, run.base_oid, run.scope_hash)]
             self.containers.captures.begin(run.id, template, templates.launch(work, run, findings, results, self.templates))
-        self.containers.step(run.id)
+        return run
+
+    def _no_provider(self, work, avoid):
+        """A provider that rests comes back by itself. For one that is signed out, a person is needed."""
+        usable = lambda entries: {e['provider'] for e in entries} & set(templates.PROVIDERS) - {avoid}
+        if usable(self.providers()):
+            return
+        signed_out = sorted(usable(self.config()['provider_pool']))
+        if signed_out:
+            self._ask(work, questions.sign_in(work, signed_out[0].capitalize()))
+        else:
+            self._problem(work.id, ProblemNext('provider:none', 'Forge needs a second AI provider for this, and none is connected.'))
 
     def _slot(self):
         with self.store.read_snapshot() as db:
@@ -375,7 +444,10 @@ class Engine:
         if not config['merge_enabled'] or config['human_required'] or merge_mode(config, work.repository_id) != 'auto':
             self.effects.summarize(work.id)
             return
-        if self.effects.merge(work.id, lambda: self._look_again(work.id)) == 'refused':
+        result = self.effects.merge(work.id, lambda: self._look_again(work.id))
+        if result == 'waiting':
+            raise Waiting('GitHub does not say yet whether this can be merged.')
+        if result == 'refused':
             self._problem(work.id, ProblemNext('refused:' + work.id, 'GitHub refuses to merge this pull request.'))
 
     def _look_again(self, work_id):

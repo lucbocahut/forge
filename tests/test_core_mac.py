@@ -45,7 +45,7 @@ def newest(item, runs):
 
 
 def read(this=None, jobs=None, **changes):
-    options = dict(now=NOW, published_at=NOW - 700, workflow_id=70, workflow_blob='blob', trusted_blob='blob',
+    options = dict(now=NOW, published_at=NOW - 700, workflow_id=70, runner_id=3, workflow_blob='blob', trusted_blob='blob',
                    suite=SUITE, jobs=[job()] if jobs is None else jobs)
     return mac.read(work(), run() if this is None else this, **{**options, **changes})
 
@@ -117,6 +117,15 @@ class Verdict(unittest.TestCase):
             with self.subTest(key=key, jobs=jobs):
                 self.assertProblem(read(this, jobs), key)
 
+    def test_only_the_runner_from_the_settings_counts(self):
+        for wrong in (4, None, '3', True):
+            with self.subTest(wrong):
+                self.assertProblem(read(runner_id=wrong), 'mac-wrong-runner')
+        self.assertProblem(read(jobs=[job(runner_id=4)]), 'mac-wrong-runner')
+        for state in (dict(status='in_progress', conclusion=None), dict(conclusion='failure')):
+            self.assertProblem(read(run(status='in_progress'), [job(runner_id=4, **state)]),
+                               'mac-wrong-runner')
+
     def test_the_run_must_come_from_github_actions(self):
         for suite in (None, {**SUITE, 'app': {'id': 1}}, {**SUITE, 'app': None},
                       {**SUITE, 'id': 10}, {**SUITE, 'head_sha': OTHER}):
@@ -137,7 +146,7 @@ class Verdict(unittest.TestCase):
             self.assertProblem(read(waiting, [queued]), key)
         for ago, key in ((limit - 1, None), (limit + 1, 'mac-not-started')):
             reading = mac.read(work(), None, now=NOW, published_at=NOW - ago,
-                               workflow_id=70, workflow_blob='blob', trusted_blob='blob')
+                               workflow_id=70, runner_id=3, workflow_blob='blob', trusted_blob='blob')
             self.assertProblem(reading, key)
             self.assertEqual(reading.check.source, ())
 

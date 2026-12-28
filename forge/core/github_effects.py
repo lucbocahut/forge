@@ -8,6 +8,7 @@ only ever observed.
 A build is published in steps by the kept publisher, in the publication tables.
 Everything else is one row in `effects`.
 """
+from contextlib import contextmanager
 import json
 import time
 import uuid
@@ -27,6 +28,7 @@ UNSETTLED = ('sent', 'uncertain')
 PERMIT_SECONDS = 60      # How old the last look at GitHub may be when a merge is sent.
 RETRY_SECONDS, RETRY_CAP = 30, 900
 MAX_REFUSALS = 3
+COMMENT_SECONDS = 300    # Longer than any request can live: only then is a comment that is not listed not there.
 UNCERTAIN_SECONDS = 900  # After this, an unclear merge is a problem for Forge.
 REFUSED = frozenset({400, 401, 403, 404, 405, 409, 422})  # GitHub said no to exactly this request.
 ROLES = {'review': 'review', 'security': 'audit'}         # The check names repositories already require.
@@ -40,8 +42,7 @@ CONCLUSIONS = {'pass': 'success', 'changes': 'failure', 'ask': 'action_required'
 def announce(db, work, checks, now, *, status=None):
     """Save the intent of every check and of the comment this Work now calls for. Safe to repeat.
 
-    `status` is the text from status.text(). An effect never changes once saved,
-    so each new text is a new row; `flush` sends only the newest.
+    `status` is the text from status.text(). The store sends only the newest one.
     """
     for check in checks:
         if (check.name in ROLES and check.verdict in CONCLUSIONS and work.pull_number
@@ -51,10 +52,7 @@ def announce(db, work, checks, now, *, status=None):
                 role=ROLES[check.name], pull=work.pull_number, head=check.commit_oid, marker=marker,
                 conclusion=CONCLUSIONS[check.verdict], summary=SUMMARIES[check.verdict]), now)
     if status and work.issues:
-        rows = db.execute("SELECT payload_json FROM effects WHERE work_id=? AND kind='comment' ORDER BY rowid", (work.id,)).fetchall()
-        if not rows or json.loads(rows[-1][0])['body'] != status:
-            _intend(db, work, f'status:{work.id}:{len(rows) + 1}', 'comment',
-                    dict(number=work.issues[0].number, marker=f'forge-status {work.id}', body=status), now)
+        works.show_status(db, work.id, body=status, now=now)
 
 
 def _intend(db, work, key, kind, payload, now):
@@ -188,11 +186,13 @@ class GitHubEffects:
         if result['status'] != 'confirmed':
             return 'pending'
         receipt = result['receipt']
+        with self.store.read_snapshot() as db:
+            work = works.get(db, db.execute('SELECT work_id FROM runs WHERE id=?', (run_id,)).fetchone()[0])
+        pr = self.github.pr(dict(repo=work.repository, repo_id=work.repository_id), receipt['pull_number'])
         with self.store.write() as db:
-            work_id = db.execute('SELECT work_id FROM runs WHERE id=?', (run_id,)).fetchone()[0]
-            work = works.get(db, work_id)
-            works.published(db, work_id, version=work.version, branch=receipt['branch'], pull_number=receipt['pull_number'],
-                            head_oid=receipt['head_oid'], base_oid=receipt['base_oid'], now=self.clock())
+            works.published(db, work.id, version=work.version, branch=receipt['branch'], pull_number=receipt['pull_number'],
+                            head_oid=receipt['head_oid'], base_oid=receipt['base_oid'],
+                            base_ref=(pr.get('base') or {}).get('ref'), now=self.clock())
         return 'published'
 
     # The comment and the checks.
@@ -209,21 +209,30 @@ class GitHubEffects:
             newest = {self._subject(row): row['id'] for row in rows}
             for row in rows:
                 if newest[self._subject(row)] != row['id']:
-                    self._settle(row['id'], 'refused')  # Something newer replaces it.
+                    if row['kind'] == 'check':  # An older comment text is retired by the store, in claim_status.
+                        self._settle(row['id'], 'refused')
                 elif not row['attempts'] or self.clock() >= row['updated_at'] + min(
                         RETRY_CAP, RETRY_SECONDS * 2 ** min(row['attempts'] - 1, 10)):
+                    if row['kind'] == 'comment':
+                        self._comment(work, item, row['id'])
+                        continue
                     self._count(row['id'])
-                    try:
-                        remote = getattr(self, '_' + row['kind'])(item, json.loads(row['payload_json']))
-                    except (GitHubUnavailable, RequestBudgetExhausted):
-                        self._settle(row['id'], 'uncertain')
-                        raise
+                    with self._unclear(row['id']):
+                        remote = self._check(item, json.loads(row['payload_json']))
                     self._settle(row['id'], 'confirmed', remote)
+
+    @contextmanager
+    def _unclear(self, effect_id):
+        """Without a clear answer from GitHub the effect may have happened."""
+        try:
+            yield
+        except (GitHubUnavailable, RequestBudgetExhausted):
+            self._settle(effect_id, 'uncertain')
+            raise
 
     @staticmethod
     def _subject(row):
-        payload = json.loads(row['payload_json'])
-        return row['kind'], payload['marker']
+        return row['kind'], json.loads(row['payload_json']).get('marker')  # A Work has one comment.
 
     def _count(self, effect_id):
         """Before the request leaves: count it, and remember that it may have arrived."""
@@ -236,23 +245,38 @@ class GitHubEffects:
             db.execute('UPDATE effects SET status=?,remote_id=?,updated_at=? WHERE id=?',
                        (status, None if remote_id is None else str(remote_id), self.clock(), effect_id))
 
-    def _comment(self, item, payload):
+    def _comment(self, work, item, effect_id):
         """One comment per Work: found by its marker, written by Forge itself, and edited from then on."""
-        path, marker = f"/issues/{payload['number']}/comments", f"<!-- {payload['marker']} -->"
-        logins, body = set(self.github.publishers('controller')), payload['body'] + '\n\n' + marker
+        path, marker = f'/issues/{work.issues[0].number}/comments', f'<!-- forge-status {work.id} -->'
+        logins, asked_at = set(self.github.publishers('controller')), self.clock()
 
         def found():
             return next((c for c in self.github.pages('controller', item, path)
                          if marker in (c.get('body') or '') and (c.get('user') or {}).get('login') in logins), None)
         mine = found()
-        if mine is None:
-            self.github.call('controller', item, 'POST', path, {'body': body})
-        elif mine['body'] != body:
-            self.github.call('controller', item, 'PATCH', f"/issues/comments/{mine['id']}", {'body': body})
-        mine = found()
-        if mine is None or mine['body'] != body:
-            raise GitHubUnavailable('The comment is not there yet')
-        return mine['id']
+        with self.store.write() as db:
+            writable(db)
+            # Any earlier text counts: its request may still be on its way.
+            sent_at = db.execute("SELECT max(updated_at) FROM effects WHERE work_id=? AND kind='comment' AND attempts>0",
+                                 (work.id,)).fetchone()[0]
+            known = db.execute('SELECT remote_id FROM comments WHERE work_id=?', (work.id,)).fetchone()[0]
+            if mine is None and known is None and sent_at is not None and asked_at < sent_at + COMMENT_SECONDS:
+                return
+            claimed = works.claim_status(db, work.id, found=mine and mine['id'], now=self.clock())
+        if claimed is None:
+            return
+        revision, text, known = claimed
+        body = text + '\n\n' + marker
+        with self._unclear(effect_id):
+            if known is None:
+                self.github.call('controller', item, 'POST', path, {'body': body})
+            elif mine is None or mine['body'] != body:
+                self.github.call('controller', item, 'PATCH', f'/issues/comments/{known}', {'body': body})
+            mine = found()
+            if mine is None or mine['body'] != body:
+                raise GitHubUnavailable('The comment is not there yet')
+        with self.store.write() as db:
+            works.status_shown(db, work.id, revision=revision, remote_id=mine['id'], now=self.clock())
 
     def _check(self, item, payload):
         return self.github.check(item, payload['role'], {'head': payload['head'], 'pr': payload['pull']},
@@ -279,16 +303,11 @@ class GitHubEffects:
         if (pr.get('merged') is not True or not pr.get('merge_commit_sha')
                 or not self._pull_is(work, pr, (pr.get('head') or {}).get('sha'))):
             return False
-        effect, by, head = self.unsettled_merge(work.id), pr.get('merged_by') or {}, pr['head']['sha']
+        by = pr.get('merged_by') or {}
         actor = observe.actor(self.github, dict(repo=work.repository, repo_id=work.repository_id), by.get('login'), by.get('type'))
         with self.store.write() as db:
-            done = works.merged(db, work.id, pull_number=pr['number'], head_oid=head, merge_oid=pr['merge_commit_sha'],
-                                actor=actor, now=self.clock())
-            if done and effect:
-                sent = json.loads(effect['payload_json'])['head_oid'] == head
-                db.execute('UPDATE effects SET status=?,remote_id=?,updated_at=? WHERE id=?',
-                           ('confirmed' if sent else 'refused', pr['merge_commit_sha'], self.clock(), effect['id']))
-        return done
+            return works.merged(db, work.id, pull_number=pr['number'], head_oid=pr['head']['sha'],
+                                merge_oid=pr['merge_commit_sha'], actor=actor, now=self.clock())
 
     def settle_merge(self, work, pr):
         """Only observe a merge that may have been sent -> 'merged', 'gone', 'waiting' or 'stuck'."""
@@ -297,10 +316,11 @@ class GitHubEffects:
         effect = self.unsettled_merge(work.id)
         if effect is None:
             return 'gone'
-        head = json.loads(effect['payload_json'])['head_oid']
-        if pr.get('merged') is False and (pr.get('state') == 'closed' or (pr.get('head') or {}).get('sha') != head):
-            self._settle(effect['id'], 'refused')  # That request named a head this pull request no longer has.
-            return 'gone'
+        if pr.get('merged') is False and pr.get('number') == work.pull_number:
+            with self.store.write() as db:
+                if works.retire_merge(db, effect['id'], pull_number=pr['number'], head_oid=(pr.get('head') or {}).get('sha'),
+                                      state=pr.get('state'), merged=False, now=self.clock()):
+                    return 'gone'
         if effect['status'] == 'sent':
             self._settle_unclear(effect['id'])
         return 'stuck' if self.clock() - effect['updated_at'] >= UNCERTAIN_SECONDS else 'waiting'
@@ -331,10 +351,11 @@ class GitHubEffects:
             with self.store.write() as db:
                 if not works.may_merge(work, checks):
                     return 'changed'
-                _intend(db, work, key, 'merge', dict(head_oid=work.head_oid, base_oid=work.base_oid, pull=work.pull_number), self.clock())
-                effect = dict(db.execute('SELECT * FROM effects WHERE key=?', (key,)).fetchone())
+                effect_id = works.intend(db, work.id, key=key, kind='merge', now=self.clock(), payload=dict(
+                    head_oid=work.head_oid, base_oid=work.base_oid, pull_number=work.pull_number))
+                effect = dict(db.execute('SELECT * FROM effects WHERE id=?', (effect_id,)).fetchone())
             if effect['status'] == 'refused':
-                if effect['uncertain_at'] is not None or effect['attempts'] >= MAX_REFUSALS:
+                if effect['uncertain_at'] is not None or effect['proof_json'] or effect['attempts'] >= MAX_REFUSALS:
                     return 'refused'
                 if self.clock() < effect['updated_at'] + RETRY_SECONDS * 2 ** effect['attempts']:
                     return 'waiting'
@@ -348,10 +369,9 @@ class GitHubEffects:
             state = self._mergeable(work, fresh, tip)
             if state != 'ready':
                 return state
-            permit = dict(head=fresh['head']['sha'], base=tip, at=seen_at)
-            if not self.claim_merge(effect['id'], permit):
-                return 'changed'
-            return self._send_merge(work, item, effect['id'])
+            permit = dict(head=fresh['head']['sha'], base=tip, base_ref=fresh['base']['ref'], at=seen_at)
+            target = self.claim_merge(effect['id'], permit)
+            return self._send_merge(work, item, effect['id'], target) if target else 'changed'
 
     def summarize(self, work_id):
         """Everything passed, but in this repository a person merges: say so with the summary check."""
@@ -372,7 +392,8 @@ class GitHubEffects:
         return 'ready' if pr.get('mergeable') is True else 'waiting'
 
     def claim_merge(self, effect_id, permit):
-        """The last check and the count of the attempt, in one transaction. True: the request may leave now."""
+        """The last check and the count of the attempt, in one transaction
+        -> exactly what the request may name now, or None."""
         now = self.clock()
         with self.store.write() as db:
             writable(db)
@@ -382,16 +403,15 @@ class GitHubEffects:
                                "AND e.kind='merge' AND e.status IN ('sent','uncertain')", (row['repository_id'],)).fetchone()
             if (other or not now - PERMIT_SECONDS <= permit['at'] <= now
                     or (permit['head'], permit['base']) != (payload['head_oid'], payload['base_oid'])):
-                return False
+                return None
             try:
-                works.claim_merge(db, effect_id, now=now)
+                return works.claim_merge(db, effect_id, base_ref=permit['base_ref'], now=now)
             except StoreError:
-                return False
-        return True
+                return None
 
-    def _send_merge(self, work, item, effect_id):
+    def _send_merge(self, work, item, effect_id, target):
         try:
-            self.github.merge({**item, 'candidate': {'pr': work.pull_number, 'head': work.head_oid}})
+            self.github.merge({**item, 'candidate': {'pr': target['pull_number'], 'head': target['head_oid']}})
         except (GitHubUnavailable, RequestBudgetExhausted) as error:
             pr = self.github.pr(item, work.pull_number)
             if self.observe_merged(work, pr):

@@ -1,0 +1,329 @@
+"""Workers: behaviors 1 to 14 of the safety list. The login code of 15 did not change: tests/test_job_secrets.py."""
+import json
+import unittest
+
+from forge.core import work as works
+from forge.core.containers import authority_in, exclusive
+from forge.core.forms import RISK_AREAS
+from forge.factory.runner import RunnerError
+from forge.factory.worker_boundary import BoundaryError
+from forge.mirror.policy import MirrorError
+from tests.core_fixture import CoreCase
+
+
+class ContainerTests(CoreCase):
+    def start(self, name='builder', **values):
+        self.approve()
+        run = self.begin(name, **values)
+        self.assertEqual(self.containers.step(run.id), 'running')
+        return run
+
+    def logged_in(self):
+        return any(path.endswith('credentials.json') for _, path in self.docker.files)
+
+    def test_a_build_from_start_to_a_free_slot(self):
+        run = self.start()
+        head = self.finish_build(run)
+        self.assertEqual(self.containers.step(run.id), 'released')
+        ended = self.last()
+        self.assertEqual((ended.ending, ended.output_oid, ended.fault), ('done', head, None))
+        self.assertEqual(ended.minutes, 10)
+        self.assertFalse(any(self.docker.resources.values()))
+
+    def test_01_the_launch_is_saved_first_and_a_lost_container_is_found_by_its_name(self):
+        self.approve()
+        run = self.begin()
+        self.assertEqual(self.sql('SELECT container FROM leases')[0][0][:10], 'forge-job-')
+        self.assertFalse(self.docker.workers())
+        lost = []
+
+        def lose(args):  # Docker creates it, and the answer is lost.
+            if args[0] == 'create' and 'forge-job-' in args[args.index('--name') + 1] and not lost:
+                lost.append(self.docker.worker(args, None))
+                raise OSError('gone')
+        self.docker.before = lose
+        with self.assertRaises(RunnerError):
+            self.containers.step(run.id)
+        self.assertEqual(self.last().state, 'starting')
+        self.restart()
+        self.assertEqual(self.containers.held(), [run.id])
+        self.assertEqual(self.containers.step(run.id), 'running')
+        self.assertEqual(len(self.docker.workers()), 1)
+
+    def test_02_a_container_with_other_labels_is_not_used(self):
+        run = self.start()
+        for label in ('forge.execution', 'forge.slot'):
+            labels = self.worker()['Config']['Labels']
+            saved, labels[label] = labels[label], 'other'
+            with self.subTest(label), self.assertRaises(RunnerError):
+                self.containers.step(run.id)
+            labels[label] = saved
+            self.assertEqual(self.last().state, 'running')
+
+    def test_02_a_container_with_another_id_is_not_used(self):
+        run = self.start()
+        self.worker()['Id'] = 'b' * 64
+        with self.assertRaises(RunnerError):
+            self.containers.step(run.id)
+        self.assertEqual(len(self.docker.workers()), 1)
+
+    def dropped_when(self, ready):
+        """The Work is dropped at the first moment of the launch when `ready()` holds."""
+        key = self.approve()
+        run = self.begin()
+
+        def drop(args):
+            if self.work().state != 'finished' and ready():
+                self.do(works.drop, key, version=self.work().version, why='No longer wanted', now=self.now)
+        self.docker.before = drop
+        for _ in range(3):  # A refusal may first show as an unclear answer.
+            try:
+                self.containers.step(run.id)
+            except RunnerError:
+                pass
+        self.assertFalse(any(args[0] == 'start' and len(args[1]) == 64 for args in self.docker.log))
+        self.assertFalse(self.docker.workers())
+        self.assertEqual(self.containers.held(), [])
+
+    def test_03_permission_is_read_again_before_the_login_is_handed_over(self):
+        self.dropped_when(lambda: bool(self.docker.workers()))
+        self.assertFalse(self.logged_in())
+
+    def test_03_permission_is_read_again_before_the_start(self):
+        self.dropped_when(self.logged_in)
+        self.assertTrue(self.logged_in())
+
+    def test_03_a_pause_holds_a_launch_and_does_not_end_it(self):
+        self.approve()
+        run = self.begin()
+        self.containers.allowed = lambda: False
+        self.assertEqual(self.containers.step(run.id), 'starting')
+        self.assertFalse(self.docker.workers())
+        self.containers.allowed = lambda: True
+        self.assertEqual(self.containers.step(run.id), 'running')
+
+    def test_04_an_unknown_answer_never_means_gone(self):
+        run = self.start()
+        self.docker.broken = True
+        with self.assertRaises(RunnerError):
+            self.containers.step(run.id)
+        self.assertEqual((self.last().state, self.containers.held()), ('running', [run.id]))
+        self.docker.broken = False
+        del self.docker.resources['container'][self.worker()['Name'][1:]]  # A clear answer: it is not there.
+        self.containers.step(run.id)
+        self.assertEqual((self.last().ending, self.last().fault), ('failed', 'forge'))
+
+    def test_05_one_process_at_a_time(self):
+        run = self.start()
+        with exclusive(self.store.root / '.containers.lock'):
+            with self.assertRaises(BlockingIOError):
+                self.containers.step(run.id)
+            with self.effects.lock(), self.assertRaises(BlockingIOError):  # GitHub's lock is another one.
+                self.effects.flush(self.work().id)
+
+    def test_06_and_07_the_result_and_the_end_are_saved_before_anything_is_removed(self):
+        run = self.start()
+        self.finish_build(run)
+
+        def check(args):
+            if args[0] == 'rm':
+                self.assertEqual((self.last().state, self.last().ending), ('ended', 'done'))
+                self.assertTrue(self.containers.captures.bundle(self.sql('SELECT log_ref FROM runs')[0][0]))
+                raise OSError('lost')
+        self.docker.before = check
+        with self.assertRaises(RunnerError):
+            self.containers.step(run.id)
+        self.docker.before = lambda args: None
+        self.restart()
+        self.assertEqual(self.containers.step(run.id), 'released')
+
+    def test_07_the_runner_refuses_a_reset_without_a_saved_end(self):
+        run = self.start()
+        with self.assertRaisesRegex(RunnerError, 'fencing'):
+            self.containers.runner('codex', None).reset(self.containers.job(run.id))
+
+    def test_08_the_source_is_revoked_before_the_container_goes(self):
+        run = self.start()
+        self.finish_build(run)
+        seen = []
+        self.docker.before = lambda args: args[0] == 'rm' and seen.append(self.sources.mirror.prepared(run.id)['revoked_at'])
+        self.containers.step(run.id)
+        self.assertTrue(seen and seen[0] is not None)
+
+    def test_09_the_slot_stays_taken_until_the_container_is_proven_gone(self):
+        run = self.start()
+        self.finish_build(run)
+        remove = self.docker.worker
+        self.docker.worker = lambda args, given: '' if args[0] == 'rm' else remove(args, given)  # Says yes, does nothing.
+        with self.assertRaises(RunnerError):
+            self.containers.step(run.id)
+        self.assertEqual((self.last().state, self.containers.held()), ('ended', [run.id]))
+        self.docker.worker = remove
+        self.assertEqual(self.containers.step(run.id), 'released')
+        self.assertEqual(self.containers.held(), [])
+
+    def test_10_every_resource_is_checked_before_any_is_removed(self):
+        run = self.start()
+        self.finish_build(run)
+        next(iter(self.docker.resources['volume'].values()))['Labels']['forge.boundary'] = 'other'
+        endpoints = [name for name in self.docker.resources['container'] if name.startswith('forge-boundary-')]
+        with self.assertRaises((RunnerError, BoundaryError)):
+            self.containers.step(run.id)
+        self.assertEqual(list(self.docker.resources['container']), endpoints)
+        self.assertEqual(self.containers.held(), [run.id])
+
+    def test_11_a_build_counts_only_with_its_exact_inputs(self):
+        for field, value in (('job_id', 'other'), ('source_digest', 'f' * 64), ('bundle_digest', 'f' * 64)):
+            with self.subTest(field):
+                if not self.snapshot().works:
+                    self.approve()
+                run = self.begin()
+                self.containers.step(run.id)
+                self.finish_build(run, **{field: value})
+                self.containers.step(run.id)
+                self.assertEqual((self.last().ending, self.last().output_oid), ('failed', None))
+
+    def test_11_an_old_fence_changes_nothing(self):
+        run = self.start()
+        self.assertFalse(self.do(works.end_run, run.id, fence='old', ending='stopped', minutes=1, now=self.now))
+        self.assertEqual(self.last().state, 'running')
+
+    def edit(self, body='Something else.'):
+        self.do(works.observe_issue, 1, 1, title='Add alerts', body=body, closed=False, now=self.now)
+
+    def test_11_a_changed_request_stops_its_worker_and_keeps_the_commit(self):
+        run = self.start()
+        self.finish_build(run)
+        self.edit()
+        self.assertEqual(self.containers.step(run.id), 'released')
+        self.assertEqual(self.last().ending, 'stopped')
+        self.assertIsNotNone(self.last().output_oid)
+        self.assertFalse(any(self.docker.resources.values()))  # Found by the fence it started with.
+
+    def test_11_a_change_while_the_result_is_saved_wins(self):
+        run = self.start()
+        self.finish_build(run)
+        save = self.containers.captures.save
+
+        def late(*args):
+            self.containers.captures.save = save
+            self.edit()
+            return save(*args)
+        self.containers.captures.save = late
+        self.assertEqual(self.containers.step(run.id), 'running')
+        self.assertTrue(self.docker.workers())  # Not saved, so not reset.
+        self.assertEqual(self.containers.step(run.id), 'released')
+        self.assertEqual(self.last().ending, 'stopped')
+
+    def test_03_a_changed_request_never_starts_its_worker(self):
+        self.approve()
+        run = self.begin()
+        self.edit()
+        self.assertEqual(self.containers.step(run.id), 'released')
+        self.assertEqual((self.last().ending, self.docker.workers()), ('stopped', {}))
+
+    def test_a_risk_nobody_can_read_is_written_once_more(self):
+        self.published()
+        for ending in ('failed', 'done'):
+            run = self.begin('security', provider='claude')
+            self.containers.step(run.id)
+            risks = {area: area == 'network' for area in RISK_AREAS}
+            self.finish(run, 'security', dict(verdict='pass', findings=[], risks=risks, concern=None))
+            self.containers.step(run.id)
+            self.assertEqual((self.last().ending, self.last().fault), (ending, None))
+        self.assertEqual([c.verdict for c in self.snapshot().checks if c.name == 'security'], ['ask'])
+        self.assertTrue(self.last().result.concern.about)
+
+    def test_only_an_edit_makes_a_run_stopped(self):
+        run = self.start()
+        self.assertEqual(self.containers.step(run.id, stop='Something else comes first.'), 'released')
+        self.assertEqual((self.last().ending, self.last().fault, self.last().output_oid), ('failed', 'forge', None))
+
+    def test_12_the_assignment_never_changes_and_a_revoked_session_stays_revoked(self):
+        run = self.start()
+        before = self.sources.mirror.prepared(run.id)
+        self.restart()
+        self.containers.step(run.id)
+        self.assertEqual(self.sources.mirror.prepared(run.id)['source_input'], before['source_input'])
+        self.sources.mirror.revoke(before['session_id'])
+        with self.assertRaisesRegex(MirrorError, 'session_revoked'):
+            self.sources.prepare(self.containers.job(run.id), {})
+
+    def test_12_authority_ends_with_the_run_its_scope_and_its_time(self):
+        run = self.start()
+        with self.store.read_snapshot() as db:
+            self.assertEqual(authority_in(db, run.id, self.now)['execution_fence'], run.fence)
+            with self.assertRaises(MirrorError):
+                authority_in(db, run.id, run.started_at + 60 * run.minutes_reserved)
+        self.sql('UPDATE works SET scope_hash=?', 'f' * 64)
+        with self.store.read_snapshot() as db, self.assertRaises(MirrorError):
+            authority_in(db, run.id, self.now)
+
+    def test_14_secrets_are_on_disk_before_delivery_and_scrubbed_from_the_result(self):
+        self.approve()
+        run, seen = self.begin(), []
+        self.docker.before = lambda args: args[:2] == ['cp', '-a'] and seen.extend((self.root / 'state/factory/job-secrets').glob('*.json'))
+        self.containers.step(run.id)
+        self.assertTrue(seen)
+        self.finish(run, 'change', None, outcome='failed', why='It printed provider-secret-value.')
+        self.containers.step(run.id)
+        self.assertEqual(self.last().result.why, 'It printed [REDACTED].')
+        saved = b''.join(path.read_bytes() for path in (self.root / 'state/runs').rglob('*') if path.is_file())
+        self.assertNotIn(b'provider-secret-value', saved)
+
+    def test_a_worker_that_only_reads_hands_over_its_form_and_nothing_else(self):
+        self.published()
+        run = self.begin('reviewer', provider='claude')
+        self.containers.step(run.id)
+        self.finish(run, 'verdict', dict(verdict='pass', findings=[]), files=[('/work/output.bundle', b'smuggled')])
+        self.docker.log.clear()
+        self.containers.step(run.id)
+        capture = self.containers.captures.capture(self.sql('SELECT log_ref FROM runs WHERE id=?', run.id)[0][0])
+        self.assertEqual((self.last().ending, self.last().output_oid, capture['bundle']), ('done', None, None))
+        self.assertNotIn('worktree_bundle', capture)
+        self.assertFalse(any('output.bundle' in part for args in self.docker.log for part in args))
+
+    def test_network_none_gets_no_package_registry_at_all(self):
+        self.published()
+        for name in ('reviewer', 'security'):
+            allowed = self.templates[name].network == 'packages'
+            run = self.begin(name, provider='claude')
+            self.containers.step(run.id)
+            gateway = next(v for n, v in self.docker.resources['container'].items() if n.endswith('-gateway'))
+            self.assertEqual('--registry-socket' in gateway['Config']['Cmd'], allowed)
+            self.assertEqual('--no-registry' in gateway['Config']['Cmd'], not allowed)
+            self.assertEqual(any(m['Destination'] == '/registry' for m in gateway['Mounts']), allowed)
+            self.containers.step(run.id, stop='The test goes on')
+        self.assertEqual(self.templates['security'].network, 'none')
+
+    def test_a_planner_runs_without_a_work(self):
+        run = self.begin('planner', planner=True)
+        self.assertEqual(self.containers.step(run.id), 'running')
+        self.finish(run, 'plan', {'works': [dict(issues=[1], goal='Add alerts', done_when=['It alerts'], risk='low', needs=[])]})
+        self.assertEqual(self.containers.step(run.id), 'released')
+        self.assertEqual((self.last().ending, len(self.last().result.works)), ('done', 1))
+
+    def test_whose_fault_it_was(self):
+        self.approve()
+        for status, outcome in (('provider_error', ('failed', 'provider')), ('harness_error', ('failed', 'forge')), ('timeout', ('failed', None))):
+            with self.subTest(status):
+                run = self.begin()
+                self.containers.step(run.id)
+                self.finish(run, 'change', status=status, outcome='failed', why='No.')
+                self.containers.step(run.id)
+                self.assertEqual((self.last().ending, self.last().fault), outcome)
+        self.assertEqual(self.sql('SELECT provider FROM provider_cooldowns'), [('codex',)])
+
+    def test_a_late_worker_is_ended(self):
+        run = self.start()
+        self.now = run.started_at + 60 * run.minutes_reserved
+        self.containers.step(run.id)
+        self.assertEqual((self.last().ending, self.last().fault, self.last().result.why), ('failed', None, 'It ran out of time.'))
+
+    def test_the_image_says_what_it_has(self):
+        self.assertIn('tools', json.loads(self.containers.image_facts('codex', None)))
+        self.assertEqual(self.docker.log[-1][-2:], [self.config['image'], '/opt/forge/tools.json'])
+
+
+if __name__ == '__main__':
+    unittest.main()
