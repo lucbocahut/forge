@@ -8,16 +8,22 @@ import assert from 'node:assert/strict'
 export default async function (page, { base, scenario, requests }) {
   await page.goto(base + '/')
   assert.equal(await page.title(), 'Board · Forge')
+  // Links on GitHub to the pages the board replaced still arrive somewhere.
+  for (const old of ['/issues', '/issues/1%3A610', '/pull-requests/1/2']) {
+    await page.goto(base + old)
+    assert.equal(page.url(), base + '/', old)
+  }
+  await page.waitForFunction(() => document.querySelector('#__nuxt')?.__vue_app__?.config.globalProperties.$nuxt?.isHydrating === false)
   await page.getByRole('link', { name: 'Settings', exact: true }).click()
   await page.waitForURL(base + '/settings')
-  const status = await page.evaluate(async () => (await fetch('/api/factory')).status)
+  const status = await page.evaluate(async () => (await fetch('/api/runtime')).status)
   assert.equal(status, 200)
 
   // A POST without X-Forge-Action is rejected by the Nitro proxy itself
   // (403), and never reaches the mock.
   const before = await requests()
   const rejected = await page.evaluate(async () => {
-    const res = await fetch('/api/factory', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+    const res = await fetch('/api/runtime', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
     return res.status
   })
   assert.equal(rejected, 403)
@@ -26,7 +32,7 @@ export default async function (page, { base, scenario, requests }) {
 
   // A POST with X-Forge-Action reaches the mock and is recorded there.
   const accepted = await page.evaluate(async () => {
-    const res = await fetch('/api/factory', {
+    const res = await fetch('/api/runtime', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'X-Forge-Action': 'synthetic' },
       body: '{}',
@@ -38,13 +44,13 @@ export default async function (page, { base, scenario, requests }) {
   assert.equal(afterAccepted.length, afterRejected.length + 1)
   const last = afterAccepted[afterAccepted.length - 1]
   assert.equal(last.method, 'POST')
-  assert.equal(last.path, '/api/factory')
+  assert.equal(last.path, '/api/runtime')
 
   // With the mock upstream unreachable, the proxy answers 502 with its
   // exact reason string.
   await scenario('down')
   const down = await page.evaluate(async () => {
-    const res = await fetch('/api/factory')
+    const res = await fetch('/api/runtime')
     return { status: res.status, body: await res.json() }
   })
   assert.equal(down.status, 502)

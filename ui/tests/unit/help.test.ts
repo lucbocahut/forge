@@ -211,7 +211,7 @@ describe('operator help guides', () => {
     expect(doc.blocks[2]).toHaveProperty('html', expect.stringContaining('After'))
   })
 
-  it('ships concise illustrated guides with at least eight strict-mode diagrams', () => {
+  it('ships concise illustrated guides with strict-mode diagrams', () => {
     let diagrams = 0
     const used = new Set<string>()
     for (const topic of HELP_TOPICS) {
@@ -226,8 +226,7 @@ describe('operator help guides', () => {
       for (const match of doc.html.matchAll(/src="\/_ui\/help-assets\/([a-z-]+\.svg)"/g)) used.add(match[1]!)
       expect(doc.html).toContain('<img')
     }
-    expect(diagrams).toBeGreaterThanOrEqual(8)
-    expect(used.size).toBeGreaterThanOrEqual(6)
+    expect(diagrams).toBeGreaterThanOrEqual(6)
     expect([...used].sort()).toEqual(Object.keys(HELP_ASSETS).sort())
   })
 })

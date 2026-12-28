@@ -123,14 +123,6 @@ async function main() {
         body: JSON.stringify({ name }),
       })
     }
-    async function observeIssue(key, patch = {}, { envelope = {}, list = false } = {}) {
-      const response = await fetch(`${MOCK_BASE}/__issue`, {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ key, patch, envelope, list }),
-      })
-      if (!response.ok) throw new Error(`Invalid mock issue observation: ${key}`)
-      return response.json()
-    }
     async function accounts(list) {
       await fetch(`${MOCK_BASE}/__accounts`, {
         method: 'POST',
@@ -142,22 +134,8 @@ async function main() {
       const res = await fetch(`${MOCK_BASE}/__requests`)
       return res.json()
     }
-    async function observeDiscussion(message_id, action_state) {
-      const res = await fetch(`${MOCK_BASE}/__discussion-action`, {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ message_id, action_state }),
-      })
-      if (!res.ok) throw new Error('Unknown mock discussion message')
-    }
     async function replaceQuestion(id) {
       await fetch(`${MOCK_BASE}/__ask`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id }) })
-    }
-    async function discussionTime(elapsed) {
-      const res = await fetch(`${MOCK_BASE}/__discussion-time`, {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ elapsed }),
-      })
-      if (!res.ok) throw new Error('Invalid mock discussion time')
     }
 
     const entries = await readdir(__dirname)
@@ -172,7 +150,7 @@ async function main() {
       const name = specName.replace(/\.spec\.mjs$/, '')
       try {
         const mod = await import(pathToFileURL(path.join(__dirname, specName)).href)
-        await mod.default(page, { base: APP_BASE, scenario, requests, accounts, replaceQuestion, discussionTime, observeIssue, observeDiscussion })
+        await mod.default(page, { base: APP_BASE, scenario, requests, accounts, replaceQuestion })
         log(`PASS ${name}`)
       } catch (error) {
         failures += 1
