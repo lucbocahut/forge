@@ -303,7 +303,7 @@ class Table(unittest.TestCase):
                 elif expected is WaitNext:
                     self.assertIsInstance(step, WaitNext)
                 else:
-                    self.assertIn(expected, step.question.question)
+                    self.assertIn(expected, step.question.about + step.question.question)
         for changes, available in ((dict(minutes_used=240), everyone), ({}, able()), ({}, able(PLANNER, providers=()))):
             self.assertIsInstance(after(replace(edited, **changes), (BUILT,), (), available), AskNext)
 
