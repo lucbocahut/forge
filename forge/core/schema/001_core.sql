@@ -27,7 +27,7 @@ CREATE TABLE works (
     base_oid TEXT,
     merge_oid TEXT,
     foreign_merge_json TEXT CHECK (json_type(foreign_merge_json) = 'object'), -- A program merged without Forge.
-    go_ahead TEXT, -- The last answer, until a run used it.
+    go_ahead TEXT, -- The last answer that was not about one run, until a run used it.
     minutes_used REAL NOT NULL DEFAULT 0 CHECK (minutes_used >= 0),
     minutes_limit INTEGER NOT NULL DEFAULT 240 CHECK (minutes_limit > 0),
     builds_used INTEGER NOT NULL DEFAULT 0,
@@ -164,6 +164,7 @@ CREATE INDEX open_effects ON effects(status, created_at) WHERE status IN ('inten
 
 -- The status comment of a work: the text it should show. Each revision is
 -- delivered by its own effect; `shown` is the newest one GitHub has.
+-- There is one comment: its id never changes once it is known.
 CREATE TABLE comments (
     work_id TEXT PRIMARY KEY NOT NULL REFERENCES works(id),
     body TEXT NOT NULL,
@@ -255,6 +256,9 @@ CREATE TRIGGER effect_uncertain_stays BEFORE UPDATE OF uncertain_at ON effects W
 BEGIN SELECT RAISE(ABORT,'an uncertain effect stays known as one'); END;
 CREATE TRIGGER effect_proof_stays BEFORE UPDATE OF proof_json ON effects WHEN OLD.proof_json IS NOT NULL
 BEGIN SELECT RAISE(ABORT,'the proof is kept'); END;
+CREATE TRIGGER comment_stays BEFORE UPDATE OF work_id, remote_id ON comments
+WHEN NEW.work_id != OLD.work_id OR OLD.remote_id IS NOT NULL AND NEW.remote_id IS NOT OLD.remote_id
+BEGIN SELECT RAISE(ABORT,'a work has one status comment'); END;
 CREATE TRIGGER effect_no_delete BEFORE DELETE ON effects BEGIN SELECT RAISE(ABORT,'effects are kept'); END;
 CREATE TRIGGER lease_only_releases BEFORE UPDATE ON leases WHEN OLD.released_at IS NOT NULL
     OR NEW.run_id IS NOT OLD.run_id OR NEW.container IS NOT OLD.container OR NEW.slot IS NOT OLD.slot
