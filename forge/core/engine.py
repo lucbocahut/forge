@@ -29,7 +29,8 @@ KEPT_PROBLEMS = ('foreign-merge:', 'asks:', 'repeats:', 'undescribed-risk:', 'le
 SAME_ERROR_TIMES = 3
 NOT_YET = 'GitHub does not show yet that this can be merged.'
 # The first word of a WaitNext that may not last. The others are for a person, or have a deadline of their own.
-WAITS = {'check': 'A check on GitHub is not finished after half an hour.', 'verdict': 'The answer of a check was not saved.'}
+WAITS = {'check': 'A check on GitHub is not finished after half an hour.', 'verdict': 'The answer of a check was not saved.',
+         'publish': 'The finished change was not put on GitHub.', 'merge': NOT_YET}
 # The outside world gave no clear answer. Nothing is concluded; the next pass looks again.
 UNCLEAR = (GitHubUnavailable, RequestBudgetExhausted, RunnerError, MirrorError, BlockingIOError)
 
@@ -122,7 +123,7 @@ class Engine:
     def tick(self):
         of = {run.id: run.work_id for run in self._snapshot().runs}
         for run_id in self.containers.held():
-            self._try(run_id, self._step, run_id, holds=lambda work: work.id == of.get(run_id))
+            self._try(run_id, self._step, run_id, of.get(run_id), holds=lambda work: work.id == of.get(run_id))
         with self.store.read_snapshot() as db:
             repositories = [dict(repo_id=row['id'], repo=row['full_name']) for row in
                             db.execute('SELECT id,full_name FROM repositories WHERE enabled=1 ORDER BY id')]
@@ -139,8 +140,12 @@ class Engine:
         for work_id in self.effects.left() if self.mode() != 'paused' else ():
             self._try('settle:' + work_id, self.effects.settle_left, work_id, holds=lambda other: other.id == work_id)
 
-    def _step(self, run_id):
-        waiting = self.mode() != 'running' and self.containers.job(run_id)['state'] == 'starting'
+    def _step(self, run_id, work_id):
+        starting = self.containers.job(run_id)['state'] == 'starting'
+        waiting = starting and self.mode() != 'running'
+        if starting and work_id:  # With a problem nothing starts. `advance` shows its own wait again if this does not help.
+            with self.store.write() as db:
+                works.clear_problem(db, 'wait:' + work_id)
         # Nothing may start now, and a Run that waits for its start would hold up the drain.
         self.containers.step(run_id, stop='Forge starts nothing now.' if waiting else None)
 
@@ -342,6 +347,8 @@ class Engine:
             self.containers.step(live.id, stop='Something else comes first.')
             return
         word = step.why.split(' ')[0] if isinstance(step, WaitNext) else None
+        if word == 'worker' and live and live.state == 'starting':
+            raise Waiting('The worker for this work cannot start yet. Forge keeps trying.')
         if word in WAITS:
             raise Waiting(WAITS[word])
         if word == 'provider':
@@ -459,6 +466,8 @@ class Engine:
             code = str(result.get('code'))
             LOG.warning('Publishing %s stopped: %s', work.id, code if re.fullmatch('[a-z_]{1,64}', code) else 'unknown')
             self._problem(work.id, ProblemNext('publish:' + work.id, 'The finished change could not be put on GitHub.'))
+        if result == 'pending':
+            raise Waiting('The finished change cannot be put on GitHub yet. Forge keeps trying.')
         return result == 'published'
 
     def settle(self, db, run_id, now):
@@ -556,7 +565,7 @@ class Engine:
         if not self._automatic(work.repository_id):
             if not self.effects.summarize(work.id, lambda: self._look_again(work.id)):
                 raise Waiting(NOT_YET)
-            return
+            raise Waiting('Every check passed. A person has to merge the pull request.')
         result = self.effects.merge(work.id, lambda: self._look_again(work.id))
         if result in ('waiting', 'changed'):
             raise Waiting(NOT_YET)
