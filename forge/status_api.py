@@ -33,7 +33,7 @@ RUNTIME_FIELDS = ('active', 'runtime', 'runtime_revision', 'coding_accounts', 'o
 
 
 def runtime_view(view):
-    return {**{key: view[key] for key in RUNTIME_FIELDS if key in view}, 'workers': view.get('summary', {}).get('workers', [])}
+    return {key: view[key] for key in RUNTIME_FIELDS if key in view}
 
 
 def upstream_secret(path):

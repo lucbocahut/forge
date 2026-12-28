@@ -1,18 +1,17 @@
 <script setup lang="ts">
-import type { FactoryView } from '~/utils/factory'
+import type { RuntimeView } from '~/utils/runtime'
 
-type Runtime = FactoryView['runtime']
+type Runtime = RuntimeView['runtime']
 type Slots = { build: number; review: number; audit: number }
 
 const props = defineProps<{
   runtime: Runtime
   revision: string
-  working: Record<string, number>
   locked: boolean
   lockedReason: string
 }>()
 
-const emit = defineEmits<{ saved: [view: FactoryView]; discarded: [] }>()
+const emit = defineEmits<{ saved: [view: RuntimeView]; discarded: [] }>()
 
 const api = useForgeApi()
 
@@ -73,7 +72,7 @@ async function save() {
   error.value = ''
   try {
     const config = { ...props.runtime, slots: { ...props.runtime.slots, ...draft.value } }
-    const view = await api.act<FactoryView>('/api/runtime', { config, revision: revision.value })
+    const view = await api.act<RuntimeView>('/api/runtime', { config, revision: revision.value })
     baseline.value = slotsOf(view.runtime)
     draft.value = slotsOf(view.runtime)
     revision.value = view.runtime_revision
@@ -110,7 +109,6 @@ function discard() {
           :disabled="locked || saving"
           class="mt-1 w-full"
         />
-        <p class="mt-1 text-xs text-muted">· {{ working.build ?? 0 }} working</p>
       </div>
       <div>
         <label for="capacity-review" class="block text-sm text-muted">Reviewers</label>
@@ -123,7 +121,6 @@ function discard() {
           :disabled="locked || saving"
           class="mt-1 w-full"
         />
-        <p class="mt-1 text-xs text-muted">· {{ working.review ?? 0 }} working</p>
       </div>
       <div>
         <label for="capacity-audit" class="block text-sm text-muted">Security auditors</label>
@@ -136,7 +133,6 @@ function discard() {
           :disabled="locked || saving"
           class="mt-1 w-full"
         />
-        <p class="mt-1 text-xs text-muted">· {{ working.audit ?? 0 }} working</p>
       </div>
     </div>
 

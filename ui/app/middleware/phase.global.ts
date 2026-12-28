@@ -49,19 +49,19 @@ export default defineNuxtRouteMiddleware(async (to) => {
   // is sent back to guided setup.
   if (to.path === '/' && payload.phase !== 'active') return onboarding()
 
-  // The /settings redirect uses the `active` flag from GET /api/factory.
+  // The /settings redirect uses the `active` flag from GET /api/runtime.
   // A factory can already be running while a *new* guided setup is under way,
   // and Settings then renders with its capacity form locked ("Use guided
   // setup until the factory has started"). Only that case needs the second
   // read, so an activated setup never pays for it.
   if (to.path === '/settings') {
     if (payload.phase === 'active') return
-    let factory: { ok?: boolean; active?: boolean }
+    let runtime: { ok?: boolean; active?: boolean }
     try {
-      factory = await request<{ ok?: boolean; active?: boolean }>('/api/factory', { headers: { accept: 'application/json' }, timeout: 5000 })
+      runtime = await request<{ ok?: boolean; active?: boolean }>('/api/runtime', { headers: { accept: 'application/json' }, timeout: 5000 })
     } catch {
       return
     }
-    if (factory?.ok === false || factory?.active !== true) return onboarding()
+    if (runtime?.ok === false || runtime?.active !== true) return onboarding()
   }
 })
