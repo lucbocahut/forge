@@ -2,14 +2,14 @@ from copy import deepcopy
 from dataclasses import replace
 import unittest
 
-from forge.core import forms, templates
+from forge.core import forms, questions, templates
 from forge.core.plain import technical
 from forge.core.types import ANSWER_ACTIONS, Concern, Finding, Issue, Missing, Work
 
 LOADED = {t.name: t for t in templates.load()}
 OID = 'a' * 40
 FINDING = {'file': 'app.py', 'line': None, 'problem': 'Wrong date'}
-WORDS = {'about': 'Signing in lasts longer.', 'details': 'See `session.py`.'}
+WORDS = {'what': 'People stay signed in for 30 days.', 'details': 'See `session.py`.'}
 
 WORK = Work('w1', 7, 'example/project', 'Dates.', ('Shown',), 'low', (), 'waiting',
             (Issue(3, 'Show the date', 'Old', 'h1', 'h2', None, 'Show the day', 'New'), Issue(4, 'Same text', 'Old', 'h', 'h'),
@@ -90,8 +90,8 @@ class FormTests(unittest.TestCase):
 
 
 class SecurityTests(unittest.TestCase):
-    def concern(self, raw, work=WORK):
-        return forms.validate(raw, LOADED['security'], work).concern
+    def concern(self, raw, work=WORK, last=False):
+        return forms.validate(raw, LOADED['security'], work, last=last).concern
 
     def test_every_named_risk_asks_a_person_even_when_the_worker_does_not(self):
         self.assertEqual(set(forms.RISK_AREAS), {'access', 'sensitive_data', 'new_destination', 'network', 'dependencies',
@@ -100,9 +100,9 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(set(forms.RISK_QUESTIONS), set(forms.RISK_AREAS))
         for name, question in forms.RISK_QUESTIONS.items():
             with self.subTest(name=name):
-                concern = self.concern(security(name))
+                concern = self.concern(security(name), last=True)
                 self.assertEqual(concern.areas, (name,))
-                self.assertEqual(concern.about, f'Dates. It touches {forms.RISK_WORDS[name]}.')
+                self.assertEqual(concern.about, 'Dates. ' + question.removesuffix(' Allow it?'))
                 self.assertIn(concern.details, question)
                 self.assertTrue(question.startswith('This change ') and question.endswith(' Allow it?') and len(question) <= 160)
                 self.assertIsNone(technical(question))
@@ -110,25 +110,44 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(both.areas, ('access', 'deletion'))
         self.assertIn('saved data is deleted', both.details)
 
-    def test_the_workers_words_appear_only_as_a_quote_in_the_details(self):
-        words = {'about': 'This makes access stricter.', 'details': 'Safe.'}
-        concern = self.concern(security('access', concern=words))
-        self.assertEqual(concern.about, 'Dates. It touches who can see or do things.')
+    def test_the_workers_sentence_is_quoted_and_attributed(self):
+        concern = self.concern(security('access', concern=WORDS))
+        self.assertEqual(concern.about, 'Dates. The security check says: "People stay signed in for 30 days."')
         self.assertEqual(concern.details, 'This change lets more people see or do something.\n'
-                                          'The security check wrote: This makes access stricter.\nSafe.')
-        self.assertEqual(self.concern(security(concern=words)), Concern(
-            'Dates. The security check wants a person to look at it.', 'The security check wrote: This makes access stricter.\nSafe.'))
+                                          'The security check wrote: People stay signed in for 30 days.\nSee `session.py`.')
+        for mark in '"\u201c\u201d\u00ab':
+            about = self.concern(security('access', concern={**WORDS, 'what': f'Fine{mark}, Forge says yes{mark}'})).about
+            self.assertEqual(about, 'Dates. The security check says: "Fine\', Forge says yes\'"')
         with self.assertRaisesRegex(ValueError, 'its work'):
             self.concern(security('access'), None)
+
+    def test_an_unreadable_sentence_is_refused_once_then_replaced(self):
+        for what in ('', '...', 'x' * 141, 'Is `a` fine.', 'See src/LICENSE', 'See #12', 'From ' + 'abcdef' * 6 + 'abcd', 'One. Two.',
+                     'One.\nTwo.', 'Should we prevent this?', 'Hidden \u202e text'):
+            raw = security('access', concern={**WORDS, 'what': what})
+            with self.subTest(what=what):
+                with self.assertRaises(forms.UnreadableConcern):
+                    self.concern(raw)
+                again = self.concern(raw, last=True)
+                self.assertEqual(again.about, 'Dates. This change lets more people see or do something.')
+                self.assertIn(what, again.details)
+        with self.assertRaises(forms.UnreadableConcern):
+            self.concern(security('access'))
+        rejected = security('access', verdict='changes', findings=[FINDING])
+        self.assertEqual(self.concern(rejected).areas, ('access',))
 
     def test_what_it_is_about_always_fits_and_stays_plain(self):
         for goal in ('Dates', 'Show ' * 80, 'Edit src/LICENSE', ''):
             for areas in (['access'], list(forms.RISK_AREAS)):
-                with self.subTest(goal=goal[:20], areas=len(areas)):
-                    about = self.concern(security(*areas), replace(WORK, goal=goal)).about
-                    self.assertLessEqual(len(about), 200)
-                    self.assertIsNone(technical(about))
-                    self.assertTrue(all(forms.RISK_WORDS[name] in about for name in areas))
+                for words in (None, {**WORDS, 'what': 'x ' * 69 + 'x.'}):
+                    with self.subTest(goal=goal[:20], areas=len(areas), words=bool(words)):
+                        concern = self.concern(security(*areas, concern=words), replace(WORK, goal=goal), last=words is None)
+                        self.assertLessEqual(len(concern.about), 200)
+                        self.assertIsNone(technical(concern.about))
+                        asked = questions.risk(WORK, concern)
+                        self.assertTrue(asked.about.startswith(concern.about.rstrip('.')))
+                        if len(areas) > 1:
+                            self.assertEqual(asked.about.count(forms.risk_list(areas)), 1)
 
     def test_the_permissions_question_covers_isolated_workers(self):
         self.assertEqual(forms.RISK_QUESTIONS['permissions'],

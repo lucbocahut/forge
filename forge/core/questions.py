@@ -12,12 +12,12 @@ import math
 import re
 from dataclasses import replace
 
-from forge.core.forms import MAX_DIFFERENCE, RISK_QUESTIONS
+from forge.core.forms import MAX_DIFFERENCE, RISK_QUESTIONS, risk_list
 from forge.core.plain import technical
 from forge.core.types import ANSWER_ACTIONS, QUESTION_KINDS, Answer, Question
 
 MAX_ABOUT, MAX_QUESTION, MAX_LABEL, MAX_SENTENCE = 200, 160, 40, 200
-MAX_CHANGES = 400  # `about`, only when it lists what changed in the approved requests.
+MAX_CHANGES = 400  # `about`, only when it lists what changed in the approved requests or several risks.
 MORE_MINUTES = 120
 
 # What an answer may do depends on what was asked: only a risk can be accepted.
@@ -49,8 +49,8 @@ def validate(question):
 
     if question.kind not in QUESTION_KINDS:
         raise ValueError('question is not one of the four kinds')
-    edited = any(answer.do == 'use_new_text' for answer in question.answers)
-    sentence('about', question.about, MAX_CHANGES if edited else MAX_ABOUT)
+    lists = question.kind == 'risk' or any(answer.do == 'use_new_text' for answer in question.answers)
+    sentence('about', question.about, MAX_CHANGES if lists else MAX_ABOUT)
     sentence('question', question.question, MAX_QUESTION)
     sentence('if_silent', question.if_silent, MAX_SENTENCE)
     if not isinstance(question.details, str):
@@ -160,27 +160,25 @@ def _sentences(title, body):
 # Is this risk all right?
 
 def risk(work, concern):
-    """Security wants a person to decide. Forge writes the question; the worker's words are under details.
+    """Security wants a person to decide. Forge writes the question; the worker's one sentence is a quote in `about`.
 
     Yes always means allow all of it. No sends the work back to be done without it.
     """
-    changes = [RISK_QUESTIONS[area].removesuffix(' Allow it?') for area in concern.areas]
-    about, it, them = _goal(work), 'this', 'it'
-    if len(changes) == 1:
+    about = _flat(concern.about) if _fits(_flat(concern.about), MAX_ABOUT) else _goal(work)
+    it, them = 'this', 'it'
+    if len(concern.areas) == 1:
         question = RISK_QUESTIONS[concern.areas[0]]
-    elif changes:
-        question = f'This change needs your yes for {len(changes)} things. Allow all of them?'
+    elif concern.areas:
+        question = f'This change needs your yes for {len(concern.areas)} things. Allow all of them?'
         it, them = 'these', 'all of them'
-        listed = ' '.join(changes)
-        if len(listed) > MAX_ABOUT:
-            listed = f'{changes[0]} {changes[1]} And {len(changes) - 2} more.'
-        about = f'{about.rstrip(".")}. {listed}' if len(about) + len(listed) + 2 <= MAX_ABOUT else listed
+        listed = risk_list(concern.areas)
+        about = about if listed in about else f'{about.rstrip(".")}. {listed}'
     else:
         question = 'The security check wants a person to decide about this change. Allow it?'
     return _build('risk', about, question, (
         Answer('without', f'No, do it without {it}', f'Forge changes the work so that it does not need {it}.', 'retry'),
         Answer('allow', f'Yes, allow {them}', 'This version may go ahead as it is.', 'accept_risk'),
-        DROP), '\n'.join(dict.fromkeys('\n'.join([*changes, concern.details]).splitlines())))
+        DROP), concern.details)
 
 
 # May it have more?

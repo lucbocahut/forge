@@ -34,7 +34,7 @@ RISK_WORDS = {
     'new_destination': 'where data is sent', 'network': 'what outsiders can reach', 'dependencies': 'code from others',
     'permissions': 'what automatic workers may do', 'deletion': 'deleting saved data',
 }
-MAX_ABOUT = 200
+MAX_ABOUT, MAX_WHAT = 200, 140
 # A tool or service, such as postgres or sqlite>=3.51.3. Bounded: a worker writes these too.
 REQUIREMENT = re.compile(r'([a-z][a-z0-9_-]{0,63})(?:>=([0-9]{1,9}(?:\.[0-9]{1,9}){0,5}))?\Z')
 MAX_DIFFERENCE = 120
@@ -44,6 +44,14 @@ SHA = re.compile(r'[0-9a-f]{40}(?:[0-9a-f]{24})?\Z')
 
 class FormError(ValueError):
     pass
+
+
+class UnreadableConcern(FormError):
+    """Everything fits but the sentence for a person. Run the worker once more, then validate with last=True."""
+
+
+def risk_list(areas):
+    return 'It touches ' + '; '.join(RISK_WORDS[name] for name in areas) + '.'
 
 
 def _obj(**properties):
@@ -83,8 +91,9 @@ def _payload(returns, work):
     if returns == 'security':
         verdict['risks'] = {**_obj(**{name: {'type': 'boolean', 'description': question}
                                       for name, question in RISK_AREAS.items()}), 'description': 'Yes when unsure.'}
-        verdict['concern'] = {**_optional(_obj(about=_text(), details=_text())),
-                              'description': 'For any yes: explain it to a person without technical knowledge.'}
+        verdict['concern'] = {**_optional(_obj(what=_text(
+            'What this change does, in one sentence for someone who has not read any code. At most 140 characters'), details=_text())),
+                              'description': 'Required for any yes.'}
     return _obj(**verdict)
 
 
@@ -116,18 +125,38 @@ def _filled(value):
     return not isinstance(value, str) or bool(value.strip())
 
 
-def _concern(risks, words, work):
-    """Code decides that a person is asked and what it is about. The worker's words are only quoted, under details."""
+def _said(what):
+    """The worker's sentence, safe to stand between quotation marks, or None when a person could not read it."""
+    what = re.sub('["\u201c\u201d\u201e\u201f\u00ab\u00bb\u2033\uff02]', "'", what.strip())
+    plain = (len(what) <= MAX_WHAT and re.search(r'\w', what) and what.isprintable() and not technical(what)
+             and '?' not in what and not re.search(r'[.!]\s', what))
+    return what if plain else None
+
+
+def _concern(risks, words, work, strict):
+    """Code decides that a person is asked, and writes everything but one quoted sentence.
+
+    `strict` refuses an unreadable sentence, so that the worker writes it again.
+    """
     areas = tuple(name for name in RISK_AREAS if risks[name])
     if not areas and words is None:
         return None
-    about = ('It touches ' + '; '.join(RISK_WORDS[name] for name in areas) + '.' if areas
-             else 'The security check wants a person to look at it.')
-    goal, room = ' '.join(work.goal.split()).rstrip('.!?'), MAX_ABOUT - len(about) - 2
-    if goal and not technical(goal) and room >= 20:
+    what = _said(words['what']) if words else None
+    if what is None and strict:
+        raise UnreadableConcern('A risk needs one plain sentence about what the change does')
+    if what:
+        about = f'The security check says: "{what}"'
+    elif len(areas) == 1:
+        about = RISK_QUESTIONS[areas[0]].removesuffix(' Allow it?')
+    else:
+        about = risk_list(areas) if areas else 'The security check wants a person to look at this change.'
+    room = MAX_ABOUT - len(about) - 2
+    goal = next((text for text in (' '.join(text.split()).rstrip('.!?') for text in (work.goal, *(i.title for i in work.issues)))
+                 if text and not technical(text)), '')
+    if goal and room >= 20:
         about = textwrap.shorten(goal, room, placeholder='…') + '. ' + about
     details = [RISK_QUESTIONS[name].removesuffix(' Allow it?') for name in areas]
-    wrote = '\n'.join(filter(None, (words['about'].strip(), words['details'].strip()))) if words else ''
+    wrote = '\n'.join(filter(None, (words['what'].strip(), words['details'].strip()))) if words else ''
     return Concern(about, '\n'.join(details + (['The security check wrote: ' + wrote] if wrote else [])), areas)
 
 
@@ -145,7 +174,8 @@ def _difference(entries, work):
     return '\n'.join(given[issue.number] for issue in changed)
 
 
-def validate(raw, template, work=None):
+def validate(raw, template, work=None, *, last=False):
+    """`last`: this worker already ran again after an UnreadableConcern, so code's own words are used instead."""
     if template.returns == 'security' and work is None:
         raise ValueError('A security result is read together with its work')
     try:
@@ -178,5 +208,6 @@ def validate(raw, template, work=None):
           'Exactly a verdict of changes has findings')
     result.update(verdict=payload['verdict'], findings=tuple(Finding(**item) for item in payload['findings']))
     if template.returns == 'security':
-        result['concern'] = _concern(payload['risks'], payload['concern'], work)
+        result['concern'] = _concern(payload['risks'], payload['concern'], work,
+                                     strict=payload['verdict'] == 'pass' and not last)
     return Result(**result)
