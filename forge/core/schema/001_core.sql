@@ -25,6 +25,7 @@ CREATE TABLE works (
     pull_number INTEGER CHECK (pull_number > 0),
     head_oid TEXT,
     base_oid TEXT,
+    merge_oid TEXT,
     minutes_used REAL NOT NULL DEFAULT 0 CHECK (minutes_used >= 0),
     minutes_limit INTEGER NOT NULL DEFAULT 240 CHECK (minutes_limit > 0),
     builds_used INTEGER NOT NULL DEFAULT 0,
@@ -39,7 +40,9 @@ CREATE TABLE works (
     CHECK ((state = 'waiting') = (ask_json IS NOT NULL)),
     CHECK ((state = 'waiting') = (back_to IS NOT NULL)),
     CHECK ((state = 'finished') = (outcome IS NOT NULL)),
-    CHECK ((problem IS NULL) = (problem_key IS NULL))
+    CHECK ((problem IS NULL) = (problem_key IS NULL)),
+    CHECK ((outcome IS 'merged') = (merge_oid IS NOT NULL)),
+    CHECK (merge_oid IS NULL OR pull_number IS NOT NULL)
 ) STRICT;
 CREATE INDEX works_by_state ON works(state, moved_at);
 
@@ -157,8 +160,7 @@ CREATE TRIGGER work_moves_legally BEFORE UPDATE OF state ON works WHEN NEW.state
     OLD.state = 'planned' AND NEW.state = 'building'
     OR OLD.state = 'building' AND NEW.state = 'checking'
     OR OLD.state = 'checking' AND NEW.state = 'building'
-    OR OLD.state = 'checking' AND NEW.state = 'finished' AND NEW.outcome = 'merged'
-    OR OLD.state != 'finished' AND NEW.state = 'finished' AND NEW.outcome = 'dropped'
+    OR OLD.state != 'finished' AND NEW.state = 'finished'
     OR OLD.state IN ('planned','building','checking') AND NEW.state = 'waiting' AND NEW.back_to = OLD.state
     OR OLD.state = 'waiting' AND NEW.state = OLD.back_to
     OR OLD.state = 'waiting' AND OLD.back_to = 'checking' AND NEW.state = 'building')

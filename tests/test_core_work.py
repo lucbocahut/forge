@@ -141,6 +141,10 @@ class WorkTests(unittest.TestCase):
     def ask(self, key, *actions, **values):
         return self.do(work.ask, key, question(*actions, **values), version=self.get(key).version)
 
+    def merge(self, key, person_type='User', **values):
+        return self.do(work.merged, key, **{**dict(pull_number=5, head_oid=oid('a'), merge_oid=oid('e'), person='octo',
+                                                   person_type=person_type), **values})
+
     def moves(self, key):
         return self.sql('SELECT from_state,to_state FROM moves WHERE work_id=? ORDER BY sequence', key)
 
@@ -150,7 +154,10 @@ class WorkTests(unittest.TestCase):
         key = self.ready_to_merge()
         self.assertTrue(self.may_merge(key))
         self.do(work.intend, key, key='merge:1', kind='merge', payload=dict(head_oid=oid('a'), base_oid=oid('b')))
-        self.do(work.merged, key, head_oid=oid('a'))
+        self.assertFalse(self.merge(key, 'Bot'))  # Intended, but not sent by Forge.
+        self.do(work.clear_problem, work.FOREIGN_MERGE + key)
+        self.sql("UPDATE effects SET status='sent'")
+        self.assertTrue(self.merge(key, 'Bot'))
         self.assertEqual((self.get(key).state, self.get(key).outcome, self.get(key).minutes_used), ('finished', 'merged', 15))
         self.assertEqual(self.moves(key), [(None, 'planned'), ('planned', 'building'), ('building', 'checking'),
                                            ('checking', 'finished')])
@@ -465,8 +472,44 @@ class WorkTests(unittest.TestCase):
         self.edit(1, 'Body 1', closed=True)
         self.assertEqual(self.get(key).state, 'checking')
         self.refused('merge_sent', work.drop, key, version=self.get(key).version, why='No')
-        self.do(work.merged, key, head_oid=oid('a'))
+        self.assertTrue(self.merge(key, 'Bot'))
         self.assertEqual(self.get(key).outcome, 'merged')
+
+    def in_state(self, state):
+        key = self.built(self.approved())
+        if state == 'building':
+            self.start(key)
+        elif state == 'waiting':
+            self.ask(key)
+        self.assertEqual(self.get(key).state, state)
+        return key
+
+    def test_a_person_may_merge_in_any_open_state(self):
+        for state in ('building', 'checking', 'waiting'):
+            with self.subTest(state):
+                key = self.in_state(state)
+                for wrong in (dict(pull_number=6), dict(pull_number=None), dict(merge_oid=None), dict(person='')):
+                    self.refused('not_merged', work.merged, key, **{**dict(
+                        pull_number=5, head_oid=oid('a'), merge_oid=oid('e'), person='octo', person_type='User'), **wrong})
+                self.assertTrue(self.merge(key, head_oid=oid('f')))
+                item = self.get(key)
+                self.assertEqual((item.outcome, item.ask), ('merged', None))
+                self.assertEqual(self.sql('SELECT from_state,why FROM moves ORDER BY sequence DESC LIMIT 1'),
+                                 [(state, 'merged by octo on GitHub')])
+                self.assertEqual(self.sql("SELECT merge_oid FROM works WHERE id=?", key), [(oid('e'),)])
+                self.assertEqual(self.sql("SELECT COUNT(*) FROM runs WHERE state!='ended'"), [(0,)])
+                self.assertEqual(self.sql('SELECT COUNT(*) FROM effects'), [(0,)])
+        self.refused('finished', work.merged, key, pull_number=5, head_oid=oid('a'), merge_oid=oid('e'), person='octo',
+                     person_type='User')
+
+    def test_a_bot_merge_without_our_intent_is_a_problem(self):
+        for state in ('building', 'checking', 'waiting'):
+            with self.subTest(state):
+                key = self.in_state(state)
+                self.assertFalse(self.merge(key, 'Bot'))
+                self.edit(1, 'Body 1', closed=True)  # The merge closed the issue: still not dropped.
+                self.assertEqual((self.get(key).state, bool(self.get(key).problem)), (state, True))
+                self.assertTrue(self.merge(key))
 
     # Problems, effects and the schema's own rules
 
