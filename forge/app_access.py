@@ -18,7 +18,8 @@ ROLE_PERMISSIONS = {
     'build': {'contents': 'write', 'issues': 'write', 'pull_requests': 'write'},
     'review': {'contents': 'read', 'issues': 'read', 'pull_requests': 'write', 'checks': 'write'},
     'audit': {'contents': 'read', 'issues': 'read', 'pull_requests': 'write', 'checks': 'write'},
-    'controller': {'contents': 'write', 'issues': 'write', 'pull_requests': 'write', 'checks': 'write', 'administration': 'read'},
+    'controller': {'contents': 'write', 'issues': 'write', 'pull_requests': 'write', 'checks': 'write', 'administration': 'read',
+                   'actions': 'read'},
 }
 # Recommended, never required: a role must keep minting tokens on an installation
 # that predates the grant, so callers ask for these only when they need them.
@@ -68,6 +69,10 @@ def missing_permissions(role, permissions):
 def missing_app_permissions(permissions):
     """Grants the single Forge App lacks before every role can point at it."""
     return _missing(APP_PERMISSIONS, permissions)
+
+
+def lacks(missing):
+    return f"The GitHub App lacks {', '.join(missing)}. Forge does not work on a repository until you grant it on GitHub."
 
 
 def shared_app(connections):

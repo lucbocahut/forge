@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 from urllib.parse import unquote
 
+from forge.app_access import RANK, ROLE_PERMISSIONS
 from forge.core import templates, work as works
 from forge.core.containers import Containers
 from forge.core.engine import Engine
@@ -122,6 +123,12 @@ class Docker(BoundaryEngine):
         return None
 
 
+# The first part of a path -> the permission GitHub asks for it.
+NEEDS = {'': 'metadata', 'collaborators': 'metadata', 'issues': 'issues', 'labels': 'issues', 'pulls': 'pull_requests',
+         'check-runs': 'checks', 'check-suites': 'checks', 'actions': 'actions',
+         **dict.fromkeys(('git', 'contents', 'compare', 'commits', 'branches'), 'contents')}
+
+
 class Hub(GitHub):
     """The kept GitHub client over a repository whose commits are real git objects."""
 
@@ -183,7 +190,15 @@ class Hub(GitHub):
         except Exception:
             return {'status': 'diverged'}
 
+    def _permitted(self, role, method, path):
+        """GitHub's 403 when the role lacks what this request needs, also when the caller asks for it as an extra."""
+        parts = path.split('?')[0].split('/')
+        area = {'/check-runs': 'checks', '/merge': 'contents'}.get('/' + parts[-1]) or NEEDS[parts[1] if path else '']
+        if RANK[{'metadata': 'read', **ROLE_PERMISSIONS[role]}.get(area, 'none')] < RANK['read' if method == 'GET' else 'write']:
+            raise GitHubUnavailable(f'{role} may not {method} {path}', status=403)
+
     def call(self, role, item, method, path, payload=None, *, extra=None):
+        self._permitted(role, method, path)
         self.on_call(method, path)
         if method != 'GET':
             self.writes.append((method, path, payload))
@@ -281,6 +296,7 @@ class Hub(GitHub):
         self.pull.update(merged=True, state='closed', merge_commit_sha='c' * 40, merged_by={'login': login, 'type': kind})
 
     def graphql(self, role, item, query, variables, *, extra=None):
+        self._permitted(role, *(('POST', '/git/refs') if query.startswith('mutation') else ('GET', '/issues')))
         if 'IssueReadyApproval' in query:
             number = int(variables['id'][2:])
             row, label = self.issue_rows[number], self.labels[number]

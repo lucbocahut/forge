@@ -8,7 +8,6 @@ from . import mac
 from .people import Actor, is_person
 from .types import Check, Finding, ProblemNext
 
-READ_ACTIONS = {'actions': 'read'}
 LATE = 30 * 60           # Seconds a workflow may take to appear for a new head.
 
 GROUP = '''query IssueGroup($id: ID!) { node(id: $id) { ... on Issue {
@@ -109,7 +108,7 @@ def base_tip(github, item, branch):
 
 
 def _get(github, item, path):
-    return github.call('controller', item, 'GET', path, extra=READ_ACTIONS)
+    return github.call('controller', item, 'GET', path)
 
 
 def workflow_id(github, item, workflow):
