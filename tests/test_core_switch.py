@@ -1,22 +1,29 @@
 """The switch to the new store, the way back, and what happens when either is interrupted."""
 import contextlib
 import io
+import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from forge.core import store as core, switch
 from forge.credentials import Credentials
+from forge.harnesses.accounts import owner
 from forge.operator_auth import OperatorAuth
 from forge.settings import DEFAULT, Settings
+from forge.status_api import upstream_secret
 from forge.store import runtime
-from forge.store.db import StoreError
+from forge.store.db import Store, StoreError
 from forge.store.migration.snapshot import MigrationError
 from tests.sqlite_fixture import old_store
 from tools import rehearse_switch
 
 SOURCE = Path(__file__).resolve().parents[1]
+OLD_VERSION = 'aa08cc2'  # The last commit before the new core.
 SECRETS = ('sign-in-secret-that-nobody-may-see', 'provider-key-that-nobody-may-see')
 
 
@@ -32,6 +39,7 @@ def installation(root):
     setup.connect('codex', api_key=SECRETS[1])
     with setup.store.transaction() as data:
         data['phase'] = 'active'
+    upstream_secret(root / rehearse_switch.SECRET)
     Settings(root).save_config({**DEFAULT, 'repositories': [{'id': 7, 'name': 'owner/project', 'enabled': True}]})
     runtime_settings = setup.runtime()
     runtime_settings['image'] = 'sha256:' + 'a' * 64
@@ -40,23 +48,31 @@ def installation(root):
 
 
 class Host:
-    """Services as systemd has them, and nothing else."""
+    """Services as systemd has them and workers as Docker has them, and nothing else."""
     def __init__(self, root):
         self.root, self.running, self.calls = root, ['forge-status.service', 'forge-supervisor.service'], []
+        self.docker = {'container': {}, 'network': {}, 'volume': {}}  # kind -> {name: its labels}
 
     def units(self):
         return list(self.running)
 
     def command(self, *arguments):
         self.calls.append(arguments)
-        self.running = []
+        if arguments[0] == 'systemctl':
+            self.running = ['started on ' + runtime.required(self.root).root.name] if arguments[2] == 'start' else []
+            return ''
+        _, kind, action, *rest = arguments
+        if action == 'ls':
+            wanted = [value.removeprefix('label=') for flag, value in zip(rest, rest[1:]) if flag == '--filter']
+            return '\n'.join(name for name, labels in self.docker[kind].items()
+                             if all(want in labels or want in [key + '=' + value for key, value in labels.items()] for want in wanted))
+        if action == 'rm':
+            del self.docker[kind][rest[-1]]
+        return ''
 
     def quiet(self):
         if self.running:
             raise MigrationError('writers_not_stopped')
-
-    def start(self):
-        self.running = ['started on ' + runtime.required(self.root).root.name]
 
 
 class Interrupted(BaseException):
@@ -72,137 +88,276 @@ class SwitchTests(unittest.TestCase):
         self.old = installation(self.root)
         self.host = Host(self.root)
         self.before = rehearse_switch.checksums(self.root)
+        self.copy, self.saved = self.root.parent / 'copy', self.root.parent / 'saved'
 
     def switch(self):
-        return switch.switch(self.host, start=self.host.start)
+        return switch.switch(self.host, services=['forge-supervisor.service'],
+                             update=lambda: self.host.command('systemctl', '--user', 'start', 'all of them'))
+
+    def assert_old(self):
+        self.assertEqual(runtime.required(self.root).root, self.old.root)
+        self.assertEqual(rehearse_switch.checksums(self.root), self.before)
+
+    def refused(self, code, call, *arguments):
+        with self.assertRaises(StoreError) as caught:
+            call(*arguments)
+        self.assertEqual(caught.exception.code, code)
 
     def test_it_backs_up_imports_selects_and_starts(self):
         backup, aside = self.switch()
         self.assertIsNone(aside)
         self.assertEqual(self.host.running, ['started on sqlite-v2'])
         self.assertEqual(rehearse_switch.checksums(self.root), self.before)
-        saved = switch.verify(backup)
-        self.assertEqual(set(saved), set(self.before))
-        self.assertIn('state/storage', saved)
-        self.assertIn('sqlite/state/instance.json', saved)
-        self.assertTrue(any(name.startswith('sqlite/credentials/') for name in saved))
-        self.assertIn('credentials/index.json', saved)
-        for path in [backup, *backup.rglob('*')]:
-            self.assertEqual(path.stat().st_mode & 0o077, 0, path)
+        self.assertEqual(set(switch.verify(backup)), set(self.before))
         self.assertEqual(Settings(self.root).load()['repositories'][0]['name'], 'owner/project')
         self.assertEqual(Credentials(self.root).environment()['OPENAI_API_KEY'], SECRETS[1])
-        with self.assertRaisesRegex(StoreError, 'nothing to switch'):
-            self.switch()
+        self.assertIsNone(self.switch())  # Repeating it only brings the services up.
 
-    def test_running_work_blocks_it_and_nothing_stops(self):
-        with patch.object(switch.Upgrade, 'blockers', return_value=['uncleaned_jobs']), self.assertRaisesRegex(StoreError, 'still running'):
-            self.switch()
+    def test_the_backup_comes_first_and_the_old_store_is_only_read(self):
+        opened, connection, order = [], Store._connection, []
+
+        def watched(store, *arguments, **options):
+            opened.append((store.core, options.get('read_only', False)))
+            return connection(store, *arguments, **options)
+
+        def noted(name):
+            function = getattr(switch, name)
+            return patch.object(switch, name, side_effect=lambda *a, **k: order.append(name) or function(*a, **k))
+
+        with patch.object(Store, '_connection', watched), noted('back_up'), noted('import_locked'):
+            switch.switch(self.host, services=[], update=lambda: order.append('update'))
+        self.assertEqual(order, ['back_up', 'import_locked', 'update'])
+        self.assertIn((False, True), opened)
+        self.assertNotIn((False, False), opened)
+
+    def test_the_backup_holds_every_secret_and_refuses_anything_unusual(self):
+        for name in ('credentials/device/login.json', 'sqlite/credentials/deeper/one', 'state/other.secret', 'state/provider-grants/a.json'):
+            (self.root / name).parent.mkdir(mode=0o700, exist_ok=True)
+            (self.root / name).write_text('x')
+            (self.root / name).chmod(0o600)
+        switch.back_up(self.root, self.saved)
+        saved = switch.verify(self.saved)
+        self.assertLessEqual({'credentials/device/login.json', 'sqlite/credentials/deeper/one', 'state/other.secret', 'state/provider-grants/a.json',
+                              'state/storage', 'sqlite/state/instance.json', 'sqlite/state/forge.sqlite3', 'credentials/index.json'}, set(saved))
+        for path in [self.saved, *self.saved.rglob('*')]:
+            self.assertEqual(path.stat().st_mode & 0o077, 0, path)
+        odd = self.root / 'credentials/odd'
+        for make in (lambda: odd.symlink_to(self.root / 'state/storage'), lambda: os.mkfifo(odd, 0o600), lambda: (odd.touch(), odd.chmod(0o644))):
+            make()
+            self.refused('unsafe_permissions', switch.back_up, self.root, self.copy)
+            self.assertFalse(self.copy.exists())
+            odd.unlink()
+
+    def test_a_wrong_backup_is_refused_and_restored_only_into_a_new_place(self):
+        switch.back_up(self.root, self.saved)
+        sums, index = self.saved / 'checksums.json', self.saved / 'credentials/index.json'
+        self.refused('place_taken', switch.restore, self.saved, self.root)
+        link = self.root.parent / 'link'
+        link.symlink_to(self.root)
+        self.refused('place_taken', switch.restore, self.saved, link / 'copy')
+        listed, content = sums.read_text(), index.read_bytes()
+        for name in ('../outside', '/outside', 'credentials/../../outside', './outside', 'not-there'):
+            sums.write_text(json.dumps({**json.loads(listed), name: '0' * 64}))
+            self.refused('backup_invalid', switch.restore, self.saved, self.copy)
+        sums.write_text(listed)
+        index.write_bytes(b'{}')
+        self.refused('backup_invalid', switch.restore, self.saved, self.copy)
+        index.unlink()
+        self.refused('backup_invalid', switch.restore, self.saved, self.copy)
+        self.assertFalse(self.copy.exists())
+        index.write_bytes(content)
+        index.chmod(0o600)
+        switch.restore(self.saved, self.copy)
+
+    def test_running_work_blocks_it(self):
+        with patch.object(switch.Upgrade, 'blockers', return_value=['uncleaned_jobs']):
+            self.refused('jobs_running', self.switch)
         self.assertEqual(self.host.calls, [])
-        with patch.object(switch.Upgrade, 'blockers', side_effect=[[], ['uncleaned_jobs']]), self.assertRaisesRegex(StoreError, 'still running'):
-            self.switch()
+        with patch.object(switch.Upgrade, 'blockers', side_effect=[[], ['uncleaned_jobs']]):
+            self.refused('jobs_running', self.switch)
         self.assertEqual(self.host.running, ['started on sqlite'])
         self.assertFalse((self.root / 'backups').exists())
 
-    def test_the_two_versions_never_run_together(self):
+    def test_nothing_else_runs_or_changes_the_installation_meanwhile(self):
         from forge.factory.control import ControllerBusy, controller_lock
         with controller_lock(self.root), self.assertRaises(ControllerBusy):
             self.switch()
         self.assertEqual(self.host.running, ['started on sqlite'])
 
-    def test_an_interruption_at_any_step_leaves_the_old_version_and_can_be_repeated(self):
-        """Kill the process at each file operation of the switch until one run gets through."""
-        operations = [(core.os, 'rename'), (core.os, 'link'), (core.shutil, 'rmtree'), (core.storage, '_new_file'), (core.storage, '_fsync_directory')]
-        killed_at = 0
-        while True:
-            left, stopped = [killed_at], []
+        # Also between the selection and the start.
+        switch.switch(self.host, services=[], update=lambda: self.refused('busy', switch.switch_back, self.host))
+
+    def test_overlapping_stores_are_refused(self):
+        (self.root / 'sqlite').rename(self.root / 'sqlite-v2')
+        (self.root / 'sqlite-v2/.staging').touch()
+        instance = (self.root / 'state/storage').read_text().splitlines()[2]
+        for place in ('sqlite-v2', 'sqlite-v2/inside', '.'):
+            (self.root / 'state/storage').write_text(f'forge-sqlite-v1\n{self.root / place}\n{instance}\n')
+            self.refused('store_overlap', self.switch)
+        self.assertTrue((self.root / 'sqlite-v2/state/forge.sqlite3').is_file())
+        self.assertEqual(self.host.calls, [])
+
+    def kill_everywhere(self, run, after):
+        """Kill the process before each step of `run` in turn, call `after` each time -> the number of steps."""
+        steps = [(os, 'rename'), (os, 'link'), (shutil, 'rmtree'), (core.storage, '_new_file'), (core.storage, '_fsync_directory'),
+                 (Path, 'unlink'), (self.host, 'command')]
+        for killed_at in range(500):
+            left, dead = [killed_at], []
 
             def dying(function):
                 def call(*arguments, **options):
-                    if stopped or not left[0]:
-                        stopped.append(True)  # A dead process does nothing more, so its cleanup fails too.
+                    if dead or not left[0]:
+                        dead.append(True)  # A dead process does nothing more, so its cleanup fails too.
                         raise Interrupted
                     left[0] -= 1
                     return function(*arguments, **options)
                 return call
 
             with contextlib.ExitStack() as patches:
-                for owner, name in operations:
+                for owner, name in steps:
                     patches.enter_context(patch.object(owner, name, dying(getattr(owner, name))))
-                patches.enter_context(patch.object(Path, 'unlink', dying(Path.unlink)))
                 try:
-                    switch.switch(self.host, start=lambda: None)
+                    run()
+                    return killed_at
                 except Interrupted:
                     pass
-            chosen = runtime.required(self.root)
+            after()
+
+    def test_a_switch_killed_at_any_step_is_finished_by_the_same_command(self):
+        seen = set()
+
+        def after():
+            chosen = runtime.required(self.root)  # Until the selection the old version starts as before.
+            seen.add((chosen.core, bool(self.host.running)))
             self.assertEqual(rehearse_switch.checksums(self.root), self.before)
             self.assertEqual(Settings(self.root).load()['repositories'][0]['id'], 7)
-            if chosen.core:
-                break
-            self.assertEqual(chosen.root, self.old.root)
+            self.switch()
+            self.assertEqual(self.host.running, ['started on sqlite-v2'])
+            switch.switch_back(self.host)
+            self.assert_old()
+            (self.root / 'sqlite-v2').rename(self.root / core.dated('used'))
             self.host.running = ['forge-supervisor.service']
-            killed_at += 1
-        self.assertGreater(killed_at, 20)
+
+        self.assertGreater(self.kill_everywhere(self.switch, after), 20)
+        self.assertEqual(seen, {(False, True), (False, False), (True, False)})
         aside = list(self.root.glob('sqlite-v2-unselected-*'))
         self.assertTrue(aside)
         self.assertTrue(all((path / 'state/forge.sqlite3').is_file() for path in aside))
 
-    def test_the_way_back_keeps_the_new_store_and_a_person_decides_about_it(self):
+    def test_a_way_back_killed_at_any_step_is_finished_by_the_same_command(self):
         self.switch()
-        self.host.running = ['forge-supervisor.service']
-        self.assertEqual(switch.switch_back(self.host), [])
-        self.assertEqual(self.host.running, [])
-        self.assertEqual(runtime.required(self.root).root, self.old.root)
-        self.assertEqual(rehearse_switch.checksums(self.root), self.before)
-        self.assertTrue((self.root / 'sqlite-v2/state/forge.sqlite3').is_file())
-        with self.assertRaises(StoreError) as caught:
-            self.switch()
-        self.assertEqual(caught.exception.code, 'store_exists')
-        self.assertEqual(self.host.running, ['started on sqlite'])
+        self.add_workers()
 
-    def test_the_rehearsal_runs_on_a_restored_copy_and_shows_no_secret(self):
-        backup = switch.back_up(self.root)
-        copy, shown = self.root.parent / 'copy', io.StringIO()
+        def after():
+            if runtime.required(self.root).core:
+                switch.switch_back(self.host)
+            else:
+                self.refused('not_switched', switch.switch_back, self.host)
+            self.assertEqual((self.host.running, self.host.docker), ([], self.foreign))
+            self.assert_old()
+            (self.root / 'sqlite-v2').rename(self.root / core.dated('used'))
+            self.switch()
+            self.add_workers()
+
+        self.assertGreater(self.kill_everywhere(lambda: switch.switch_back(self.host), after), 8)
+
+    def test_the_way_back_keeps_the_new_store_and_a_person_decides_about_it(self):
+        self.refused('not_switched', switch.switch_back, self.host)
+        self.assertEqual(self.host.calls, [])
+        self.switch()
+        switch.switch_back(self.host)
+        self.assertEqual(self.host.running, [])
+        self.assert_old()
+        self.assertTrue((self.root / 'sqlite-v2/state/forge.sqlite3').is_file())
+        self.refused('store_exists', self.switch)
+        self.assertTrue((self.root / 'sqlite-v2').is_dir())
+
+    def test_the_way_back_never_needs_the_new_store(self):
+        def damage():
+            (self.root / 'sqlite-v2/state/forge.sqlite3').write_bytes(b'not a database')
+        for ruin in (damage, lambda: shutil.rmtree(self.root / 'sqlite-v2'), lambda: (self.root / 'state/storage-v2').write_text('?')):
+            self.switch()
+            ruin()
+            switch.switch_back(self.host)
+            self.assert_old()
+            shutil.rmtree(self.root / 'sqlite-v2', ignore_errors=True)
+
+    def test_a_damaged_old_store_stops_the_way_back(self):
+        self.switch()
+        self.old.path.write_bytes(b'not a database')
+        self.refused('store_invalid', switch.switch_back, self.host)
+        self.assertTrue(runtime.required(self.root).core)
+        self.assertEqual(self.host.running, ['started on sqlite-v2'])
+
+    def add_workers(self):
+        mine = {'forge.execution': 'run', 'forge.installation': owner(self.root)}
+        self.foreign = {'container': {'elsewhere': {**mine, 'forge.installation': owner('/another')}, 'login': {'forge.login-root': owner(self.root)},
+                                      'other': {'forge.installation': owner(self.root)}, 'unknown': {'forge.execution': 'run'}},
+                        'network': {'uplink': {}}, 'volume': {'data': {}}}
+        self.host.docker = {kind: {**names, 'worker': mine, 'second': mine} for kind, names in self.foreign.items()}
+
+    def test_the_way_back_removes_the_workers_of_this_installation_only(self):
+        self.switch()
+        self.add_workers()
+        command = self.host.command
+        for failure in (lambda *a: '' if a[2] == 'rm' else command(*a), Mock(side_effect=FileNotFoundError)):
+            with patch.object(self.host, 'units', return_value=[]), patch.object(self.host, 'quiet'), patch.object(self.host, 'command', failure):
+                self.refused('workers_left', switch.switch_back, self.host)
+            self.assertTrue(runtime.required(self.root).core)
+        switch.switch_back(self.host)
+        self.assertEqual(self.host.docker, self.foreign)
+
+    def test_what_a_worker_is_made_of_carries_the_installation(self):
+        from forge.factory.runner import ContainerRunner
+        from forge.factory.worker_boundary import WorkerBoundary
+        self.assertEqual(ContainerRunner.installation(Mock(environ={'FORGE_CREDENTIAL_ROOT': str(self.root)})), owner(self.root))
+        boundary = WorkerBoundary(None, image='sha256:' + 'a' * 64, installation='here')
+        self.assertEqual(boundary.labels({'forge.execution': 'run'}), ['--label', 'forge.execution=run', '--label', 'forge.installation=here'])
+
+    @unittest.skipUnless(subprocess.run(['git', 'cat-file', '-e', OLD_VERSION], cwd=SOURCE, capture_output=True).returncode == 0,
+                         'needs the history of the repository')
+    def test_the_rehearsal_starts_the_real_old_version_and_shows_no_secret(self):
+        checkout, shown = self.root.parent / 'old', io.StringIO()
+        checkout.mkdir()
+        archive = subprocess.run(['git', 'archive', OLD_VERSION, 'forge'], cwd=SOURCE, capture_output=True, check=True).stdout
+        subprocess.run(['tar', '-x', '-C', str(checkout)], input=archive, check=True)
         with contextlib.redirect_stdout(shown):
-            rehearse_switch.rehearse(copy, backup)
+            rehearse_switch.make_backup(self.root, self.saved)
+            rehearse_switch.rehearse(self.copy, self.saved, checkout)
+        self.assertIn('ok: the old version gives a real answer', shown.getvalue())
         self.assertNotIn('FAILED', shown.getvalue())
         self.assertFalse([s for s in (*SECRETS, 'owner/project', 'forge.example.test') if s in shown.getvalue()])
-        self.assertEqual(rehearse_switch.checksums(self.root), self.before)
-        self.assertEqual(runtime.required(self.root).root, self.old.root)
+        self.assert_old()
+        self.assertEqual(self.host.calls, [])
 
-    def test_the_rehearsal_refuses_the_live_directory(self):
-        with self.assertRaisesRegex(SystemExit, 'Give a copy'):
-            rehearse_switch.rehearse(self.root)
-        self.assertEqual(rehearse_switch.checksums(self.root), self.before)
+    def test_the_rehearsal_refuses_an_existing_place_and_the_wrong_version(self):
+        with self.assertRaisesRegex(SystemExit, 'outside the installation'):
+            rehearse_switch.make_backup(self.root, self.root / 'saved')
+        rehearse_switch.make_backup(self.root, self.saved)
+        with self.assertRaisesRegex(SystemExit, 'before the switch'):
+            rehearse_switch.rehearse(self.copy, self.saved, SOURCE)
+        with patch.object(Path, 'exists', return_value=False):  # As if this checkout were the old version.
+            self.refused('place_taken', rehearse_switch.rehearse, self.root, self.saved, SOURCE)
+        self.assert_old()
 
     def test_the_host_commands(self):
-        from forge import host_setup, host_update
-        host_update.Record(self.root).save(bind='127.0.0.1')
-        self.before = rehearse_switch.checksums(self.root)
+        from forge import host_setup
 
         def run(*arguments):
-            with patch('sys.argv', ['forge', 'update', '--no-pull', '--root', str(self.root), *arguments]), \
+            with patch('sys.argv', ['forge', 'update', '--root', str(self.root), *arguments]), \
                     patch.object(host_setup, 'update') as update, patch.object(host_setup, 'preflight'), \
-                    patch('forge.store.migration.host.Host', return_value=self.host), \
-                    patch.object(host_update, 'reconcile_services', side_effect=lambda root, bind: self.host.start()), \
-                    contextlib.redirect_stdout(io.StringIO()):
+                    patch.object(host_setup.host_update, 'pull', create=True) as pull, \
+                    patch('forge.store.migration.host.Host', return_value=self.host), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(host_setup.main(), 0)
+            pull.assert_not_called()
             return update.called
 
-        self.assertTrue(run())
-        self.assertFalse(runtime.required(self.root).core)
-        for _ in range(2):  # Repeating it changes nothing.
+        for _ in range(2):
             self.assertTrue(run('--switch-store'))
-            self.assertEqual(self.host.running, ['started on sqlite-v2'])
+            self.assertTrue(runtime.required(self.root).core)
         self.assertFalse(run('--switch-back'))
         self.assertEqual(self.host.running, [])
-        self.assertFalse(runtime.required(self.root).core)
-        self.assertEqual(rehearse_switch.checksums(self.root), self.before)
-
-    def test_a_changed_backup_is_refused(self):
-        backup = switch.back_up(self.root)
-        (backup / 'credentials/index.json').write_text('{}')
-        with self.assertRaisesRegex(StoreError, 'checksum'):
-            switch.restore(backup, self.root.parent / 'copy')
+        self.assert_old()
 
 
 if __name__ == '__main__':

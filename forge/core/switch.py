@@ -1,134 +1,231 @@
 """Switch an installation from the old store to the new one, and back.
 
-The old store, its marker and its secrets are only read. Until the new store is
-selected in one rename, the old version starts as if nothing had happened, so
-every step before that may be interrupted and the command run again.
+The old store, its marker and its secrets are only read. One rename selects the
+new store. Until then the old version starts as if nothing had happened, and
+after a kill at any point the same command finishes what it began.
 """
+from contextlib import contextmanager
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
+import sqlite3
+import subprocess
 
+from ..factory.control import controller_lock
+from ..harnesses.accounts import owner
 from ..store import db as storage
 from ..store.db import StoreError
+from ..store.migration.snapshot import MigrationError, operation_lock
 from ..store.migration.upgrade import Upgrade
 from ..store.runtime import selection
-from .importer import import_locked, old_store
-from .store import dated, deselect, maintenance, required, set_aside
+from .importer import import_locked, read_old
+from .store import DIRECTORY, MARKER as NEW, dated, deselect, set_aside
 
-MARKER, CHECKSUMS = 'state/storage', 'checksums.json'
+MARKER, CHECKSUMS, DATABASE = 'state/storage', 'checksums.json', 'state/forge.sqlite3'
+AGAIN = 'then run the same command again'
 
 
-def switch(host, *, start):
-    """Stop, back up, import, select and start again -> (backup directory, the store moved aside or None).
+def switch(host, *, services, update):
+    """Stop, back up, import and select, then `update()` brings everything up on the new store.
 
-    `start()` starts the services, on whichever store is selected by then.
+    -> (backup directory, the store of an interrupted switch that was moved aside or
+    None), or None when the new store was selected already and only the rest was left.
+    One lock is held over all of it. A failure before the selection starts the
+    old version's `services` again.
     """
     root = host.root
-    if selection(root) is None or selection(root)[2].core:
-        raise StoreError('store_exists', 'This installation has no old store in use, so there is nothing to switch')
-    _idle(host)
-    try:
-        _stop(host)
-        with maintenance(root):
-            _idle(host)  # Something may have started before the services stopped.
-            backup = back_up(root)
-            aside = set_aside(root)
-            import_locked(root)
-    finally:
-        start()
+    with _alone(root):
+        if (selection(root) or (None, None, None))[0] == root / 'state' / NEW:
+            update()
+            return None
+        check_old(root)
+        if (root / DIRECTORY).exists() and not set_aside(root, look=True):
+            raise StoreError('store_exists', f'{root / DIRECTORY} is a new store that was in use before. Move it away, {AGAIN}')
+        _idle(host)
+        try:
+            _stop(host)
+            with controller_lock(root):
+                _idle(host)  # Something may have started before the services stopped.
+                backup = root / 'backups' / dated('old-store')
+                back_up(root, backup)
+                aside = set_aside(root)
+                import_locked(root)
+        except BaseException:
+            if not os.path.lexists(root / 'state' / NEW):
+                host.command('systemctl', '--user', 'start', *services)
+            raise
+        update()
     return backup, aside
 
 
 def switch_back(host):
-    """Stop and select the old store again -> the worker containers the old version does not know.
+    """Stop, remove the new version's workers and select the old store again.
 
-    The new store stays on disk. The services stay stopped until the old version is checked out.
+    The new store is not opened, because it may be the reason to go back, and it
+    stays on disk. The services stay stopped until the old version is checked out.
     """
-    store = required(host.root)
-    _stop(host)
-    with maintenance(host.root):
-        with store.read_snapshot() as db:
-            left = [row[0] for row in db.execute('SELECT container FROM leases WHERE released_at IS NULL ORDER BY acquired_at')]
-        deselect(host.root)
-    return left
+    root = host.root
+    with _alone(root):
+        if not os.path.lexists(root / 'state' / NEW):
+            raise StoreError('not_switched', 'The old store is in use already. Check out the version from before the switch, '
+                                             'then run bin/forge update --no-pull')
+        check_old(root)
+        _stop(host)
+        with controller_lock(root):
+            remove_workers(host)
+            check_old(root)
+            deselect(root)
+
+
+@contextmanager
+def _alone(root):
+    """No other command of either version changes this installation meanwhile."""
+    storage._private(root, directory=True)
+    try:
+        with operation_lock(root, '.migration-host.lock'):
+            yield
+    except MigrationError as error:
+        if error.code != 'migration_busy':
+            raise
+        raise StoreError('busy', f'Another command is changing this installation. Wait until it ends, {AGAIN}') from error
+
+
+def check_old(root):
+    """The old store is there, whole, and the one of this installation. It is only read."""
+    try:
+        with read_old(root) as (_, db):
+            whole = db.execute('PRAGMA quick_check').fetchone()[0] == 'ok'
+    except sqlite3.DatabaseError:
+        whole = False
+    if not whole:
+        raise StoreError('store_invalid', 'The old store is damaged. Nothing was changed. Restore it from a backup first')
+
+
+def remove_workers(host):
+    """Stop and remove what the new version made for its workers here, and nothing else.
+
+    Both labels must match: this is a worker of Forge, and of this installation.
+    """
+    mine = ('--filter', 'label=forge.execution', '--filter', 'label=forge.installation=' + owner(host.root))
+    try:
+        for kind, everything, remove in (('container', ('--all',), ('--force', '--volumes')), ('network', (), ()), ('volume', (), ())):
+            def found():
+                return host.command('docker', kind, 'ls', *everything, '--quiet', *mine).split()
+            for name in found():
+                if kind == 'container':
+                    host.command('docker', kind, 'stop', '--time', '10', name)
+                host.command('docker', kind, 'rm', *remove, name)
+            if found():
+                raise MigrationError('workers_left')
+    except (MigrationError, OSError, subprocess.SubprocessError) as error:
+        raise StoreError('workers_left', f'Docker did not remove every worker. Make sure that Docker runs, {AGAIN}') from error
 
 
 def _stop(host):
-    units = host.units()
-    if units:
-        host.command('systemctl', '--user', 'stop', *units)
-    host.quiet()
+    try:
+        units = host.units()
+        if units:
+            host.command('systemctl', '--user', 'stop', *units)
+        host.quiet()
+    except MigrationError as error:
+        raise StoreError('not_stopped', f'A service or a command of Forge still runs ({error}). End it, {AGAIN}') from error
 
 
 def _idle(host):
     upgrade = Upgrade(host)
     if upgrade.blockers(upgrade.store()):
         raise StoreError('jobs_running', 'Work is still running. Turn Forge off in Settings, wait until no worker is left, '
-                                         'then run this command again. Nothing was changed')
+                                         f'{AGAIN}. Nothing was changed')
 
 
 # The backup is everything the old version needs to start: a copy of its files at the same places.
 
 def old_files(root):
-    """The old store's private files, apart from its database, as paths under `root`."""
+    """(the old database, every other file the old version needs), as sorted paths under `root`."""
     root = Path(root)
-    store, _ = old_store(root)
-    found = {root / MARKER, store.anchor_path}
-    for directory in {store.root / 'credentials', root / 'credentials'}:
-        if os.path.lexists(directory):
-            storage._private(directory, directory=True)
-            found.update(path for path in directory.iterdir() if path.is_symlink() or not path.is_dir())
-    return store.path.relative_to(root), sorted(path.relative_to(root) for path in found)
+    with read_old(root) as (store, _):
+        base = store.root.relative_to(root)
+        found = {root / MARKER, store.anchor_path, *(root / 'state').glob('*.secret')}
+    for tree in (base / 'credentials', 'credentials', 'state/provider-grants', 'state/factory/job-secrets'):
+        found.update(_tree(root / tree))
+    for path in found:
+        _plain(path)
+    return base / DATABASE, sorted(path.relative_to(root) for path in found)
 
 
-def back_up(root):
-    """Copy the old store and read the copy back -> its directory. An incomplete backup is not kept."""
-    root = Path(root)
-    database, files = old_files(root)
-    backup = root / 'backups' / dated('old-store')
-    _directory(backup.parent, root)
-    backup.mkdir(mode=0o700)  # Never into an earlier backup.
+def _tree(directory):
+    """Every file below, at any depth. Anything but a private file or folder is refused."""
+    if not os.path.lexists(directory):
+        return
+    _plain(directory, directory=True)
+    for path in directory.iterdir():
+        if path.is_dir() and not path.is_symlink():
+            yield from _tree(path)
+        else:
+            _plain(path)
+            yield path
+
+
+def _plain(path, directory=False):
     try:
-        _directory((backup / database).parent, backup)
-        old_store(root)[0].backup(backup / database)  # SQLite's own copy, with its integrity check.
+        storage._private(path, directory=directory)
+    except StoreError as error:
+        raise StoreError('unsafe_permissions', f'{path} is not a plain file or folder that only Forge can read') from error
+
+
+def back_up(root, backup):
+    """Copy the old store of `root` to the new directory `backup` and prove the copy. `root` is only read."""
+    root, backup = Path(root), Path(backup)
+    database, files = old_files(root)
+    _new_place(backup)
+    try:
+        _folders((backup / database).parent, backup)
+        with read_old(root) as (store, _):
+            store.backup(backup / database)  # SQLite's own copy, with its integrity check.
         sums = {str(database): checksum(backup / database)}
         for path in files:
-            storage._private(root / path)
-            _directory((backup / path).parent, backup)
             content = (root / path).read_bytes()
+            _folders((backup / path).parent, backup)
             storage._new_file(backup / path, content)
             sums[str(path)] = hashlib.sha256(content).hexdigest()
+        if old_files(root) != (database, files) or any(checksum(root / path) != sums[str(path)] for path in files):
+            raise StoreError('backup_changed', 'A secret changed during the backup. Run the same command again')
         storage._new_file(backup / CHECKSUMS, json.dumps(sums, indent=1, sort_keys=True).encode())
         verify(backup)
+        _settle(backup)
     except BaseException:
         shutil.rmtree(backup)
         raise
-    return backup
 
 
 def verify(backup):
-    """Every file of a backup is there and as it was recorded -> {path: checksum}."""
-    sums = json.loads((Path(backup) / CHECKSUMS).read_text())
+    """The backup holds exactly the files it lists, each as it was recorded -> {path: checksum}."""
+    backup = Path(backup)
+    found = {str(path.relative_to(backup)) for path in _tree(backup)}
+    sums = json.loads((backup / CHECKSUMS).read_text()) if CHECKSUMS in found else {}
+    if any(not name or name != str(PurePosixPath(name)) or name.startswith('/') or '..' in PurePosixPath(name).parts for name in sums):
+        raise StoreError('backup_invalid', 'The backup names a file outside itself')
+    if not {MARKER} < set(sums) or found != {*sums, CHECKSUMS}:
+        raise StoreError('backup_invalid', 'The backup does not hold exactly the files it lists')
     for name, expected in sums.items():
-        path = Path(backup) / name
-        storage._private(path)
-        if checksum(path) != expected:
+        if checksum(backup / name) != expected:
             raise StoreError('backup_invalid', 'A file of the backup does not match its checksum')
     return sums
 
 
 def restore(backup, root):
-    """Put a backup into an empty place. The old version starts there if it is the path it came from."""
-    root = Path(root)
+    """Put a backup into a new directory. The old version starts there if it is the path it came from."""
+    backup, root = Path(backup), Path(root)
     sums = verify(backup)
-    if any(os.path.lexists(root / name) for name in sums):
-        raise StoreError('store_exists', 'There already is a store in that place')
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for name in sums:
-        _directory((root / name).parent, root)
-        storage._new_file(root / name, (Path(backup) / name).read_bytes())
+    _new_place(root)
+    for name, expected in sums.items():
+        _folders((root / name).parent, root)
+        storage._new_file(root / name, (backup / name).read_bytes())
+        if checksum(root / name) != expected:
+            raise StoreError('backup_invalid', 'A file of the backup changed while it was read')
+    _settle(root)
 
 
 def checksum(path):
@@ -136,8 +233,20 @@ def checksum(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def _directory(path, top):
-    """A private directory and its parents below `top`."""
-    missing = [p for p in (path, *path.parents) if top in p.parents and not p.exists()]
-    for directory in reversed(missing):
-        directory.mkdir(mode=0o700)
+def _new_place(path):
+    """A private directory that did not exist, with no link on the way to it."""
+    if os.path.lexists(path) or not path.is_absolute() or path.parent.resolve() != path.parent:
+        raise StoreError('place_taken', f'{path} must be a full path to a directory that does not exist yet, without links')
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    path.mkdir(mode=0o700)
+
+
+def _folders(path, top):
+    for directory in reversed([p for p in (path, *path.parents) if top in p.parents]):
+        directory.mkdir(mode=0o700, exist_ok=True)
+
+
+def _settle(top):
+    """Every folder is on disk too, up to the one that holds `top`."""
+    for directory in (*(path for path in top.rglob('*') if path.is_dir()), top, top.parent, top.parent.parent):
+        storage._fsync_directory(directory)

@@ -3,7 +3,7 @@
 It keeps every rule of forge/store/db.py with its own schema. The old store and
 its marker stay as they are, so the old version still starts.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 import os
 from pathlib import Path
@@ -57,15 +57,18 @@ def dated(name):
     return name + datetime.now(timezone.utc).strftime('-%Y%m%dT%H%M%S.%fZ')
 
 
-def set_aside(root):
+def set_aside(root, *, look=False):
     """Move a store that was made but never selected to a dated name, so another can be made.
 
-    Nothing is deleted. The caller holds `maintenance`. A store that was in use
-    may hold work, so a person decides about that one.
+    Nothing is deleted, and with `look` nothing is moved. The caller holds
+    `maintenance`. A store that was in use may hold work, so a person decides
+    about that one.
     """
     directory = Path(root) / DIRECTORY
     if os.path.lexists(Path(root) / 'state' / MARKER) or not (directory / _OURS).is_file():
         return None
+    if look:
+        return directory
     target = directory.with_name(dated(DIRECTORY + '-unselected'))
     os.rename(directory, target)
     storage._fsync_directory(Path(root))
@@ -73,12 +76,10 @@ def set_aside(root):
 
 
 def deselect(root):
-    """Go back to the old store: only the marker goes. The caller holds `maintenance`."""
+    """Only the marker goes. The new store is not opened: it may be damaged or gone. The caller holds `maintenance`."""
     root = Path(root)
-    required(root)
-    if not os.path.lexists(root / 'state/storage'):
-        raise StoreError('runtime_unselected', 'This installation has no old store to go back to')
-    (root / DIRECTORY / _OURS).unlink(missing_ok=True)
+    with suppress(OSError):
+        (root / DIRECTORY / _OURS).unlink()  # It was in use, so it is not a leftover.
     (root / 'state' / MARKER).unlink()
     storage._fsync_directory(root / 'state')
 

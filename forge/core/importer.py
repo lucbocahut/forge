@@ -3,6 +3,7 @@
 The old store is opened read-only. Either everything below is copied, or the
 import stops and leaves nothing behind.
 """
+from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path
@@ -11,7 +12,7 @@ from ..store import db as storage
 from ..store.canonical import _json
 from ..store.db import Store, StoreError
 from ..store.runtime import read_marker
-from .store import create_locked, maintenance
+from .store import DIRECTORY, create_locked, maintenance
 
 # Table -> which rows. Only what still counts today; columns are copied by name.
 KEPT = {
@@ -44,6 +45,13 @@ def import_old(root):
 
 def import_locked(root):
     """`import_old` for a caller that already holds `maintenance`."""
+    with read_old(root) as (old, source):
+        return create_locked(root, instance_id=old.instance_id, fill=lambda new: _copy(source, old.root, new))
+
+
+@contextmanager
+def read_old(root):
+    """(the old store, a read-only connection to it), once it is proven to be the one this installation uses."""
     old, instance_id = old_store(root)
     with old.read_snapshot() as source:
         metadata = dict(source.execute('SELECT key,value FROM store_metadata'))
@@ -52,15 +60,19 @@ def import_locked(root):
             raise StoreError('runtime_inactive', 'The old store is not in use by this installation')
         if old.instance_id != instance_id:
             raise StoreError('instance_mismatch', 'The old store does not belong to this installation')
-        return create_locked(root, instance_id=instance_id, fill=lambda new: _copy(source, old.root, new))
+        yield old, source
 
 
 def old_store(root):
     """(the old store, the instance it must belong to). It is only ever read here."""
-    found = read_marker(Path(root) / 'state/storage')
+    root = Path(root)
+    found = read_marker(root / 'state/storage')
     if found is None:
         raise StoreError('runtime_unselected', 'There is no old store to import')
     _, directory, instance_id = found[0]
+    old, new = Path(directory).resolve(), (root / DIRECTORY).resolve()
+    if old == new or old in new.parents or new in old.parents:
+        raise StoreError('store_overlap', 'The old store lies where the new one belongs. Nothing was changed')
     return Store(directory), instance_id  # Not Store.open: that opens the database for writing.
 
 

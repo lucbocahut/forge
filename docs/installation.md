@@ -241,21 +241,30 @@ address you chose at setup; pass `--bind` to `bin/forge update` to change it. Se
 
 ### Move to the new store
 
-Turn Forge off in Settings and wait until no worker is left. Then run:
+First rehearse it. This makes a backup of the running installation, which is only
+read, then switches a restored copy there and back and starts the old version,
+from a checkout of it, on that copy:
+
+```sh
+python3 tools/rehearse_switch.py --make-backup ~/.local/share/forge /new/backup
+python3 tools/rehearse_switch.py --from-backup /new/backup /new/copy --old-source /old/checkout
+```
+
+Then check out the new version, turn Forge off in Settings, wait until no worker is
+left, and run:
 
 ```sh
 bin/forge update --switch-store
 ```
 
-After an ordinary update this stops the services, saves a private backup with a
-checksum of every file in `backups/`, copies settings, accounts and sign-in to a new
-store, selects it and starts the services. The old store is never changed. If any
-step fails before the new store is selected, the services start on the old one and
-the command can be run again.
+This stops the services, saves a verified private backup in `backups/`, copies
+settings, accounts and sign-in to a new store, selects it, and then updates the host
+and starts the services. It fetches nothing, and the old store is only read. After
+any interruption, run the same command again.
 
 To go back, run `bin/forge update --switch-back`, check out the version from before,
-and run `bin/forge update --no-pull`. The new store stays on disk, unused.
-`tools/rehearse_switch.py` rehearses both on a restored copy.
+and run `bin/forge update --no-pull`. This works without the new store. It removes
+the workers of this installation and leaves the new store on disk, unused.
 
 ## Resume or reconnect
 
