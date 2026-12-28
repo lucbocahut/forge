@@ -160,6 +160,13 @@ def _foreign_merge(db, work_id):
     return db.execute('SELECT foreign_merge_json FROM works WHERE id=?', (work_id,)).fetchone()[0]
 
 
+def planner_runs(db, repository_id, since):
+    """Planner Runs without a Work that started after `since`, and always the latest -> newest first."""
+    return tuple(map(_run, db.execute(
+        _RUNS + 'WHERE r.work_id IS NULL AND r.repository_id=? AND (r.started_at>? OR r.ordinal=(SELECT MAX(ordinal) FROM runs '
+        'WHERE work_id IS NULL AND repository_id=r.repository_id)) ORDER BY r.ordinal DESC', (repository_id, since)).fetchall()))
+
+
 def _live_run(db, work_id):
     return db.execute("SELECT * FROM runs WHERE work_id=? AND state!='ended'", (work_id,)).fetchone()
 
@@ -319,7 +326,7 @@ def _counts(db, work, template, input_oid, base_oid, conflict):
 
 
 def start_run(db, work_id, *, version, template, provider, model, input_oid, base_oid,
-              container, slot, now, counts=None, repository_id=None, conflict=False):
+              container, slot, now, counts=None, repository_id=None, conflict=False, saw=()):
     """Save a starting Run, its fence and its container lease -> types.Run.
 
     `template` is a types.Template. Which tries are used up is worked out here from
@@ -328,7 +335,8 @@ def start_run(db, work_id, *, version, template, provider, model, input_oid, bas
     and `security` need it to be checking. `plan` runs before any Work (work_id
     and version None, repository_id given), or on a Work whose issues changed
     after approval, and moves nothing. Nothing starts while an earlier container
-    of this Work (or planner of this repository) is not proven gone.
+    of this Work (or planner of this repository) is not proven gone. `saw` is the
+    (number, text hash) of each issue a planner without a Work is given.
     """
     work, kind = None if work_id is None else _open(db, work_id, version), template.returns
     if work is None:
@@ -374,7 +382,7 @@ def start_run(db, work_id, *, version, template, provider, model, input_oid, bas
                   template=template.name, template_hash=template.hash, provider=provider, model=model, input_oid=input_oid,
                   base_oid=base_oid, scope_hash=work.scope_hash if work else '', fence=uuid.uuid4().hex,
                   access_json=_json([template.code, template.network, list(template.services)]),
-                  saw_json=_json(changed_issues(work) if work else []), minutes_reserved=minutes, state='starting', started_at=now)
+                  saw_json=_json(changed_issues(work) if work else saw), minutes_reserved=minutes, state='starting', started_at=now)
     db.execute(f"INSERT INTO runs({','.join(values)}) VALUES({','.join('?' * len(values))})", tuple(values.values()))
     db.execute('INSERT INTO leases(run_id,container,slot,acquired_at) VALUES(?,?,?,?)', (values['id'], container, slot, now))
     if kind == 'change' and work.state != 'building':
