@@ -151,7 +151,8 @@ class ContainerRunner:
             provider_directory = directory(self.provider_context()[0], job['id'])
         return WorkerBoundary(self.call, image=self.config['image'],
             registry_directory=socket_directory(root) if root else None,
-            provider_directory=provider_directory)
+            provider_directory=provider_directory,
+            packages=job is None or job.get('network', 'packages') == 'packages')
 
     def source_record(self, job):
         if self.source_preparation is None and not self.environ.get('FORGE_CREDENTIAL_ROOT'):

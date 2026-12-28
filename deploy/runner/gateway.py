@@ -341,15 +341,21 @@ if __name__=='__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--registry-socket')
     parser.add_argument('--provider-socket')
+    # Without a cache socket the registry goes to the public hosts itself, so
+    # a worker that may not use packages needs it off, not only unmounted.
+    parser.add_argument('--no-registry', action='store_true')
     args = parser.parse_args()
     with ExitStack() as stack:
         provider_server = stack.enter_context(Server(('0.0.0.0',3128),'provider'))
-        registry_server = stack.enter_context(Server(('0.0.0.0',8081),'registry'))
-        registry_server.cache_socket = args.registry_socket
         provider_server.provider_socket = args.provider_socket
         thread=threading.Thread(target=provider_server.serve_forever,daemon=True);thread.start()
         if args.provider_socket:
             inference_server = stack.enter_context(Server(('0.0.0.0',8082),'inference'))
             inference_server.provider_socket = args.provider_socket
-            thread = threading.Thread(target=inference_server.serve_forever, daemon=True); thread.start()
-        registry_server.serve_forever()
+            threading.Thread(target=inference_server.serve_forever, daemon=True).start()
+        if args.no_registry:
+            thread.join()
+        else:
+            registry_server = stack.enter_context(Server(('0.0.0.0',8081),'registry'))
+            registry_server.cache_socket = args.registry_socket
+            registry_server.serve_forever()
