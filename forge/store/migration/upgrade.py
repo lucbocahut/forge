@@ -205,7 +205,11 @@ class Upgrade:
                 self.host.quiet()
                 if self.host.identity() != revision or package_version(self.host.source) != tool_version:
                     raise MigrationError('upgrade_source_changed')
-                schema.apply(store)
+                if store.core:
+                    from ...core.change import apply
+                    apply(self.root, store)  # With a backup, as bin/forge update makes it.
+                else:
+                    schema.apply(store)
                 self.save(value, 'reconciling')
             if value['stage'] == 'reconciling':
                 if self.host.identity() != revision or package_version(self.host.source) != tool_version:

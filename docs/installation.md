@@ -266,6 +266,19 @@ To go back, run `bin/forge update --switch-back`, check out the version from bef
 and run `bin/forge update --no-pull`. This works without the new store. It removes
 the workers of this installation and leaves the new store on disk, unused.
 
+### When a later version changes the new store
+
+`bin/forge update` does it. While a worker runs it refuses and changes nothing: turn
+Forge off in Settings, wait until no worker is left, and run it again. It then stops
+the services, saves a verified copy of the database in `backups/`, changes the store in
+one transaction, and starts the services. After any interruption, run the same command
+again. An older version refuses a store that a newer one changed.
+
+To go back, run `bin/forge update --undo-store-change` before checking out the version
+from before, then `bin/forge update --no-pull`. This is possible only until Forge has
+worked on the changed store; after that, install a corrected version. What was entered
+since the change is kept in `backups/`, not in the restored store.
+
 ## Resume or reconnect
 
 The default private runtime is `~/.local/share/forge`. Use `--root` consistently

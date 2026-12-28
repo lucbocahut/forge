@@ -17,6 +17,10 @@ import time
 import uuid
 
 
+NEWER = ('A newer version of Forge changed this store, so this version cannot use it. Nothing was changed. '
+         'Check out the newer version again')
+
+
 class StoreError(RuntimeError):
     """A storage failure with a stable machine-readable code."""
 
@@ -272,7 +276,7 @@ class Store:
         migrations = self._migration_catalog
         rows = connection.execute("SELECT version, checksum FROM schema_migrations ORDER BY version").fetchall()
         if rows and rows[-1][0] > migrations[-1][0]:
-            raise StoreError("schema_newer", "The store schema is newer than this binary supports")
+            raise StoreError("schema_newer", NEWER)
         if len(rows) != len(migrations):
             raise StoreError("schema_incomplete", "The store requires an explicit schema migration or recovery")
         if [(row[0], row[1]) for row in rows] != [(version, checksum) for version, checksum, _ in migrations]:
