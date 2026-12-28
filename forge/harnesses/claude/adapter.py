@@ -223,7 +223,9 @@ def invoke(note, directory, env, result_schema, prompt, *, canary=None):
     # and node_modules/.bin. Keep that directory image-owned: repository code
     # executes only in the sandbox, with the checkout as an added working dir.
     # A template's assignment already names its checkout.
-    if 'template' not in note:
+    if 'template' in note:
+        args += ['--append-system-prompt', note['instructions']]
+    else:
         prompt = ('The assigned repository is ' + str(directory) + '. Run repository commands with '
                   'an explicit cd to that directory. The launch directory is trusted runner code.\n' + prompt)
     code, raw = collect(args, prompt, launch, env,

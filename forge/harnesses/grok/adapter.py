@@ -131,6 +131,8 @@ def invoke(note, directory, env, result_schema, prompt, *, canary=None):
 
 
 def run(note, directory, env, result_schema):
+    if 'template' in note:
+        raise RuntimeError('This harness has no separate instruction channel for a template')
     build = runpy.run_path('/opt/forge/build_environment.py')
     try:
         subprocess.run(['python3', '/opt/forge/build_environment.py', '--check-environment'],
@@ -138,7 +140,7 @@ def run(note, directory, env, result_schema):
     except (OSError, subprocess.SubprocessError):
         build['blocked'](note, 'Forge toolchain readiness failed before work started. Repair the runner image; the candidate PR was not changed.')
         return 125
-    prompt = RESULTS['worker_prompt'](note, '\nReturn your result as the final structured response. The supervisor publishes it; do not write /work/result.json.')
+    prompt = json.dumps(note) + '\nReturn your result as the final structured response. The supervisor publishes it; do not write /work/result.json.'
     result, _ = invoke(note, directory, env, result_schema, prompt)
     if result is None:
         return 1

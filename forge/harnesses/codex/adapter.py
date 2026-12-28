@@ -54,6 +54,8 @@ def run(note, directory, env, result_schema):
     if note.get('model'):
         args[5:5] = ['--model', note['model']]
     if 'template' in note:
+        config = client / 'config.toml'
+        config.write_text('developer_instructions = ' + json.dumps(note['instructions'], ensure_ascii=False) + '\n' + config.read_text())
         path = Path('/work/result-schema.json')
         path.write_text(json.dumps(result_schema))
         args[-1:-1] = ['--output-schema', str(path)]
