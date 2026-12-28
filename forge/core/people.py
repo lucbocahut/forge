@@ -12,10 +12,12 @@ class Actor:
     permission: str = ''  # GitHub's, on the repository of the Work.
 
 
-def is_person(actor):
-    """A GitHub user with write access, never a bot; or the signed-in operator."""
+def is_person(actor, db=None):
+    """A GitHub user with write access, never a bot; or an operator this store
+    knows and has not disabled. That they are signed in is the web layer's check."""
     if not isinstance(actor, Actor) or not isinstance(actor.login, str) or not actor.login:
         return False
     if actor.source == 'operator':
-        return True
+        return db is not None and db.execute(
+            'SELECT 1 FROM operator_identities WHERE enabled=1 AND login=? COLLATE NOCASE', (actor.login,)).fetchone() is not None
     return actor.source == 'github' and actor.type == 'User' and actor.permission in WRITERS
