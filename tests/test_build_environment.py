@@ -27,7 +27,7 @@ class BlockerContractTests(unittest.TestCase):
 
 class BuildToolsTests(unittest.TestCase):
     def test_environment_check_rejects_an_unpinned_sqlite_before_work_starts(self):
-        pin = Path(__file__).resolve().parents[1] / 'deploy/runner/sqlite.json'
+        pin = Path(__file__).resolve().parents[1] / 'forge/store/sqlite.json'
         wanted = json.loads(pin.read_text())['version']
         for found, accepted in ((wanted, True), ('3.46.1', False)):
             answer = subprocess.CompletedProcess([], 0, found + '\n', '')

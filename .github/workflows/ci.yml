@@ -55,10 +55,10 @@ jobs:
         run: |
           # Keep the standard-library sqlite3 module; qualify its linked library.
           # https://www.sqlite.org/releaselog/3_51_3.html
-          python3 deploy/runner/build_sqlite.py --prefix "$RUNNER_TEMP/forge-sqlite"
+          python3 deploy/runner/build_sqlite.py --pin forge/store/sqlite.json --prefix "$RUNNER_TEMP/forge-sqlite"
           echo "LD_LIBRARY_PATH=$RUNNER_TEMP/forge-sqlite/lib" >> "$GITHUB_ENV"
       - name: Verify linked SQLite
-        run: python3 -c 'import json, sqlite3; print(sqlite3.sqlite_version); assert sqlite3.sqlite_version == json.load(open("deploy/runner/sqlite.json"))["version"]'
+        run: python3 -c 'import json, sqlite3; print(sqlite3.sqlite_version); assert sqlite3.sqlite_version == json.load(open("forge/store/sqlite.json"))["version"]'
       - name: Install Node for ECMAScript schema regressions
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 24 }

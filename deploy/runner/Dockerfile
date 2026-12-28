@@ -13,8 +13,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
     && mkdir -p /opt/forge/claude-tools && mv /usr/bin/bwrap /opt/forge/claude-tools/bwrap
 # Python must link the pinned SQLite, not the distribution's. The loader searches
 # this directory before the system one on both amd64 and arm64.
-COPY --chmod=0644 deploy/runner/sqlite.json deploy/runner/build_sqlite.py /opt/forge/
-RUN python3 /opt/forge/build_sqlite.py --prefix /usr/local --libdir "/usr/local/lib/$(gcc -print-multiarch)" \
+COPY --chmod=0644 forge/store/sqlite.json deploy/runner/build_sqlite.py /opt/forge/
+RUN python3 /opt/forge/build_sqlite.py --pin /opt/forge/sqlite.json --prefix /usr/local --libdir "/usr/local/lib/$(gcc -print-multiarch)" \
     && ldconfig \
     && python3 -c 'import json, sqlite3; assert sqlite3.sqlite_version == json.load(open("/opt/forge/sqlite.json"))["version"], sqlite3.sqlite_version'
 COPY --from=harnesses /usr/local/bin/node /usr/local/bin/node

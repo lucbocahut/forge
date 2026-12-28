@@ -62,7 +62,7 @@ class MigrationCLITests(unittest.TestCase):
             self.assertIn('forge/harnesses/codex/manifest.json', names)
             self.assertEqual({n for n in names if n.startswith('forge_client/')},{'forge_client/__init__.py','forge_client/contracts.py'})
             self.assertTrue(all(n in {'forge_client/__init__.py','forge_client/contracts.py'} or n.startswith('forge/') and (n.endswith(('.py','.sql')) or
-                Path(n).match('forge/harnesses/*/manifest.json')) for n in names))
+                Path(n).match('forge/harnesses/*/manifest.json') or n == 'forge/store/sqlite.json') for n in names))
 
     def test_isolated_upgrade_bundle_owns_planning_contract_and_source_identity(self):
         from forge.store.migration.upgrade import package_version

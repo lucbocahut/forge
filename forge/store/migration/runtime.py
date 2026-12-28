@@ -13,7 +13,7 @@ from ..db import _new_file, _private, _fsync_directory
 from .snapshot import MigrationError, digest, operation_lock, read_regular
 
 # One pin for the server, the worker image and CI.
-PIN=json.loads((Path(__file__).resolve().parents[3]/'deploy/runner/sqlite.json').read_text())
+PIN=json.loads((Path(__file__).resolve().parents[1]/'sqlite.json').read_text())
 VERSION=PIN['version']
 SOURCE_URL=PIN['url']
 SOURCE_SHA=PIN['sha256']
