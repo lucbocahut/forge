@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from . import host_update
 from .onboarding import Onboarding
 from .settings import write_json
-from .setup_service import Service
+from .setup_service import service as setup_service
 from .factory.control import controller_lock, ControllerBusy
 from .harnesses.registry import manifests, manifest
 from .harnesses.accounts import owner as login_owner
@@ -319,7 +319,7 @@ def check(root, provider=None):
     operation = setup.queue('harness_check', setup.view()['revision'], harness=provider)
     # A scoped check reports its own accounts only; the others keep their verdict.
     scope = (setup.read().get('operation') or {}).get('providers') if provider else None
-    service = Service(root)
+    service = setup_service(root)
     started = time.monotonic()
     deadline = started + 900
     last_label, last_report = None, started

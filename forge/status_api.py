@@ -28,6 +28,16 @@ ANSWER_PATH = re.compile(r'/api/works/([A-Za-z0-9_-]{1,64})/answer')
 RUNTIME_FIELDS = ('active', 'runtime', 'runtime_revision', 'coding_accounts', 'observation', 'operator', 'actions', 'deployments')
 
 
+# What only the old core can answer. With the new store these addresses do not exist.
+OLD_CORE = re.compile(r'/api/(issues|pull-requests|delivery|factory|client/(planning|delivery)|'
+                      r'repositories/(planning|steward|deployment|environment))(/.*)?')
+
+
+def gone(path):
+    from forge.store.runtime import required
+    return bool(OLD_CORE.fullmatch(path)) and required(WD).core
+
+
 def runtime_view(view):
     return {key: view[key] for key in RUNTIME_FIELDS if key in view}
 
@@ -386,6 +396,8 @@ class H(BaseHTTPRequestHandler):
     def _dispatch_POST(self):
         if not self._trusted_host() or not self._upstream():
             self.send_error(403);return
+        if gone(self.path):
+            self.send_error(404);return
         if self._client_post():
             return
         if not self._operator_guard():
@@ -664,6 +676,11 @@ class H(BaseHTTPRequestHandler):
         if not self._trusted_host() or not self._upstream():
             self.send_error(403);return
         u = urlparse(self.path)
+        try:
+            if gone(u.path):
+                self.send_error(404);return
+        except (ValueError, OSError, RuntimeError):
+            self.send_error(503);return
         store = None
         if u.path in {'/api/factory', '/api/runtime', '/api/issues', '/api/delivery', '/api/pull-requests'}:
             from forge.store.runtime import required

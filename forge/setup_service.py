@@ -2,8 +2,8 @@
 import argparse
 from copy import deepcopy
 import fcntl
+from functools import cached_property
 import json
-import logging
 from pathlib import Path
 import signal
 import subprocess
@@ -17,16 +17,11 @@ from .settings import Settings, write_json
 from .sqlite_identity import identity_effect_lock, audit_in
 from .store.auxiliary import active, save_in
 from .store.files import StateError
-from .store.models import Command
-from .store.runtime import writable
-from .store.transitions import Lifecycle
+from .store.runtime import required, writable
 from .factory.config import load
 from .factory.control import controller_lock
-from .factory.github import GitHub, GitHubUnavailable
+from .factory.github import GitHub
 from .factory.runner import ContainerRunner, RunnerError, RunnerCapacity
-
-# How often a queued or running conversation is driven between cycles.
-DISCUSSION_POLL_SECONDS = 4
 
 
 PROBE_FAILURE_MESSAGES = {
@@ -90,20 +85,17 @@ class Service:
         self.runner_class, self.github_class = runner, github
         self.next_cycle = 0
         self.next_sync = 0
-        self.next_discussion = 0
-        # Names this process: a discussion worker an earlier one started and
-        # that is gone without an answer was orphaned by a restart.
-        self.boot = uuid.uuid4().hex
+        self.stopping = False
 
     @property
     def database(self):
         return self.setup.database
 
-    def runner(self, config, *, probe=False):
+    def runner(self, config, *, probe=False, **options):
         # The runner finds <root>/runner-seccomp.json through FORGE_CREDENTIAL_ROOT.
         from .factory.probe_runner import ProbeRunner
         runner = ProbeRunner if probe and self.runner_class is ContainerRunner else self.runner_class
-        return runner(config, environ=Credentials(self.root).environment())
+        return runner(config, environ=Credentials(self.root).environment(), **options)
 
     def update(self, expected, **values):
         with self.setup.store.transaction() as data:
@@ -173,19 +165,45 @@ class Service:
         data['probe_jobs'][-1] = replacement
         self.update(op, probe_jobs=data['probe_jobs'], operation={**op, 'step': 'probe'}, probe_error=None, error=None)
 
+    # What the installation's core does. OldService does it with the old controllers.
+
+    @cached_property
+    def core(self):
+        from .core.supervisor import Supervisor
+        return Supervisor(self.root, github=self.github_class,
+                          runner=lambda config, source: self.runner(config, source=source))
+
     def drain(self, scope):
-        from .factory.sqlite_runtime import cycle
-        config = load(self.root)
-        if scope:
-            identifiers = [e['id'] for e in config['provider_pool']]
-            ready = identifiers if config['provider_ready'] is None else config['provider_ready']
-            config['provider_ready'] = [key for key in ready if key not in scope]
-        cycle(self.root, config=config, runner=self.runner(config), github=self.github_class(Settings(self.root), config), dispatch=bool(scope))
-        with self.database.read_snapshot() as db:
-            rows = db.execute('SELECT l.runner_config_json FROM job_leases lease JOIN job_launches l ON l.job_id=lease.job_id LIMIT 101').fetchall()
-        references = {e['provider_auth_file_env'] for e in config['provider_pool']
-                      if e['id'] in (scope or []) and e.get('provider_auth_file_env')}
-        return bool(rows) if not scope else any(json.loads(row[0]).get('provider_auth_file_env') in references for row in rows)
+        return self.core.drain(scope)
+
+    def retire(self, op):
+        """Stop all work for a reset -> what is still open: 'workers', 'effects' or None."""
+        return self.core.retire()
+
+    def retired_in(self, db):
+        pass
+
+    def interrupt(self):
+        """Whether work of its own must stop before a setup operation goes on."""
+        return False
+
+    def work(self, settings, op):
+        if time.monotonic() < self.next_cycle:
+            return
+        with controller_lock(self.root):
+            self.sync(settings)
+            self.next_cycle = time.monotonic() + load(self.root)['cycle_seconds']
+            self.core.step(op['providers'] if op else ())
+
+    def sync(self, settings):
+        if time.monotonic() >= self.next_sync:
+            settings.start_refresh()
+            self.next_sync = time.monotonic() + settings.load()['sync_interval_seconds']
+
+    def stop(self):
+        self.stopping = True
+        if 'core' in vars(self):
+            self.core.stop()
 
     def runner_verified(self, op):
         """Worker isolation is a property of the image the last qualification covered."""
@@ -338,26 +356,13 @@ class Service:
             self.update(op, phase='active', operation=None, error=None,
                         activation_request=op['id'], activation_revision=op['revision'])
 
-    def _pause_units(self, op):
-        with self.database.read_snapshot() as db:
-            rows = db.execute("SELECT id,version FROM units u WHERE state NOT IN ('merged','closed','dissolved') "
-                              "AND NOT EXISTS (SELECT 1 FROM unit_gates g WHERE g.unit_id=u.id AND g.code='operator_pause' AND g.resolved_at IS NULL) "
-                              'ORDER BY id LIMIT 50').fetchall()
-        for row in rows:
-            Lifecycle(self.database).pause(Command('setup-reset:' + op['id'] + ':' + row['id'], 'setup:reset', row['id'], row['version']))
-        return len(rows)
-
     def reset(self, data):
-        from .factory.sqlite_runtime import cleanup
         op = data['operation']
         with identity_effect_lock(self.database), controller_lock(self.root):
             current = self.setup.read()
             if current['generation'] != op['generation'] or (current.get('operation') or {}).get('id') != op['id']:
                 raise StateError('Reset belongs to an earlier setup generation')
-            if self._pause_units(op):
-                return
-            config = load(self.root)
-            pending = cleanup(self.root, runner=self.runner(config), github=self.github_class(Settings(self.root), config))['pending']
+            waiting = self.retire(op)
             for job in active(self.database):
                 domain, owner = self._domain(job['id'])
                 job['fenced'] = True
@@ -368,11 +373,10 @@ class Service:
                 with self.database.write() as db:
                     save_in(db, domain, owner, job, self.setup.clock())
             with self.database.read_snapshot() as db:
-                unresolved = db.execute("SELECT 1 FROM external_effects WHERE status IN ('pending','running','uncertain') LIMIT 1").fetchone()
-                leases = db.execute('SELECT 1 FROM job_leases UNION ALL SELECT 1 FROM auxiliary_leases UNION ALL SELECT 1 FROM discussion_leases LIMIT 1').fetchone()
-            if pending or leases:
+                leases = db.execute('SELECT 1 FROM auxiliary_leases LIMIT 1').fetchone()
+            if waiting == 'workers' or leases:
                 return
-            if unresolved:
+            if waiting:
                 self.update(op, error='Reset is waiting for GitHub effect reconciliation; history and credentials are retained.')
                 return
             from .harnesses.accounts import reset_logins
@@ -390,8 +394,7 @@ class Service:
                 writable(db)
                 db.execute("UPDATE configuration SET active=0 WHERE active=1 AND domain IN ('factory.json','runtime.json','setup/factory.json','setup/runtime.json')")
                 db.execute('UPDATE repositories SET enabled=0')
-                db.execute("UPDATE environment_scans SET status='failed',error='Setup was reset; scan requirements again.' WHERE status='running'")
-                db.execute("UPDATE environment_proposals SET status='superseded' WHERE status IN ('proposed','approved','applied')")
+                self.retired_in(db)
                 db.execute("UPDATE client_connections SET revoked_at=?,revocation_reason='setup_reset' WHERE revoked_at IS NULL", (now,))
                 db.execute("UPDATE client_pairings SET status='denied' WHERE status IN ('pending','approved')")
                 control_in(db, 'factory_active', False, now)
@@ -412,8 +415,6 @@ class Service:
             return tuple(row)
 
     def tick(self):
-        from .factory.discussions import Discussions
-        from .factory.sqlite_runtime import cycle
         with self.database.write() as db:
             writable(db)
             now = self.setup.clock()
@@ -426,14 +427,9 @@ class Service:
         data = self.setup.read()
         op = data.get('operation')
         scoped = bool(op and op['action'] == 'harness_check' and op.get('providers') and data['phase'] == 'active')
-        discussions = Discussions(self.root, runner=self.runner, boot=self.boot)
         if op:
-            with controller_lock(self.root):
-                discussions.cancel_all()
-                jobs = discussions.active_jobs()
-                if jobs:
-                    discussions.drive(jobs[0], None)
-                    return
+            if self.interrupt():
+                return
             try:
                 if op['action'] == 'reset':
                     self.reset(data)
@@ -462,11 +458,7 @@ class Service:
                     pass
             if not scoped:
                 return
-        settings, config = Settings(self.root), load(self.root)
-        if scoped:
-            identifiers = [e['id'] for e in config['provider_pool']]
-            ready = identifiers if config['provider_ready'] is None else config['provider_ready']
-            config['provider_ready'] = [key for key in ready if key not in op['providers']]
+        settings = Settings(self.root)
         if settings.paused():
             if data['phase'] == 'setup' and data.get('reset_receipt'):
                 with self.database.write() as db:
@@ -474,76 +466,30 @@ class Service:
                     if fence and json.loads(fence[0]).get('generation') != data['generation']:
                         control_in(db, 'factory_paused', False, self.setup.clock())
             return
-        if data['phase'] != 'active':
-            return
-        if time.monotonic() < self.next_cycle:
-            if not op:
-                self.converse(discussions)
-            return
-        with controller_lock(self.root):
-            if time.monotonic() >= self.next_sync:
-                settings.start_refresh()
-                self.next_sync = time.monotonic() + settings.load()['sync_interval_seconds']
-            cycle(self.root, config=config, runner=self.runner(config), github=self.github_class(settings, config), settings=settings)
-            if not op:
-                self.auxiliary_cycles(discussions, settings, config)
-            self.next_cycle = time.monotonic() + config['cycle_seconds']
-            self.next_discussion = time.monotonic() + DISCUSSION_POLL_SECONDS
+        if data['phase'] == 'active':
+            self.work(settings, op)
 
-    def auxiliary_cycles(self, discussions, settings, config):
-        from .deployments import Deployments
-        github = self.github_class(settings, config)
-        github.deadline = time.monotonic() + config['cycle_budget_seconds'] / 4
-        deployments = Deployments(self.root, runner=self.runner, github=github, settings=settings)
-        try:
-            deployments.tick(config)
-        except Exception as error:
-            reason = 'Deployment tick failed (' + type(error).__name__ + '); retry pending'
-            logging.getLogger(__name__).warning(reason)
-            deployments.fail(reason)
-        github = self.github_class(settings, config)
-        github.deadline = time.monotonic() + 10
-        try:
-            discussions.tick(config, github, settings)
-        except (RunnerError, GitHubUnavailable, ValueError, StateError, OSError):
-            pass
 
-    def converse(self, discussions):
-        """Between cycles, keep a live conversation moving.
-
-        A cycle runs every cycle_seconds (30 s by default), so a question used to
-        wait up to a cycle for its worker and a finished answer up to another
-        before the operator saw it (measured: 16-54 s and about 25 s). Only
-        discussions tick here; pipeline dispatch still waits for the cycle, and
-        Discussions.tick itself defers to pipeline work waiting to launch.
-        """
-        if time.monotonic() < self.next_discussion or not discussions.live():
-            return
-        self.next_discussion = time.monotonic() + DISCUSSION_POLL_SECONDS
-        try:
-            with controller_lock(self.root):
-                settings, config = Settings(self.root), load(self.root)
-                github = self.github_class(settings, config)
-                github.deadline = time.monotonic() + 10
-                discussions.tick(config, github, settings)
-        except (RunnerError, GitHubUnavailable, ValueError, StateError, OSError):
-            pass  # The next cycle retries; durable intent stays in the thread.
+def service(root):
+    """The service for the store in use. Only an installation that still has the old store loads the old core."""
+    if required(root).core:
+        return Service(root)
+    from .factory.old_service import OldService
+    return OldService(root)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', required=True)
     args = parser.parse_args()
-    service = Service(args.root)
+    running = service(args.root)
     with open(Path(args.root) / 'state-setup-service.lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        def stop(*_):
-            raise KeyboardInterrupt
-        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGTERM, lambda *_: running.stop())
         try:
-            while True:
+            while not running.stopping:
                 try:
-                    service.tick()
+                    running.tick()
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                     # The reason is the whole value of this line: a cycle that
                     # cannot run repeats every two seconds, and an operator
