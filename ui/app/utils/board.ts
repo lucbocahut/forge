@@ -12,6 +12,7 @@ export interface BoardAsk {
 export interface BoardWork {
   id: string; goal: string; repository: string; state: WorkState
   approved: 'ready' | 'board' | 'setup' | null
+  needs: string[]
   issues: { number: number; title: string; url: string; changed: boolean }[]
   run: Pick<BoardRun, 'template' | 'ordinal' | 'started_at'> | null
   runs: BoardRun[]

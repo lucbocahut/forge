@@ -18,7 +18,7 @@ RUN = t.Run('r', None, 1, 'planner', 'h', 'one', None, 'a', 'a', '', 'f', 'ended
 
 
 def issue(number, body=None, **values):
-    return Open(number, f'Title {number}', body or f'Body {number}', values.pop('changed_at', 0), **values)
+    return Open(number, f'Title {number}', f'Body {number}' if body is None else body, values.pop('changed_at', 0), **values)
 
 
 def planned(*numbers, **values):
@@ -106,7 +106,7 @@ class PlannerTests(unittest.TestCase):
                 continue
             sent.append(wanted['do'])
             if wanted['do'] == 'create':
-                self.show(Open(parent, wanted['title'], wanted['body'], self.clock, has_below=True, by_forge=True))
+                self.show(Open(parent, wanted['title'], wanted['body'], self.clock, has_below=True, by_forge=True, created_at=self.clock))
                 self.do(planner.created, self.sql('SELECT work_id FROM effects WHERE id=?', effect)[0], parent)
                 continue
             if wanted['do'] == 'link':
@@ -169,10 +169,10 @@ class PlannerTests(unittest.TestCase):
 
     def test_a_plan_makes_planned_works(self):
         self.show(issue(1), issue(2), issue(3))
-        self.assertEqual(self.plan(planned(1, 2, needs=['postgres'], risk='high')), (3,))
+        self.assertEqual(self.plan(planned(1, 2, needs=['mac', 'postgres'], risk='high')), (3,))
         [item] = self.works()
         self.assertEqual((item.goal, item.done_when, item.needs, item.risk, item.approved, item.state),
-                         ('Goal (1, 2)', ('It works',), ('postgres',), 'high', False, 'planned'))
+                         ('Goal (1, 2)', ('It works',), ('mac',), 'high', False, 'planned'))
 
     def test_a_bad_plan_makes_nothing(self):
         self.show(*map(issue, range(1, 12)), issue(12, labels=('hold',)))
@@ -209,13 +209,33 @@ class PlannerTests(unittest.TestCase):
         key = self.alone(1)
         self.assertEqual((self.only(1).goal, self.only(1).id, self.alone(1)), ('Title 1', key, key))
 
+    def test_a_work_of_one_is_what_its_issue_says(self):
+        self.show(issue(1), issue(2, ''), issue(3), issue(4))
+        self.plan(planned(1, goal='Something else', done_when=['Other'], risk='high'), planned(2), planned(3, 4))
+        self.assertEqual([(w.goal, w.done_when, w.risk) for w in (self.only(1), self.only(2))],
+                         [('Title 1', ('Body 1',), 'high'), ('Title 2', (), 'normal')])
+        self.show(replace(self.open[1], title='New title', body='New text'))
+        with self.store.write() as db:  # The engine may read the issue first.
+            work.observe_issue(db, REPO, 1, title='New title', body='New text', closed=False, now=self.clock)
+        self.alone(1)
+        self.assertEqual((self.only(1).goal, self.only(1).done_when), ('New title', ('New text',)))
+        self.change(4, labels=('hold',))
+        self.refresh()
+        self.assertEqual((self.only(3).goal, self.only(3).done_when), ('Title 3', ('Body 3',)))
+
+    def test_a_plan_asks_for_more_checking_and_never_for_wider_access(self):
+        self.show(*map(issue, range(1, 5)))
+        self.plan(planned(1, needs=['mac', 'postgres', 'network']), planned(2, needs=['docker']), planned(3, 4, needs=['redis', 'mac']))
+        self.assertEqual([self.only(*numbers).needs for numbers in ((1,), (2,), (3, 4))], [('mac',), (), ('mac',)])
+        self.assertIn('mac', self.only(1).required)
+
     def test_a_work_of_one_follows_its_issue_until_it_is_approved(self):
         self.show(issue(1))
-        self.plan(planned(1, needs=['postgres']))
+        self.plan(planned(1, needs=['mac', 'postgres']))
         old = self.only(1)
         self.show(issue(1, 'Second'))
         self.assertEqual(self.alone(1), old.id)
-        self.assertEqual((self.only(1).issues[0].body, self.only(1).needs), ('Second', ('postgres',)))
+        self.assertEqual((self.only(1).issues[0].body, self.only(1).needs), ('Second', ('mac',)))
         self.show(issue(1, 'Third'))
         self.refresh()
         self.assertEqual(self.only(1).issues[0].body, 'Third')
@@ -226,16 +246,54 @@ class PlannerTests(unittest.TestCase):
         self.refresh()
         self.assertEqual(self.only(1).issues[0].body, 'Third')
 
-    def test_ready_on_one_issue_of_a_group_leaves_the_others_as_they_are_now(self):
-        self.group(1, 2, 3, 4)
-        self.show(replace(self.open[2], body='New'))
-        del self.open[3]
-        self.alone(1)
-        self.assertEqual(self.groups(), [[1], [2, 4]])
-        self.assertEqual(self.only(2, 4).issues[0].body, 'New')
-        self.approve(1)
+    def test_ready_on_one_issue_of_a_group_starts_nothing(self):
+        self.show(issue(1), issue(2))
+        self.plan(planned(1, 2))
+        self.change(1, labels=('ready',))
+        text = 'Issue #1 is part of this group. Set ready on the group, or take the issue out of it.'
+        for _ in range(2):  # Before and after GitHub has the group.
+            self.assertIsNone(self.alone(1))
+            item = self.only(1, 2)
+            self.assertEqual((item.why, item.state, item.approval), (text, 'planned', None))
+            self.refresh()
+            self.assertIsNone(self.alone(1))
+            self.assertEqual(self.only(1, 2), item)  # Said once.
+            self.deliver()
+        self.change(1, labels=())
         self.refresh()
-        self.assertEqual(self.groups(), [[1], [2, 4]])
+        self.assertIsNone(self.only(1, 2).why)
+        self.change(1, parent=None, labels=('ready',))
+        self.refresh()
+        self.assertEqual((self.alone(1), self.groups()), (self.only(1).id, [[1], [2]]))
+        self.show(issue(8, has_below=True), issue(9, parent=8))
+        self.assertIsNone(self.alone(9))  # In a group that a person made.
+
+    def test_every_path_takes_only_what_is_allowed_now(self):
+        self.show(issue(1), issue(2), issue(3), issue(4), issue(5))
+        self.plan(planned(1, 2), planned(3), planned(4))
+        self.approve(4)
+        self.assertEqual([self.alone(number) for number in (4, 99)], [None, None])
+        self.change(3, labels=('hold',))
+        self.assertIsNone(self.alone(3))
+        self.change(1, labels=('hold',))
+        self.refresh()
+        self.assertEqual(self.groups(), [[2], [4]])  # 5 still waits for a planner.
+        self.change(1, labels=())
+        self.change(3, labels=())
+        self.assertEqual(self.refresh(), (1, 3, 5))
+
+    def test_a_group_on_github_leaves_out_what_is_on_hold(self):
+        self.group(1, 2)
+        self.change(1, labels=('hold',))
+        self.refresh()
+        self.assertEqual(self.groups(), [[2]])
+        self.change(2, labels=('hold',))
+        self.refresh()
+        self.assertEqual((self.groups(), self.effects()), ([], []))  # The parent stays open.
+        del self.open[100]
+        self.change(1, labels=())
+        self.refresh()
+        self.assertEqual(self.groups(), [[1]])
 
     # Groups on GitHub
 
@@ -303,26 +361,49 @@ class PlannerTests(unittest.TestCase):
         self.assertIsNone(self.do(planner.claim, links[0], public=False))  # Not before its parent.
         body = self.do(planner.claim, create, public=False)['body']
         self.assertIsNone(self.do(planner.claim, create, public=False))
-        self.show(Open(90, 'Copied', body, 0))  # Not written by Forge.
+        now = self.clock
+        self.show(Open(90, 'Copied', body, 0, created_at=now),  # Not written by Forge.
+                  Open(91, 'Older', body, 0, by_forge=True, created_at=now - 100))  # Someone copied the marker into it.
         self.refresh()
         self.assertIsNone(self.only(1, 2).problem)
         self.clock += planner.UNSURE_SECONDS
         self.refresh()
         self.assertTrue(self.only(1, 2).problem)
         self.assertIsNone(self.do(planner.claim, create, public=False))
-        self.show(Open(100, 'Late', body, 0, by_forge=True))
+        self.show(Open(100, 'Late', body, 0, by_forge=True, created_at=now))
         self.refresh()
         self.assertIsNone(self.only(1, 2).problem)
         self.assertEqual(self.do(planner.claim, links[0], public=False)['parent'], 100)
 
+    def test_an_unclear_link_is_never_sent_again(self):
+        self.show(issue(1), issue(2), issue(3))
+        self.plan(planned(1, 2, 3))
+        create, *links = self.effects()
+        wanted = self.do(planner.claim, create, public=False)
+        self.show(Open(100, wanted['title'], wanted['body'], 0, has_below=True, by_forge=True, created_at=self.clock))
+        self.do(planner.created, self.only(1, 2, 3).id, 100)
+        for link in links:
+            self.assertEqual(self.do(planner.claim, link, public=False)['do'], 'link')
+        self.sql("UPDATE effects SET status='uncertain' WHERE id=?", links[0])
+        for link in links:
+            self.assertIsNone(self.do(planner.claim, link, public=False))
+        self.change(2, parent=100)
+        self.change(3, parent=100)
+        self.refresh()
+        self.assertEqual(self.groups(), [[1, 2, 3]])  # GitHub's lists may be behind.
+        self.clock += 2 * planner.SETTLED_SECONDS
+        self.refresh()
+        self.assertEqual(self.groups(), [[1], [2, 3]])
+        self.assertEqual((self.effects('refused'), self.effects('confirmed')), (links[:1], [create, *links[1:]]))
+
     def test_the_parent_says_what_a_person_approves_and_is_read_back(self):
         self.show(replace(issue(1), title='Ask @octo <!-- forge-group x -->'), issue(2))
         done = ('Ask @octo', 'It is <small> # proof')
-        self.plan(planned(1, 2, goal='The goal', done_when=['Ask @octo', 'It is <small>\n# proof'], needs=['postgres'], risk='high'))
+        self.plan(planned(1, 2, goal='The goal', done_when=['Ask @octo', 'It is <small>\n# proof'], needs=['mac', 'postgres'], risk='high'))
         self.deliver()
         parent = self.open[100]
         self.assertEqual((parent.title, parent.body.count('<'), '@octo' in parent.body), ('The goal', 1, False))
-        for text in ('Risk: high', 'postgres', '- #2 Title 2'):
+        for text in ('Risk: high. Needs: mac.', '- #2 Title 2'):
             self.assertIn(text, parent.body)
 
         def read(body):
@@ -352,6 +433,20 @@ class PlannerTests(unittest.TestCase):
         self.run_planner(planned(1, 2))
         self.refresh()
         self.assertEqual(self.deliver(), ['create', 'link', 'link'])
+
+    def test_a_visibility_that_changed_and_came_back_still_throws_the_plan_away(self):
+        self.show(issue(1), issue(2))
+        self.run_planner(planned(1, 2), public=True)
+        self.refresh(public=True)
+        self.show(replace(self.open[1], title='Confidential'))
+        self.assertEqual((self.refresh(public=False), self.works()), ((1, 2), []))
+        self.show(issue(1))
+        self.refresh(public=True)
+        self.assertEqual((self.deliver(public=True), self.effects()), ([], []))
+        self.run_planner(planned(1, 2), public=True)
+        self.refresh(public=True)
+        self.do(planner.observe_visibility, REPO, public=False)  # What the engine calls before it reads any text.
+        self.assertEqual((self.works(), self.effects()), ([], []))
 
 
 if __name__ == '__main__':

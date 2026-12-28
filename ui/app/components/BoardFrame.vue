@@ -18,7 +18,8 @@ const line = computed(() => {
   if (props.work.outcome) return props.work.outcome
   if (props.work.why) return props.work.why
   if (props.work.run) return runName(props.work.run)
-  return props.work.state === 'planned' && props.work.approved ? APPROVED[props.work.approved] : ''
+  if (props.work.state !== 'planned') return ''
+  return [props.work.approved && APPROVED[props.work.approved], props.work.needs.length && `Needs ${props.work.needs.join(', ')}`].filter(Boolean).join(' · ')
 })
 const inside = computed(() => !!props.work.problem || !!props.work.runs.length || !!props.work.pull_url)
 const ICONS: Record<Verdict, { icon: string; color: string }> = {
