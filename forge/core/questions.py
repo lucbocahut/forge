@@ -33,7 +33,8 @@ EVERYDAY = {
     'postgres': 'a temporary Postgres database', 'mongodb': 'a temporary MongoDB database',
     'redis': 'a temporary Redis database',
 }
-UPKEEP = re.compile(r'install\w*|versions?|logins?|logged|credentials?')
+UPKEEP = re.compile(r'\b(install\w*|versions?|logins?|logged|credentials?|provision\w*|set ?up|setting up|provid\w+|'
+                    r'enabl\w+|databases?|servers?|containers?|tokens?|keys?)\b')
 DROP = Answer('drop', 'Drop this work', 'Forge stops, and nothing is merged.', 'drop')
 WAITS = 'Only this work waits. Everything else goes on.'
 EDIT = 'To say it yourself, edit the request. Forge will notice.'
@@ -88,11 +89,12 @@ def unclear(work, run, missing):
 
 
 def is_upkeep(work, missing, templates):
-    """Whether it is about a tool, installing, a version or a login, while the request is not. That is Forge's to solve."""
+    """Whether it is about tools, logins or machines while the request is not. That is Forge's to solve."""
     tools = {re.match(r'\w*', name).group() for template in templates for name in template.tools + template.services}
-    request = ' '.join([work.goal, *work.done_when, *(f'{issue.title} {issue.body}' for issue in work.issues)])
-    return any(word in tools or UPKEEP.fullmatch(word)
-               for word in {*_words(f'{missing.name} {missing.why}')} - {*_words(request)})
+    request = _words(' '.join([work.goal, *work.done_when, *(f'{issue.title} {issue.body}' for issue in work.issues)]))
+    asked = _words(f'{missing.name} {missing.why}')
+    terms = tools & set(asked) | {found.group() for found in UPKEEP.finditer(' '.join(asked))}
+    return any(f' {term} ' not in f' {" ".join(request)} ' for term in terms)
 
 
 def answered_before(work, question):
@@ -173,7 +175,12 @@ def risk(work, concern):
 
     Yes always means allow all of it. No sends the work back to be done without it.
     """
-    about = _flat(concern.about) if _fits(_flat(concern.about), MAX_ABOUT) else _goal(work)
+    plain = ' '.join(RISK_QUESTIONS[area].removesuffix(' Allow it?') for area in concern.areas[:1])
+    if len(concern.areas) != 1:
+        plain = risk_list(concern.areas) if concern.areas else 'The check did not say in plain words what it does.'
+    about, details = _flat(concern.about), concern.details
+    if not _fits(about, MAX_ABOUT):
+        about, details = f'{_shorten(_goal(work), 100).rstrip(".")}. {plain}', f'{concern.about}\n{details}'
     it, them = 'this', 'it'
     if len(concern.areas) == 1:
         question = RISK_QUESTIONS[concern.areas[0]]
@@ -187,7 +194,7 @@ def risk(work, concern):
     return _build(risk_subject(work), 'risk', about, question, (
         Answer('without', f'No, do it without {it}', f'Forge changes the work so that it does not need {it}.', 'retry'),
         Answer('allow', f'Yes, allow {them}', 'This version may go ahead as it is.', 'accept_risk'),
-        DROP), concern.details)
+        DROP), details if details.strip() else plain)
 
 
 # May it have more?

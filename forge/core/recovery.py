@@ -111,7 +111,8 @@ class Case:
     def explain_change(self):
         """The planner says what changed, from the newest text. After two tries Forge shows it itself."""
         changed, said = changed_issues(self.work), {}
-        tries = [r for r in self.runs if r.returns == 'plan' and set(changed) <= set(r.saw)]
+        tries = [r for r in self.runs if r.returns == 'plan' and r.scope_hash == self.work.scope_hash
+                 and set(changed) <= set(r.saw)]
         if tries and tries[-1].state != 'ended':
             return WaitNext('worker')
         for run in tries:
@@ -145,7 +146,7 @@ class Case:
         """Tools are for Forge to supply. Then a person is asked one thing, and only once."""
         missing = run.result.missing if run.result else ()
         same = next((t for t in self.available.templates if t.name == run.template), None)
-        allowed = set(map(requirement, self.work.needs))
+        allowed = self.allowed()
         answers = [m for m in missing if m.kind == 'answer']
         access = {requirement(m.name): m for m in missing if m.kind == 'access'}
         if same and offers(same, access):
@@ -153,13 +154,13 @@ class Case:
         needed = {requirement(m.name) for m in missing if m.kind in ('tool', 'service')} | allowed & set(access)
         swap = None
         if needed and not (same and offers(same, needed)):
-            swap = self.choose(run.returns, needed, no_wider_than=None if allowed & set(access) else run)
+            swap = self.choose(run.returns, needed, run)
             if swap is None or self.work.swaps_used >= MAX_SWAPS:
                 return self.lacks(needed)
 
         question = None
         if asked := set(access) - allowed:
-            if self.choose(run.returns, asked) is None:
+            if self.choose(run.returns, asked, run, asked) is None:
                 return self.lacks(asked)
             question = questions.more_access(self.work, run, access[min(asked)], sorted(asked))
         elif answers and questions.is_upkeep(self.work, answers[0], self.available.templates):
@@ -193,9 +194,10 @@ class Case:
         """Every start goes through here: time, template and provider are settled in one place."""
         if not self.has_time():
             return AskNext(questions.more_minutes(self.work))
-        template = template or self.choose(returns, self.work.needs)
+        before = next((r for r in reversed(self.runs) if r.returns == returns), None)
+        template = template or self.choose(returns, self.work.needs, before)
         if template is None and returns != 'change':
-            template = self.choose(returns, ())  # A check may do without, and says so if not.
+            template = self.choose(returns, (), before)  # A check may do without, and says so if not.
         if template is None:
             return self.lacks(self.work.needs or (returns,))
         avoid = self.avoid(returns)
@@ -206,10 +208,16 @@ class Case:
     def has_time(self):
         return self.work.minutes_limit - self.work.minutes_used >= 1  # A run gets whole minutes.
 
-    def choose(self, returns, names, no_wider_than=None):
-        """The loaded template with the least access that offers these names, or the one already in use."""
+    def allowed(self):
+        return set(map(requirement, self.work.needs))
+
+    def choose(self, returns, names, before=None, asked=()):
+        """The template with the least access that offers these names, or the one already in use.
+
+        Never wider than the run `before` it, but for what a person approved or is `asked` to approve.
+        """
         fits = [t for t in match((), self.available.templates) if t.returns == returns and offers(t, names)
-                and (no_wider_than is None or no_wider(t, no_wider_than, names))]
+                and (before is None or no_wider(t, before, names, self.allowed().union(asked)))]
         used = next((r.template for r in reversed(self.runs) if r.template in {t.name for t in fits}), None)
         return next((t for t in fits if used in (None, t.name)), None)
 
@@ -252,8 +260,9 @@ def offers(template, names):
     return bool(match(names, (template,)))
 
 
-def no_wider(new, run, missing):
-    """A swap may add the missing service, which lives inside the worker's own sandbox, and no other access."""
+def no_wider(new, run, missing, approved):
+    """Each capability on its own. A missing service may be added: it lives inside the worker's own sandbox."""
     code, network, services = run.access
-    return (new.name != run.template and (code == 'write' or new.code == 'read')
-            and (network == 'packages' or new.network == 'none') and set(new.services) <= {*services, *missing})
+    return ((code == 'write' or new.code == 'read')
+            and (network == 'packages' or new.network == 'none' or bool(approved & {'network', 'packages'}))
+            and set(new.services) <= {*services, *missing, *approved})
