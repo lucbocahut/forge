@@ -565,7 +565,7 @@ class Engine:
         if not self._automatic(work.repository_id):
             if not self.effects.summarize(work.id, lambda: self._look_again(work.id)):
                 raise Waiting(NOT_YET)
-            raise Waiting('Every check passed. A person has to merge the pull request.')
+            raise Waiting(works.TO_MERGE)
         result = self.effects.merge(work.id, lambda: self._look_again(work.id))
         if result in ('waiting', 'changed'):
             raise Waiting(NOT_YET)

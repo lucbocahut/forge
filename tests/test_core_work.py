@@ -1094,6 +1094,14 @@ class WorkTests(unittest.TestCase):
         self.assertEqual(self.do(work.clear_problem, 'tool:x'), keys)
         self.assertEqual((self.get(keys[0]).problem, self.get(keys[0]).faults_used), (None, 0))
 
+    def test_a_long_wait_that_is_over_gives_no_new_tries(self):
+        key = self.approved(1)
+        for _ in range(2):
+            self.end(self.start(key), 'failed', fault='forge')
+        self.do(work.set_problem, key, version=self.get(key).version, key='wait:' + key, text='It cannot start yet.')
+        self.assertEqual(self.do(work.clear_problem, 'wait:' + key), [key])
+        self.assertEqual((self.get(key).problem, self.get(key).faults_used), (None, 1))
+
     def test_clearing_what_a_worker_asked_lets_that_run_go_on_once(self):
         def stuck(name, *kinds):
             run = self.start(key)

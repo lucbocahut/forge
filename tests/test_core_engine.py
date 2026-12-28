@@ -567,7 +567,11 @@ class ReviewTests(EngineCase):
         self.assertIsNone(self.work().problem)
         self.now += 1800
         self.tick(2)
-        self.assertEqual((self.work().problem, self.hub.count('/merge')), ('Every check passed. A person has to merge the pull request.', 0))
+        self.assertEqual((self.work().problem, self.hub.count('/merge')), (works.TO_MERGE, 0))
+        with self.store.read_snapshot() as db:
+            shown = board.board(works.snapshot(db))['works'][0]
+        self.assertEqual((shown['why'], shown['problem']), (works.TO_MERGE, None))  # Not something that Forge is fixing.
+        self.assertIn('Next: a person merges it.', status.text(shown, public=True))
         self.config['human_required'] = False
         self.tick(2)
         self.assertEqual((self.work().outcome, self.work().problem), ('merged', None))

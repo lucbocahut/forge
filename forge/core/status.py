@@ -46,7 +46,7 @@ def _next(work):
         return f"a worker is busy ({work['run']['template']})."
     if work['state'] == 'planned' and not work['approved']:
         return 'a person approves it.'
-    return 'Forge.'
+    return 'a person merges it.' if work.get('why') else 'Forge.'
 
 
 def literal(value):

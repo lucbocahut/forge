@@ -28,6 +28,7 @@ BUILD_ANSWERS = ('retry', 'use_new_text', 'keep_text')            # Another buil
 GO_ON_ANSWERS = BUILD_ANSWERS + ('more_minutes', 'allow_access')  # Go on after a Run that was stopped.
 RETIRE_SECONDS = 600                                              # Longer than any request of ours can live.
 LAPSED = 'The group changed. Set ready again to go on.'
+TO_MERGE = 'Every check passed. A person has to merge the pull request.'  # A wait for a person, not a fault.
 _BEGUN = "EXISTS (SELECT 1 FROM publication_steps WHERE intent_id=publication_intents.id AND status!='prepared')"
 FORGE = 'forge'                                                   # Who decided, when no person did.
 UNBLOCK_ANSWERS = ('resume', 'allow_access')                      # What a blocked Run asks for.
@@ -801,7 +802,9 @@ def clear_problem(db, key, *, note=None, now=None):
             _decide(db, work_id, uuid.uuid4().hex, t.Decision(
                 'run:' + run['id'], 'do', work.problem, words, 'resume', FORGE,
                 time.time() if now is None else now))
-        _set(db, work_id, problem=None, problem_key=None, faults_used=0, swaps_used=0)
+        # A long wait that is over repaired nothing, so the tries that were used stay used.
+        fresh = {} if asked == 'wait' else dict(faults_used=0, swaps_used=0)
+        _set(db, work_id, problem=None, problem_key=None, **fresh)
     return held
 
 
