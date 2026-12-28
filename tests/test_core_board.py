@@ -1,10 +1,13 @@
 import json
+import threading
 from dataclasses import replace
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
+from forge.core import work as operations
 from forge.core.board import board
+from forge.core.store import create
 from forge.core.types import Answer, Approval, Check, Issue, Question, Run, Snapshot, Work
 from tests.test_dashboard import dashboard
 from tests.test_settings_http import SettingsHTTPTests
@@ -135,38 +138,95 @@ class BoardHTTPTest(unittest.TestCase):
         handler.do_POST()
         return handler
 
-    def test_reads_the_injected_snapshot(self):
-        with patch.object(dashboard, 'BOARD_SNAPSHOT', return_value=Snapshot(7, (work(),))) as snapshot:
-            result = json.loads(self.get('/api/board')._send.call_args.args[0])
-        snapshot.assert_called_once_with(dashboard.WD)
-        self.assertEqual((result['ok'], result['version'], result['works'][0]['id']), (True, 7, 'w1'))
+    def select(self):
+        """Select a real new store with one Work that waits for an answer -> its question id."""
+        self.store = create(dashboard.WD)
+        with self.store.write() as db:
+            db.execute("INSERT INTO repositories VALUES(1,'example/shop',1)")
+            self.key = operations.propose(db, repository_id=1, issues=[(1, 'A title', 'Text')], goal='A goal', done_when=['It works'],
+                                          risk='low', needs=[], base_branch='main', now=1)
+            self.path = f'/api/works/{self.key}/answer'
+            return self.ask(db)
 
-    def test_without_a_store_there_is_no_board_and_never_sample_data(self):
+    def ask(self, db):
+        return operations.ask(db, self.key, replace(QUESTION, answers=(
+            Answer('new', 'Yes', 'Work goes on.', 'resume'), Answer('drop', 'Drop this work', 'Nothing is built.', 'drop'))),
+            version=operations.get(db, self.key).version, now=2)
+
+    def result(self, handler):
+        return json.loads(handler._send.call_args.args[0])
+
+    def work(self):
+        return self.result(self.get('/api/board'))['works'][0]
+
+    def test_without_the_new_store_there_is_no_board_and_never_sample_data(self):
         for handler in (self.get('/api/board'), self.post(self.ANSWER)):
-            result = json.loads(handler._send.call_args.args[0])
-            self.assertFalse(result['ok'])
-            self.assertNotIn('works', result)
+            self.assertEqual(handler._send.call_args.kwargs['status'], 503)
+            self.assertFalse(self.result(handler)['ok'])
+            self.assertNotIn('works', self.result(handler))
 
-    def test_answers_the_exact_question_as_the_signed_in_person(self):
-        with patch.object(dashboard, 'BOARD_ANSWER') as answer:
-            handler = self.post(self.ANSWER)
-        answer.assert_called_once_with(dashboard.WD, 'w1', ask_id='q1', answer_id='new', person='github:7')
-        self.assertTrue(json.loads(handler._send.call_args.args[0])['ok'])
+    def test_the_signed_in_operator_answers_the_exact_question_once(self):
+        ask = self.select()
+        self.assertEqual((self.work()['state'], self.work()['ask']['id']), ('waiting', ask))
+        self.assertTrue(self.result(self.post({'ask_id': ask, 'answer_id': 'new'}, self.path))['ok'])
+        self.assertEqual((self.work()['state'], self.work()['ask']), ('planned', None))
+        with self.store.read_snapshot() as db:
+            self.assertEqual(db.execute('SELECT why FROM moves ORDER BY rowid DESC').fetchone()[0], 'operator answered: Yes')
 
-    def test_a_stale_question_is_refused_in_plain_words(self):
-        stale = RuntimeError('question_stale'); stale.code = 'question_stale'
-        for error in (ValueError('question_stale'), stale):
-            with patch.object(dashboard, 'BOARD_ANSWER', side_effect=error):
-                handler = self.post(self.ANSWER)
+    def test_two_answers_at_the_same_moment_count_once(self):
+        ask, gate, handlers = self.select(), threading.Barrier(2), []
+
+        def tap(answer):
+            handler = self.handler(self.path, {'ask_id': ask, 'answer_id': answer})
+            handlers.append(handler)
+            gate.wait()
+            handler.do_POST()
+        taps = [threading.Thread(target=tap, args=(answer,)) for answer in ('new', 'drop')]
+        [tap.start() for tap in taps], [tap.join() for tap in taps]
+        self.assertEqual(sorted(self.result(handler)['ok'] for handler in handlers), [False, True])
+        refused = next(handler for handler in handlers if not self.result(handler)['ok'])
+        self.assertEqual(refused._send.call_args.kwargs['status'], 409)
+        with self.store.read_snapshot() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM moves WHERE why LIKE '%answered%'").fetchone()[0], 1)
+
+    def test_a_replaced_question_an_unknown_answer_and_an_unknown_work_are_refused_plainly(self):
+        old = self.select()
+        with self.store.write() as db:
+            new = self.ask(db)
+        for path, ask, answer in ((self.path, old, 'new'), (self.path, new, 'other'), (self.PATH, new, 'new')):
+            handler = self.post({'ask_id': ask, 'answer_id': answer}, path)
             self.assertEqual(handler._send.call_args.kwargs['status'], 409)
-            self.assertNotIn('question_stale', handler._send.call_args.args[0])
-        with patch.object(dashboard, 'BOARD_ANSWER', side_effect=RuntimeError('disk')):
+            self.assertEqual(self.result(handler)['reason'], 'This question changed or was already answered.')
+        self.assertEqual(self.work()['ask']['id'], new)
+
+    def test_a_failed_save_says_to_try_again(self):
+        with patch('forge.core.screens.give_answer', side_effect=OSError('disk')):
             handler = self.post(self.ANSWER)
-        self.assertFalse(json.loads(handler._send.call_args.args[0])['ok'])
-        self.assertNotIn('changed', handler._send.call_args.args[0])
+        self.assertEqual((handler._send.call_args.kwargs['status'], self.result(handler)['reason']),
+                         (503, 'Your answer was not saved. Try again.'))
+
+    def test_runtime_reads_and_saves_the_new_store_once_it_is_selected(self):
+        with patch('forge.factory.control.factory_view', side_effect=AssertionError('old store')), \
+                patch('forge.factory.control.save_runtime', side_effect=AssertionError('old store')):
+            self.select()
+            with self.store.write() as db:
+                db.execute("INSERT INTO runtime_controls(name,enabled,heartbeat_at,updated_at) VALUES('factory_active',1,55,1)")
+                db.execute("INSERT INTO provider_cooldowns VALUES('a','codex','blocked_auth',9999999999,5,NULL)")
+            first = self.result(self.get('/api/runtime'))
+            self.assertEqual((first['active'], first['observation']['at'], first['coding_accounts']), (True, 55, []))
+            pool = [{'id': 'codex', 'provider': 'codex', 'model': None, 'provider_environment': [], 'provider_auth_file_env': None}]
+            change = {'config': {**first['runtime'], 'human_reviewers': ['octo'], 'provider_pool': pool}, 'revision': first['runtime_revision']}
+            saved = self.result(self.post(change, '/api/runtime'))
+            self.assertTrue(saved['ok'], saved)
+            self.assertEqual(self.result(self.get('/api/runtime'))['runtime']['human_reviewers'], ['octo'])
+            self.assertEqual([(row['name'], row['status'], row['since']) for row in saved['coding_accounts']], [('Codex', 'sign_in_expired', 5)])
+            self.assertFalse(self.result(self.post(change, '/api/runtime'))['ok'])  # An outdated page.
+        with self.store.read_snapshot() as db:
+            details = json.loads(db.execute('SELECT details_json FROM operator_audit').fetchone()[0])
+        self.assertEqual(details['actor'], 'github:7')
 
     def test_answers_are_guarded_like_every_other_action(self):
-        with patch.object(dashboard, 'BOARD_ANSWER') as answer:
+        with patch('forge.core.screens.give_answer') as answer:
             for headers in ({'Origin': 'http://attacker.example'}, {'X-Forge-Action': 'bad'}, {'Sec-Fetch-Site': 'cross-site'},
                             {'Host': 'attacker.example:8787'}):
                 self.post(self.ANSWER, **headers).send_error.assert_called_once_with(403)
@@ -175,7 +235,7 @@ class BoardHTTPTest(unittest.TestCase):
             for body in ({}, {'ask_id': 'q1'}, {**self.ANSWER, 'do': 'drop'}, {'ask_id': 1, 'answer_id': 'new'}, []):
                 self.assertFalse(json.loads(self.post(body)._send.call_args.args[0])['ok'])
             with patch('forge.operator_auth.OperatorAuth') as auth, \
-                    patch.object(dashboard, 'BOARD_SNAPSHOT', return_value=Snapshot(1, ())) as snapshot:
+                    patch('forge.core.screens.board_view') as snapshot:
                 auth.return_value.config.return_value = None
                 self.post(self.ANSWER).send_error.assert_called_once_with(401)
                 self.get('/api/board').send_error.assert_called_once_with(401)

@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { boardMoves, boardPlaces, type Board, type BoardWork } from '~/utils/board'
+import { boardMoves, boardPlaces, severalRepositories, type Board, type BoardWork } from '~/utils/board'
 
 useHead({ title: 'Board' })
 
 const api = useForgeApi()
-const poll = useResource<Board>('/api/board', path => api.get<Board>(path))
+const poll = useResource<Board>('/api/board', path => api.get<Board>(path), { interval: 5000 })
 const now = useClock(30000)
 const root = ref<HTMLElement | null>(null)
-const opened = ref<Record<string, boolean>>({})
+const opened = reactive(new Map<string, boolean>())
 const said = ref('')
 
 // Reading and tab order must match what is drawn, so on a phone the list
@@ -16,6 +16,7 @@ const phone = ref(false)
 // What is drawn, held back until the old places have been measured.
 const held = shallowRef<BoardWork[] | null>(null)
 const shown = computed(() => held.value ?? poll.data.value?.works ?? [])
+const several = computed(() => severalRepositories(shown.value))
 const places = computed(() => boardPlaces(shown.value, phone.value))
 
 // A frame glides only when its Work changed state, a box only when it changed
@@ -36,6 +37,8 @@ async function show(next: BoardWork[]) {
     const controls = find('work', frame)?.querySelectorAll<HTMLElement>('a,button,summary')
     controls?.[Math.min(place, controls.length - 1)]?.focus({ preventScroll: true })
   }
+  // The question under the keyboard was replaced: read the new one first.
+  if (frame && !active!.isConnected && document.activeElement === document.body) find('work', frame)?.querySelector<HTMLElement>('[data-question]')?.focus({ preventScroll: true })
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
   targets.forEach(([kind, id], index) => {
     const element = find(kind, id), old = from[index]
@@ -60,21 +63,23 @@ onMounted(() => {
 })
 onBeforeUnmount(() => narrow?.removeEventListener('change', measure))
 
-// Both by question: a new question starts clean.
-const answering = ref<Record<string, string>>({})
-const refused = ref<Record<string, string>>({})
-async function answer(work: BoardWork, id: string) {
-  const ask = work.ask?.id
-  if (!ask || answering.value[ask]) return
-  answering.value[ask] = id
-  refused.value[ask] = ''
+// By Work and question. An answer that was sent stays locked: the next board
+// that arrives no longer holds its question.
+const key = (work: string, ask?: string) => JSON.stringify([work, ask])
+const answering = reactive(new Map<string, string>())
+const refused = reactive(new Map<string, string>())
+async function answer(work: string, ask: string, id: string) {
+  const question = key(work, ask)
+  if (shown.value.find(item => item.id === work)?.ask?.id !== ask || answering.has(question)) return
+  answering.set(question, id)
+  refused.delete(question)
   try {
-    await api.act(`/api/works/${encodeURIComponent(work.id)}/answer`, { ask_id: ask, answer_id: id })
+    await api.act(`/api/works/${encodeURIComponent(work)}/answer`, { ask_id: ask, answer_id: id })
   } catch (error) {
-    refused.value[ask] = error instanceof Error ? error.message : 'Forge did not get the answer. Try again.'
+    answering.delete(question)
+    refused.set(question, error instanceof Error ? error.message : 'Your answer was not saved. Try again.')
   }
-  await poll.refresh()
-  answering.value[ask] = ''
+  void poll.refresh()
 }
 </script>
 
@@ -96,13 +101,14 @@ async function answer(work: BoardWork, id: string) {
           <BoardFrame
             v-for="work in column.works"
             :key="work.id"
-            :open="!!opened[work.id]"
+            :open="opened.get(work.id) ?? false"
             :work="work"
             :now="now"
-            :answering="answering[work.ask?.id ?? '']"
-            :error="refused[work.ask?.id ?? '']"
-            @update:open="value => opened[work.id] = value"
-            @answer="id => answer(work, id)"
+            :answering="answering.get(key(work.id, work.ask?.id))"
+            :error="refused.get(key(work.id, work.ask?.id))"
+            :repository="several"
+            @update:open="value => opened.set(work.id, value)"
+            @answer="(ask, id) => answer(work.id, ask, id)"
           />
         </div>
       </section>

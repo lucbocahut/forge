@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { VERDICT_WORDS, boxKey, runName, type BoardRun, type BoardWork, type CheckName, type Verdict } from '~/utils/board'
 
-// One Work. Several issues sit in a named frame; a single one is just its box.
-const props = defineProps<{ work: BoardWork; now: number; answering?: string; error?: string }>()
+// One Work. Several issues sit in a named frame; a single one is just its box,
+// with the goal above it only when the title does not already say it.
+const props = defineProps<{ work: BoardWork; now: number; answering?: string; error?: string; repository?: boolean }>()
 const open = defineModel<boolean>('open', { default: false })
-const emit = defineEmits<{ answer: [id: string] }>()
+const emit = defineEmits<{ answer: [ask: string, id: string] }>()
 
-const group = computed(() => props.work.issues.length > 1)
+const group = computed(() => props.work.issues.length !== 1)
+const named = computed(() => group.value || props.work.goal !== props.work.issues[0]!.title)
+const APPROVED = { ready: 'ready', board: 'approved', setup: 'approved at setup' }
 const unapproved = computed(() => props.work.state === 'planned' && !props.work.approved)
 const marks = computed(() => props.work.pull_url && props.work.state !== 'finished'
   ? (Object.entries(props.work.checks) as [CheckName, Verdict | null][]).filter((entry): entry is [CheckName, Verdict] => !!entry[1])
@@ -14,8 +17,7 @@ const marks = computed(() => props.work.pull_url && props.work.state !== 'finish
 const line = computed(() => {
   if (props.work.outcome) return props.work.outcome
   if (props.work.run) return runName(props.work.run)
-  if (props.work.state !== 'planned' || !props.work.approved) return ''
-  return props.work.approved === 'ready' ? 'ready' : `ready · ${props.work.approved}`
+  return props.work.state === 'planned' && props.work.approved ? APPROVED[props.work.approved] : ''
 })
 const inside = computed(() => !!props.work.problem || !!props.work.runs.length || !!props.work.pull_url)
 const ICONS: Record<Verdict, { icon: string; color: string }> = {
@@ -37,8 +39,9 @@ function minutes(run: BoardRun) {
     class="relative min-w-0"
     :class="group && ['rounded-xl border p-2.5', unapproved ? 'border-dashed' : 'bg-panel', work.ask ? 'border-amber-200' : 'border-line']"
   >
-    <h3 v-if="group" class="mb-2 text-sm font-semibold leading-snug [overflow-wrap:anywhere]">{{ work.goal }}</h3>
-    <ul class="grid gap-1.5">
+    <p v-if="repository" data-repository class="mb-1 text-xs text-muted [overflow-wrap:anywhere]">{{ work.repository }}</p>
+    <h3 v-if="named" class="mb-2 text-sm font-semibold leading-snug [overflow-wrap:anywhere]">{{ work.goal }}</h3>
+    <ul v-if="work.issues.length" class="grid gap-1.5">
       <li v-for="issue in work.issues" :key="issue.number" :data-box="boxKey(work, issue.number)" class="relative min-w-0">
         <a
           :href="issue.url"
@@ -87,31 +90,6 @@ function minutes(run: BoardRun) {
       <a v-if="work.pull_url" :href="work.pull_url" target="_blank" rel="noopener noreferrer" class="inline-flex min-h-11 items-center text-mint-200 underline underline-offset-4">Pull request</a>
     </div>
 
-    <section v-if="work.ask" :aria-label="work.ask.question" data-ask class="mt-2.5">
-      <p class="mb-1 text-[13px] text-muted">{{ work.ask.about }}</p>
-      <p class="mb-2.5 text-base font-semibold leading-snug [overflow-wrap:anywhere]" data-question>{{ work.ask.question }}</p>
-      <div class="grid gap-2">
-        <button
-          v-for="(answer, index) in work.ask.answers"
-          :key="answer.id"
-          type="button"
-          :data-answer="answer.id"
-          :aria-disabled="!!answering"
-          :aria-busy="answering === answer.id"
-          class="min-h-11 w-full cursor-pointer rounded-xl border px-3 py-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-mint-200 aria-disabled:cursor-default"
-          :class="[index ? 'border-line bg-bg hover:border-muted' : 'border-mint-200 bg-mint-200 text-inverted', answering && answering !== answer.id && 'opacity-50']"
-          @click="emit('answer', answer.id)"
-        >
-          <span class="block text-sm font-semibold">{{ answer.label }}{{ index ? '' : ' (recommended)' }}</span>
-          <span class="block text-[13px] leading-snug" :class="index ? 'text-muted' : ''">{{ answer.then }}</span>
-        </button>
-      </div>
-      <p v-if="error" role="alert" class="mt-2 text-sm text-rose-200">{{ error }}</p>
-      <p class="mt-2.5 text-[13px] text-muted">{{ work.ask.if_silent }}</p>
-      <details v-if="work.ask.details" class="text-[13px] text-muted">
-        <summary class="min-h-11 cursor-pointer py-3">Details</summary>
-        <p class="whitespace-pre-line [overflow-wrap:anywhere]">{{ work.ask.details }}</p>
-      </details>
-    </section>
+    <BoardQuestion v-if="work.ask" :key="work.ask.id" :ask="work.ask" :answering="answering" :error="error" @answer="(ask, id) => emit('answer', ask, id)" />
   </article>
 </template>
