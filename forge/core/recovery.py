@@ -145,9 +145,9 @@ class Case:
             return self.build('builds')
         return self.again(run)  # A check that failed says nothing about the code.
 
-    def again(self, run):
+    def again(self, run, template=None):
         if self.work.faults_used < MAX_FAULT_RETRIES:
-            return self.run(run.returns, 'faults')
+            return self.run(run.returns, 'faults', template)
         if run.fault == 'provider':
             return ProblemNext(f'provider:{run.provider}', 'The connection to an AI provider keeps failing.')
         return ProblemNext(f'run:{run.template}', 'A worker keeps stopping before it is done.')
@@ -185,7 +185,8 @@ class Case:
             return ProblemNext(f'repeats:{run.template}', 'A worker keeps asking what was already answered.')
         if swap:
             return self.run(run.returns, 'swaps', swap)
-        return self.run(run.returns) if decision else self.again(run)
+        keep = same if same and no_wider(same, run, needed, allowed) else None  # It offers what was lacking by now.
+        return self.run(run.returns, template=keep) if decision else self.again(run, keep)
 
     def lacks(self, names):
         return ProblemNext('missing:' + ','.join(sorted(names)), 'No worker has everything this work needs.')
