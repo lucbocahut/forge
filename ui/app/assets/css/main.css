@@ -14,13 +14,8 @@
   --color-amber-200: #ecc486;
   --color-rose-200: #f0a6a6;
   --color-coral: #ef7d64;
-  /* A cube's colour at each pipeline stage: the factory line's LINE_LOOKS fills (utils/cube.ts STAGE_FILL). */
-  --color-stage-queued: #a3aab4; --color-stage-build: #4fc3d6; --color-stage-review: #6a97ee;
-  --color-stage-audit: #a58bef; --color-stage-approval: #d3e4ef; --color-stage-merged: #7fd6a0;
-  /* The issue workbench's speech bubble: a solid surface a step above the page and the panel cards. */
-  --color-bubble: #232a31; --color-bubble-line: #414b55;
   --color-role-build: #94bfff; --color-role-review: #c9a4f4; --color-role-audit: #80d7bd;
-  --color-role-merge: #edbd77; --color-role-controller: #edbd77; --color-role-recovery: #c0cbcd;
+  --color-role-controller: #edbd77;
 }
 
 :root { --ui-bg: var(--color-bg); --ui-bg-elevated: var(--color-panel); --ui-border: var(--color-line);
@@ -30,7 +25,6 @@
 .light {
   --color-bg: #f3f6f4; --color-panel: #ffffff; --color-well: #e9eeec; --color-line: #c3cecb; --color-muted: #52605c; --color-white: #17211e;
   --color-mint-200: #1f6b41; --color-sky-200: #1d5a9e; --color-amber-200: #8a5200; --color-rose-200: #a62f2f;
-  --color-bubble: #ffffff; --color-bubble-line: #c3cecb;
   --ui-text: #17211e;
 }
 body { background: var(--color-bg); color: var(--ui-text); font: 15px/1.55 system-ui, -apple-system, sans-serif; }
