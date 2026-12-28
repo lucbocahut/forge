@@ -4,7 +4,7 @@ A projection and nothing more. Every value is a field of one of the three, so
 the board can never say something the store does not hold.
 """
 from .plain import clean
-from .work import LAPSED
+from .work import LAPSED, standing
 
 
 def board(snapshot):
@@ -41,13 +41,11 @@ def _work(work, snapshot):
 
 
 def _checks(work, checks):
-    """The verdicts on the exact commit, base and scope a merge would use.
+    """The verdicts a merge would use.
 
     A required check that has not spoken is pending; one not required is None.
     """
-    exact = (work.id, work.head_oid, work.base_oid, work.scope_hash)
-    spoken = {check.name: check.verdict for check in checks
-              if (check.work_id, check.commit_oid, check.base_oid, check.scope_hash) == exact}
+    spoken = {name: check.verdict for name, check in standing(work, checks).items()}
     return {name: spoken.get(name, 'pending') if name in work.required else None
             for name in ('tests', 'review', 'security', 'mac')}
 
