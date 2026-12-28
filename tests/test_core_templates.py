@@ -145,7 +145,7 @@ class AssignmentTests(unittest.TestCase):
         edited = work(issues=(Issue(3, 'Date', 'Add a date', 'h', 'h2', None, 'Day', 'Add a day'), Issue(4, 'Other', 'Same', 'x', 'x')))
         note = templates.launch(edited, run('planner'))
         self.assertEqual(json.loads(note['prompt'])['changed'],
-                         [{'approved': {'title': 'Date', 'text': 'Add a date'}, 'new': {'title': 'Day', 'text': 'Add a day'}}])
+                         [{'number': 3, 'approved': {'title': 'Date', 'text': 'Add a date'}, 'new': {'title': 'Day', 'text': 'Add a day'}}])
         self.assertIn('"difference"', json.dumps(note['result_schema']))
         self.assertNotIn(LOADED['planner'].job, note['instructions'])
         with self.assertRaisesRegex(ValueError, 'No changed request'):
@@ -220,7 +220,7 @@ class HarnessTests(unittest.TestCase):
                 self.assertTrue(after['why'])
 
     def test_a_malformed_change_is_kept_as_it_is_and_never_exported(self):
-        for change in (None, 'HEAD', {}, {'commit': 7}):
+        for change in (None, 'HEAD', {}, {'commit': 7}, {'commit': 'HEAD'}, {'commit': 'A' * 40}, {'commit': 'a' * 39}, {'commit': 'a' * 40 + '\n'}):
             with self.subTest(change=change):
                 kept, bundled, report, after = self.exported(lambda git, commit, base: commit(), (change,))
                 self.assertEqual((kept, bundled, after), (False, False, report))
