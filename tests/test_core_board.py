@@ -150,7 +150,6 @@ class BoardHTTPTest(unittest.TestCase):
         save_session(self.store)  # The switch brings the sessions along.
         with self.store.write() as db:
             db.execute("INSERT INTO repositories VALUES(1,'example/shop',1)")
-            db.execute("INSERT INTO operator_identities(id,github_id,login) VALUES('7',7,'operator')")
             self.key = operations.propose(db, repository_id=1, issues=[(1, 'A title', 'Text')], goal='A goal', done_when=['It works'],
                                           risk='low', needs=[], base_branch='main', now=1)
             self.path = f'/api/works/{self.key}/answer'
