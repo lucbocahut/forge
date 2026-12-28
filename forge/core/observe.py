@@ -94,6 +94,16 @@ def _get(github, item, path):
     return github.call('controller', item, 'GET', path, extra=READ_ACTIONS)
 
 
+def workflow_id(github, item, workflow):
+    """GitHub's own number of a workflow file, or None when it knows no such workflow."""
+    try:
+        return _get(github, item, '/actions/workflows/' + quote(workflow.rsplit('/', 1)[1])).get('id')
+    except GitHubUnavailable as error:
+        if error.status == 404:
+            return None
+        raise
+
+
 def workflow_runs(github, item, work):
     value = _get(github, item, f'/actions/runs?head_sha={work.head_oid}&per_page=100')
     if not isinstance(value.get('workflow_runs'), list):
@@ -109,9 +119,9 @@ def _jobs(github, item, run):
     return _get(github, item, f"/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100").get('jobs') or []
 
 
-def tests(github, item, work, runs, workflow, now):
+def tests(github, item, work, runs, workflow, workflow_id, now):
     """-> mac.Reading for the newest run of the project's test workflow on the exact head."""
-    run = mac.newest(work, runs, workflow=workflow)
+    run = mac.newest(work, runs, workflow_id=workflow_id, workflow=workflow)
 
     def reading(verdict, findings=(), problem=None, text=''):
         check = Check(work.id, 'tests', work.head_oid, work.base_oid, work.scope_hash, verdict, now, tuple(findings),
@@ -146,13 +156,14 @@ def _blob(github, item, path, oid):
         raise
 
 
-def mac_build(github, item, work, runs, now):
-    run, extra = mac.newest(work, runs), {}
+def mac_build(github, item, work, runs, workflow_id, now):
+    run, extra = mac.newest(work, runs, workflow_id=workflow_id), {}
     if run is not None:
         extra = dict(suite=_suite(github, item, run), jobs=_jobs(github, item, run))
         if run.get('conclusion') == 'failure':
             extra['artifacts'] = _get(github, item, f"/actions/runs/{run['id']}/artifacts").get('artifacts') or []
-    return mac.read(work, run, now=now, published_at=work.moved_at, workflow_blob=_blob(github, item, mac.WORKFLOW, work.head_oid),
+    return mac.read(work, run, now=now, published_at=work.moved_at, workflow_id=workflow_id,
+                    workflow_blob=_blob(github, item, mac.WORKFLOW, work.head_oid),
                     trusted_blob=_blob(github, item, mac.WORKFLOW, work.base_oid), **extra)
 
 

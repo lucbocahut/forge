@@ -16,6 +16,7 @@ from ..factory.github import GitHubBudgetExhausted, GitHubUnavailable
 from ..factory.publisher_runtime import PublicationRuntime
 from ..factory.source_inputs import digest
 from ..request_metrics import RequestBudgetExhausted
+from ..store.db import StoreError
 from ..store.models import IdempotencyConflict, TransitionError
 from ..store.publication_steps import PublicationSteps
 from ..store.runtime import writable
@@ -333,7 +334,7 @@ class GitHubEffects:
                 _intend(db, work, key, 'merge', dict(head_oid=work.head_oid, base_oid=work.base_oid, pull=work.pull_number), self.clock())
                 effect = dict(db.execute('SELECT * FROM effects WHERE key=?', (key,)).fetchone())
             if effect['status'] == 'refused':
-                if effect['attempts'] >= MAX_REFUSALS:
+                if effect['uncertain_at'] is not None or effect['attempts'] >= MAX_REFUSALS:
                     return 'refused'
                 if self.clock() < effect['updated_at'] + RETRY_SECONDS * 2 ** effect['attempts']:
                     return 'waiting'
@@ -348,7 +349,7 @@ class GitHubEffects:
             if state != 'ready':
                 return state
             permit = dict(head=fresh['head']['sha'], base=tip, at=seen_at)
-            if not self.claim_merge(work_id, effect['id'], permit):
+            if not self.claim_merge(effect['id'], permit):
                 return 'changed'
             return self._send_merge(work, item, effect['id'])
 
@@ -370,23 +371,22 @@ class GitHubEffects:
             return 'changed'
         return 'ready' if pr.get('mergeable') is True else 'waiting'
 
-    def claim_merge(self, work_id, effect_id, permit):
+    def claim_merge(self, effect_id, permit):
         """The last check and the count of the attempt, in one transaction. True: the request may leave now."""
         now = self.clock()
         with self.store.write() as db:
             writable(db)
-            snapshot = works.snapshot(db)
-            work = next(w for w in snapshot.works if w.id == work_id)
-            other = db.execute("SELECT 1 FROM effects e JOIN works w ON w.id=e.work_id WHERE w.repository_id=? "
-                               "AND e.kind='merge' AND e.status IN ('sent','uncertain')", (work.repository_id,)).fetchone()
-            row = db.execute('SELECT * FROM effects WHERE id=?', (effect_id,)).fetchone()
+            row = db.execute('SELECT e.*,w.repository_id FROM effects e JOIN works w ON w.id=e.work_id WHERE e.id=?', (effect_id,)).fetchone()
             payload = json.loads(row['payload_json'])
-            if (other or row['status'] not in ('intended', 'refused') or not now - PERMIT_SECONDS <= permit['at'] <= now
-                    or not works.may_merge(work, tuple(c for c in snapshot.checks if c.work_id == work_id))
-                    or not (permit['head'] == payload['head_oid'] == work.head_oid)
-                    or not (permit['base'] == payload['base_oid'] == work.base_oid)):
+            other = db.execute("SELECT 1 FROM effects e JOIN works w ON w.id=e.work_id WHERE w.repository_id=? "
+                               "AND e.kind='merge' AND e.status IN ('sent','uncertain')", (row['repository_id'],)).fetchone()
+            if (other or not now - PERMIT_SECONDS <= permit['at'] <= now
+                    or (permit['head'], permit['base']) != (payload['head_oid'], payload['base_oid'])):
                 return False
-            db.execute("UPDATE effects SET status='sent',attempts=attempts+1,updated_at=? WHERE id=?", (now, effect_id))
+            try:
+                works.claim_merge(db, effect_id, now=now)
+            except StoreError:
+                return False
         return True
 
     def _send_merge(self, work, item, effect_id):

@@ -14,8 +14,9 @@ from ..factory.github import GitHubUnavailable
 from ..factory.runner import RunnerError
 from ..mirror.policy import MirrorError
 from ..request_metrics import RequestBudgetExhausted
+from ..store.configuration import Configuration
 from ..store.db import StoreError
-from . import board, observe, status, templates, work as works
+from . import board, observe, setup_issue, status, templates, work as works
 from .github_effects import announce
 from .types import AskNext, Available, MergeNext, ProblemNext, RunNext
 
@@ -146,6 +147,7 @@ class Engine:
             # A merge closes the issues too, so the pull request is read before them.
             if not work.pull_number or not self.effects.observe_merged(work, self.github.pr(item, work.pull_number)):
                 self._read_issues(item, work)
+        self._approve_setup(item, repository['default_branch'])
         config, approved = self.config(), {i.number for w in mine if w.approval for i in w.issues}
         for issue in self.github.issues(item):
             labels = {label['name'] if isinstance(label, dict) else label for label in issue.get('labels', [])}
@@ -163,6 +165,14 @@ class Engine:
             with self.store.write() as db:
                 works.observe_issue(db, item['repo_id'], issue.number, title=seen['title'], body=seen.get('body') or '',
                                     closed=seen['state'] == 'closed', now=self.clock())
+
+    def _approve_setup(self, item, base_branch):
+        """The installer's own test issue. The operator approved it with the installation plan."""
+        with self.store.write() as db:
+            plan = setup_issue.approved_in(db)
+            if plan and plan[0]['repository_id'] == item['repo_id'] and plan[0]['base_branch'] == base_branch and not db.execute(
+                    'SELECT 1 FROM work_issues WHERE repository_id=? AND number=?', (item['repo_id'], plan[0]['issues'][0][0])).fetchone():
+                works.approve_setup(db, works.propose(db, **plan[0], now=self.clock()), now=self.clock())
 
     def _approve(self, item, found, base_branch):
         """Approve the planned Work with exactly these issues. Without one, the approval itself makes the Work."""
@@ -239,7 +249,7 @@ class Engine:
             self._problem(work.id, ProblemNext('pull:' + work.id, 'The pull request was closed or changed by someone else.'))
             return False
         tip = observe.base_tip(self.github, item, work.base_branch)
-        if tip != work.base_oid:
+        if tip != work.base_oid and not works.changed_issues(work):
             with self.store.write() as db:
                 works.published(db, work.id, version=work.version, branch=work.branch, pull_number=work.pull_number,
                                 head_oid=work.head_oid, base_oid=tip, now=self.clock())
@@ -256,9 +266,11 @@ class Engine:
             readings = [observe.mac.Reading(observe.stale(work, self.clock()))]
         else:
             found = observe.workflow_runs(self.github, item, work)
-            readings = [observe.tests(self.github, item, work, found, self.workflow(work.repository_id), self.clock())]
+            file = self.workflow(work.repository_id)
+            readings = [observe.tests(self.github, item, work, found, file, self._workflow_id(item, file), self.clock())]
             if 'mac' in work.needs and self.github.contains(item, work.base_oid, work.head_oid):
-                readings.append(observe.mac_build(self.github, item, work, found, self.clock()))
+                readings.append(observe.mac_build(
+                    self.github, item, work, found, self._workflow_id(item, observe.mac.WORKFLOW), self.clock()))
             elif 'mac' in work.needs:  # The Mac builds the head itself, so the head must hold the base.
                 readings.append(observe.mac.Reading(observe.stale(work, self.clock(), 'mac')))
         for check in (reading.check for reading in readings):
@@ -268,6 +280,18 @@ class Engine:
                                        scope_hash=check.scope_hash, verdict=check.verdict, source=check.source,
                                        findings=check.findings, url=check.url, now=self.clock())
         return next((reading.problem for reading in readings if reading.problem), None)
+
+    def _workflow_id(self, item, workflow):
+        """GitHub's number for this file, read once and kept: a later file of the same name is another workflow."""
+        kept, subject = Configuration(self.store), f"{item['repo_id']}:{workflow}"
+        saved = kept.get('workflow_ids', subject)
+        if saved:
+            return saved['settings']['id']
+        found = observe.workflow_id(self.github, item, workflow)
+        if found:
+            with self.store.write() as db:
+                kept.replace_in(db, 'workflow_ids', {'id': found}, subject=subject, expected_revision=0)
+        return found
 
     def _publish(self, work, runs):
         """Put a finished build on GitHub. False while that is not done."""
@@ -290,15 +314,11 @@ class Engine:
 
     def settle(self, db, run_id, now):
         """The verdict of a Run, saved in the transaction that ends it."""
-        row = db.execute('SELECT work_id FROM runs WHERE id=?', (run_id,)).fetchone()
-        run = next((r for r in works.snapshot(db).runs if r.id == run_id), None) if row[0] else None
-        if run is None or run.ending != 'done' or not run.result.verdict:
-            return
-        security = run.result.verdict == 'pass' and run.result.concern
-        name = db.execute('SELECT returns FROM runs WHERE id=?', (run_id,)).fetchone()[0]
-        works.record_check(db, run.work_id, 'security' if name == 'security' else 'review', commit_oid=run.input_oid,
-                           base_oid=run.base_oid, scope_hash=run.scope_hash, verdict='ask' if security else run.result.verdict,
-                           source=(run.ordinal,), findings=run.result.findings, run_id=run_id, now=now)
+        run = db.execute('SELECT * FROM runs WHERE id=?', (run_id,)).fetchone()
+        name = {'verdict': 'review', 'security': 'security'}.get(run['returns'])
+        if name and run['ending'] == 'done':
+            works.record_check(db, run['work_id'], name, commit_oid=run['input_oid'], base_oid=run['base_oid'],
+                               scope_hash=run['scope_hash'], source=(run['ordinal'],), run_id=run_id, now=now)
 
     # Start a worker.
 
