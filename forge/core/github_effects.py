@@ -331,8 +331,9 @@ class GitHubEffects:
             with self.store.write() as db:
                 if not works.may_merge(work, checks):
                     return 'changed'
-                _intend(db, work, key, 'merge', dict(head_oid=work.head_oid, base_oid=work.base_oid, pull=work.pull_number), self.clock())
-                effect = dict(db.execute('SELECT * FROM effects WHERE key=?', (key,)).fetchone())
+                effect_id = works.intend(db, work.id, key=key, kind='merge', now=self.clock(), payload=dict(
+                    head_oid=work.head_oid, base_oid=work.base_oid, pull=work.pull_number))
+                effect = dict(db.execute('SELECT * FROM effects WHERE id=?', (effect_id,)).fetchone())
             if effect['status'] == 'refused':
                 if effect['uncertain_at'] is not None or effect['attempts'] >= MAX_REFUSALS:
                     return 'refused'

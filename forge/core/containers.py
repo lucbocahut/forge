@@ -194,7 +194,7 @@ class Containers:
         code, network, _ = json.loads(row['access_json'])
         return dict(id=run_id, container=row['container'], container_id=row['container_id'], slot=row['slot'],
                     state=row['state'], fenced=row['state'] == 'ended', released=row['released_at'] is not None,
-                    execution_fence=row['fence'], deadline=_deadline(row), started_at=row['started_at'],
+                    execution_fence=row['fence'], deadline=_deadline(row), minutes=row['minutes_reserved'],
                     repo=row['full_name'], repo_id=row['repository_id'], base_oid=row['base_oid'],
                     provider=row['provider'], model=row['model'], manifest=_manifest(row),
                     role='build' if code == 'write' else 'read',  # Only a build has anything but its form collected.
@@ -308,7 +308,7 @@ class Containers:
         ref = self.captures.save(job['id'], {**capture, 'stopped': stop}, bundle)
         started = (current or {}).get('started_at')
         ended = (current or {}).get('finished_at') if exited else None
-        minutes = max(0, ((ended or now) - started) / 60) if started else 0
+        minutes = min(job['minutes'], max(0, ((ended or now) - started) / 60)) if started else 0
         with self.store.write() as db:
             if works.end_run(db, job['id'], fence=job['execution_fence'], ending=ending, result=result, fault=fault,
                              output_oid=output, minutes=minutes, log_ref=ref, now=now):
