@@ -199,6 +199,12 @@ def snapshot(db):
         checks=tuple(map(_check, db.execute(_CHECKS + f'WHERE {among} ORDER BY at,name', keys))))
 
 
+def switched_at(db, repository_id):
+    """Changes whenever a person switches the repository off, or on again."""
+    row = db.execute('SELECT at FROM ready_after WHERE repository_id=?', (repository_id,)).fetchone()
+    return row and row[0]
+
+
 def github_tests(db, repository_id):
     """What is known about tests on GitHub for this project -> a row with `present` and `commit_oid`, or None."""
     return db.execute('SELECT * FROM github_tests WHERE repository_id=?', (repository_id,)).fetchone()

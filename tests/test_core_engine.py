@@ -1,11 +1,14 @@
 """The loop, with recovery faked at its seam: `self.next` says what comes next."""
+from contextlib import ExitStack
 import logging
 import unittest
 from unittest import mock
 
 from forge.core.github_effects import Paused
 from forge.factory.github import GitHubUnavailable
-from forge.factory.runner import RunnerError
+from forge.factory.runner import ContainerRunner, RunnerCapacity, RunnerError
+from forge.mirror import git_store
+from forge.mirror.git_store import MirrorError
 from forge.core import board, observe, recovery, status, types as t, work as works
 from forge.core.forms import RISK_AREAS
 from forge.core.people import Actor
@@ -501,6 +504,74 @@ class ReviewTests(EngineCase):
         self.tick()
         self.assertEqual(set(self.problems().values()), {None})
 
+    def failing_fetch(self):
+        """The git cache is old, and GitHub does not let it fetch."""
+        spool = git_store.spool_git
+
+        def failing(args, **values):
+            if any('://' in str(arg) for arg in args):
+                raise MirrorError('mirror_fetch_failed', transient=True)
+            return spool(args, **values)
+        stack = ExitStack()
+        stack.enter_context(mock.patch.object(git_store, 'spool_git', failing))
+        stack.enter_context(mock.patch.object(self.sources.git_store, 'refresh_seconds', 0))
+        return stack
+
+    def test_a_finished_change_that_cannot_be_published_is_shown_and_goes_on_by_itself(self):
+        self.publishes_later(begun=False)
+
+    def test_a_publication_that_stops_halfway_is_shown_and_goes_on_by_itself(self):
+        self.publishes_later(begun=True)
+
+    def publishes_later(self, begun):
+        self.hub.issue_row(1)
+        self.next = lambda work, runs, *_: t.RunNext('builder') if not runs else t.WaitNext('')
+        self.tick()
+        self.finish_build(self.last())
+        with mock.patch.object(self.effects.runtime.publisher, '_step', lambda *a: {'status': 'pending'}) if begun else self.failing_fetch():
+            self.tick(3)
+            self.assertEqual((self.work().state, self.work().problem), ('building', None))
+            self.assertEqual(bool(self.sql('SELECT 1 FROM publication_intents')), begun)
+            self.engine.set_mode('paused')
+            self.now += 7200
+            self.tick(2)
+            self.assertIsNone(self.work().problem)  # A pause is no reason to show it.
+            self.engine.set_mode('running')
+            self.tick()
+            self.assertIsNone(self.work().problem)
+            self.now += 1800
+            self.tick(2)
+            self.assertEqual((self.work().state, self.work().problem),
+                             ('building', 'The finished change cannot be put on GitHub yet. Forge keeps trying.'))
+        self.tick(6)
+        self.assertEqual((self.work().state, self.work().problem, self.work().builds_used), ('checking', None, 1))
+
+    def test_a_worker_that_does_not_start_is_shown_and_starts_by_itself(self):
+        self.hub.issue_row(1)
+        self.next = lambda work, runs, *_: t.RunNext('builder') if not runs else t.WaitNext('worker')
+        with mock.patch.object(ContainerRunner, 'create', side_effect=RunnerCapacity({'allowed': False})):
+            self.tick(2)
+            self.assertEqual((self.last().state, self.work().problem), ('starting', None))
+            self.now += 1800
+            self.tick(3)
+            self.assertEqual((self.last().state, self.work().problem), ('starting', 'The worker for this work cannot start yet. Forge keeps trying.'))
+        self.tick()
+        self.assertEqual((self.last().state, self.work().problem, len(self.snapshot().runs)), ('running', None, 1))
+
+    def test_a_merge_that_waits_for_a_person_is_shown(self):
+        self.upto_published()
+        self.judged_checks()
+        self.ran()
+        self.config['human_required'], self.next = True, t.MergeNext()
+        self.tick(2)
+        self.assertIsNone(self.work().problem)
+        self.now += 1800
+        self.tick(2)
+        self.assertEqual((self.work().problem, self.hub.count('/merge')), ('Every check passed. A person has to merge the pull request.', 0))
+        self.config['human_required'] = False
+        self.tick(2)
+        self.assertEqual((self.work().outcome, self.work().problem), ('merged', None))
+
     def two_works(self, approve=True):
         for number in (1, 2):
             self.hub.issue_row(number, **({'labels': ()} if approve else {}))
@@ -916,6 +987,54 @@ class StepTests(EngineCase):
             self.assertEqual((self.no_tests(), self.work().required), ([], ('tests', 'review', 'security')), (part, status))
         self.tick()
         self.assertEqual((self.no_tests(), self.work().required), ([(0,)], ('review', 'security')))
+
+    def test_only_the_default_branch_can_say_that_there_are_no_tests(self):
+        self.upto_published()
+        self.sql('DELETE FROM github_tests')
+        other, real = self.commit(self.base, 'the new default'), self.hub.call
+        self.hub.refs['next'], self.hub.has_workflows = other, lambda oid: False
+
+        def renamed(role, item, method, path, *args, **values):
+            if method == 'GET' and path == '':
+                return {**real(role, item, method, path, *args, **values), 'default_branch': 'next'}
+            if other in path:
+                raise GitHubUnavailable('unclear')
+            return real(role, item, method, path, *args, **values)
+        self.next = t.RunNext('reviewer', 'codex')  # Both the pull request's base and that of a new Run are looked at.
+        with mock.patch.object(self.hub, 'call', renamed):
+            self.tick(2)
+            self.assertEqual((self.last().template, self.no_tests(), self.work().required),
+                             ('reviewer', [], ('tests', 'review', 'security')))
+            self.hub.has_workflows = lambda oid: True
+            self.tick()
+        self.assertEqual(self.no_tests(), [(1,)])
+
+    def test_a_look_from_before_a_switch_saves_nothing_after_it(self):
+        self.approve()
+        self.next = t.WaitNext('')
+        for present in (False, True):
+            def switched(oid):
+                self.sql('UPDATE repositories SET enabled=0')
+                self.sql('UPDATE repositories SET enabled=1')
+                return present
+            with self.subTest(present=present):
+                self.hub.has_workflows = switched
+                self.engine.look(dict(repo=self.work().repository, repo_id=self.work().repository_id))
+                self.assertEqual(self.no_tests(), [])
+
+    def test_a_404_while_access_is_gone_does_not_say_that_there_are_no_tests(self):
+        self.approve()
+        self.next, real, gone = t.WaitNext(''), self.hub.call, []
+
+        def losing(role, item, method, path, *args, **values):
+            if '/contents/.github/workflows' in path:
+                gone.append(path)
+            if gone:
+                raise GitHubUnavailable('missing', status=404)
+            return real(role, item, method, path, *args, **values)
+        with mock.patch.object(self.hub, 'call', losing):
+            self.tick()
+        self.assertEqual((bool(gone), self.no_tests()), (True, []))
 
     def test_a_project_without_the_workflow_is_seen_at_once(self):
         with mock.patch('forge.core.observe.workflow_id', lambda *a: None):
