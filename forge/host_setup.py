@@ -115,24 +115,12 @@ def update(root, bind=None, assume_yes=False):
 
 def update_store(root, bind=None, assume_yes=False):
     """`update`, which first changes the new store when this version needs that."""
-    from .core.change import change, pending
+    from .core.change import change
     from .store.migration.host import Host
-    host = Host(root, SOURCE)
-    if not pending(host):
-        return update(root, bind, assume_yes)
-    preflight()
-    backup = change(host, update=lambda: update(root, bind, assume_yes))
-    print('The store was changed for this version. A backup from before is in ' + str(backup) + '. '
-          'To go back before Forge works on: bin/forge update --undo-store-change')
-
-
-def undo_store_change(root):
-    from .core.change import BEFORE, undo
-    from .store.migration.host import Host
-    preflight()
-    kept = undo(Host(root, SOURCE))
-    print('The store is as it was before the change, and Forge is stopped. Now ' + BEFORE + '. '
-          'Anything entered since is kept in ' + str(kept) + '.')
+    backup = change(Host(root, SOURCE), prepare=preflight, update=lambda: update(root, bind, assume_yes))
+    if backup:
+        print('The store was changed for this version. A backup from before is in ' + str(backup) + '. '
+              'docs/installation.md says how to go back.')
 
 
 def switch_store(root, bind=None, assume_yes=False):
@@ -432,7 +420,6 @@ def main():
     store = parser.add_mutually_exclusive_group()
     store.add_argument('--switch-store', action='store_true', help='update: apply this checkout and move from the old store to the new one, with a backup; fetches nothing')
     store.add_argument('--switch-back', action='store_true', help='update: stop Forge, remove its workers and select the old store again')
-    store.add_argument('--undo-store-change', action='store_true', help='update: stop Forge and put back the new store from before its latest change, if Forge has not worked since')
     auth = parser.add_mutually_exclusive_group()
     auth.add_argument('--api-key', action='store_true')
     auth.add_argument('--token', action='store_true',
@@ -442,17 +429,14 @@ def main():
     args = parser.parse_args()
     if args.name is not None and args.action != 'initialize':
         parser.error('--name is only supported with initialize')
-    if (args.switch_store or args.switch_back or args.undo_store_change) and args.action != 'update':
-        parser.error('--switch-store, --switch-back and --undo-store-change are only supported with update')
+    if (args.switch_store or args.switch_back) and args.action != 'update':
+        parser.error('--switch-store and --switch-back are only supported with update')
     os.umask(0o077)
     try:
         root = private_root(args.root)
         if args.switch_store or args.switch_back:
             preflight()
             switch_store(root, args.bind, args.yes) if args.switch_store else switch_back(root)
-            return 0
-        if args.undo_store_change:
-            undo_store_change(root)
             return 0
         if args.action == 'initialize':
             initialize(root, args.name)

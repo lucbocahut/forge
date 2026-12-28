@@ -274,10 +274,22 @@ the services, saves a verified copy of the database in `backups/`, changes the s
 one transaction, and starts the services. After any interruption, run the same command
 again. An older version refuses a store that a newer one changed.
 
-To go back, run `bin/forge update --undo-store-change` before checking out the version
-from before, then `bin/forge update --no-pull`. This is possible only until Forge has
-worked on the changed store; after that, install a corrected version. What was entered
-since the change is kept in `backups/`, not in the restored store.
+The command prints the place of the backup. To go back from such a change, turn Forge
+off, wait until no worker is left, and do this by hand. `STORE-BACKUP` is the folder
+that the update named. Everything Forge did or you entered since the change is then
+only in `sqlite-v2-changed`, also what it already did on GitHub.
+
+```sh
+systemctl --user stop forge-supervisor forge-ui forge-status forge-registry forge-mirror
+cd ~/.local/share/forge
+mv sqlite-v2 sqlite-v2-changed
+cp -Rp sqlite-v2-changed sqlite-v2
+rm sqlite-v2/state/forge.sqlite3*
+install -m 600 backups/STORE-BACKUP/forge.sqlite3 sqlite-v2/state/forge.sqlite3
+cd -
+git checkout VERSION-FROM-BEFORE
+bin/forge update --no-pull
+```
 
 ## Resume or reconnect
 

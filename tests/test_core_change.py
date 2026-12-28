@@ -4,18 +4,22 @@ The second schema file here is only a test. It lives in a temporary folder.
 """
 import contextlib
 import io
+import os
 from pathlib import Path
 import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from forge import host_setup
-from forge.core import change, store as core, switch
+from forge.core import change, store as core
 from forge.core.store import CoreStore
 from forge.store import db as storage, runtime
 from forge.store.db import StoreError
+from forge.store.migration.snapshot import MigrationError, operation_lock, shared
 from forge.store.migration.upgrade import Upgrade
 from tests.test_core_switch import Host as Services, Interrupted
 
@@ -55,12 +59,12 @@ class ChangeTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def update(self, *arguments, answer=0):
+    def update(self, answer=0):
         """The real `bin/forge update`. Only the host is replaced: it starts the services on the store it finds."""
         def update(root, *_):
             self.host.command('systemctl', '--user', 'start', 'all of them')
         shown = io.StringIO()
-        with patch('sys.argv', ['forge', 'update', '--no-pull', '--root', str(self.root), *arguments]), \
+        with patch('sys.argv', ['forge', 'update', '--no-pull', '--root', str(self.root)]), \
                 patch.object(host_setup, 'update', side_effect=update), patch.object(host_setup, 'preflight'), \
                 patch('forge.store.migration.host.Host', return_value=self.host), \
                 contextlib.redirect_stdout(shown), contextlib.redirect_stderr(shown):
@@ -113,7 +117,7 @@ class ChangeTests(unittest.TestCase):
     def kill_everywhere(self, run, after):
         """Kill the process before each step of `run` in turn, and in the middle of the change itself."""
         steps = [(core.storage, '_new_file'), (core.storage, '_fsync_directory'), (core.storage, '_execute_script'), (Path, 'unlink'),
-                 (Path, 'mkdir'), (self.host, 'command'), (change.schema, 'apply'), (change, '_put_back')]
+                 (Path, 'mkdir'), (self.host, 'command'), (change.schema, 'apply'), (change, '_save')]
         for killed_at in range(200):
             left = [killed_at]
 
@@ -137,6 +141,7 @@ class ChangeTests(unittest.TestCase):
 
     def test_an_update_killed_at_any_step_is_finished_by_the_same_command(self):
         before, seen = self.state(), set()
+        shutil.copytree(self.root / 'sqlite-v2', self.base / 'before')
         self.version(2)
 
         def after():
@@ -145,17 +150,15 @@ class ChangeTests(unittest.TestCase):
             self.assertTrue(found[0] == 2 or found == before)
             self.update()
             self.assertEqual((self.state()[0], self.host.running), (2, ['started on sqlite-v2']))
-            self.update('--undo-store-change')
-            self.assertEqual(self.state(), before)
+            shutil.rmtree(self.root / 'sqlite-v2')
+            shutil.copytree(self.base / 'before', self.root / 'sqlite-v2')
+            runtime._stores.clear()
             self.host.running = ['forge-supervisor.service']
 
         self.assertGreater(self.kill_everywhere(self.update, after), 8)
         self.assertEqual(seen, {(1, True), (1, False), (2, False)})
 
     def test_a_kill_inside_the_transaction_changes_nothing(self):
-        import os
-        import subprocess
-        import sys
         before = self.state()
         self.version(2)
         script = ('import os, sys\nfrom pathlib import Path\nfrom forge.core.store import CoreStore\nfrom forge.store import upgrade\n'
@@ -179,50 +182,75 @@ class ChangeTests(unittest.TestCase):
             with self.assertRaisesRegex(StoreError, 'newer version of Forge') as caught:
                 call()
             self.assertEqual(caught.exception.code, 'schema_newer')
-        for arguments in ((), ('--undo-store-change',)):
-            self.assertIn('newer version of Forge', self.update(*arguments, answer=1))
+        self.assertIn('newer version of Forge', self.update(answer=1))
         self.assertEqual((self.state(), sorted(self.root.rglob('*')), len(self.host.calls)), (before, files, calls))
 
-    # Back
+    # Back, by hand
 
-    def test_the_way_back_restores_the_store_from_before(self):
+    def test_the_documented_way_back_by_hand(self):
         before = self.state()
         self.version(2)
         self.update()
-        with runtime.required(self.root).write() as db:
+        text = (host_setup.SOURCE / 'docs/installation.md').read_text().split('To go back from such a change')[1]
+        steps = text.split('```sh\n')[1].split('```')[0]
+        self.assertIn('git checkout', steps)
+        steps = steps.split('git checkout')[0].replace('~/.local/share/forge', str(self.root)).replace('STORE-BACKUP', self.backups()[0].parent.name)
+        tools = self.base / 'tools'
+        tools.mkdir()
+        (tools / 'systemctl').write_text('#!/bin/sh\necho "$@" > "$0.called"\n')
+        (tools / 'systemctl').chmod(0o755)
+        with contextlib.closing(sqlite3.connect(self.root / 'sqlite-v2/state/forge.sqlite3')) as db:
             db.execute("UPDATE later SET value='entered since'")
-        self.assertIn('version from before', self.update('--undo-store-change'))
-        self.assertEqual((self.state(), self.host.running), (before, []))
-        [kept] = (self.root / 'backups').glob('undone-2-*/forge.sqlite3')
-        with contextlib.closing(sqlite3.connect(kept)) as db:
+            db.commit()
+            self.assertTrue((self.root / 'sqlite-v2/state/forge.sqlite3-wal').exists())  # As after a kill.
+            subprocess.run(['sh', '-eu', '-c', steps], check=True, env={**os.environ, 'PATH': f'{tools}:' + os.environ['PATH']}, timeout=60)
+        called = (tools / 'systemctl.called').read_text()
+        self.assertTrue(all(name in called for name in ('stop', *host_setup.host_update.SERVICES)), called)
+        self.assertEqual(self.state(), before)
+        with contextlib.closing(sqlite3.connect(self.root / 'sqlite-v2-changed/state/forge.sqlite3')) as db:
             self.assertEqual(db.execute('SELECT value FROM later').fetchone()[0], 'entered since')
-        self.assertIn('no change', self.update('--undo-store-change', answer=1))
         self.version(1)
-        self.update()
+        self.host.running = []
+        self.update()  # The version from before checks permissions, identity and content when it opens the store.
         self.assertEqual(self.host.running, ['started on sqlite-v2'])
 
-    def test_no_way_back_once_forge_worked_on(self):
+    # One lock
+
+    def test_every_update_holds_the_lock_until_the_services_run(self):
+        for number in (1, 2, 2):
+            self.version(number)
+            with patch.object(self.host, 'command', side_effect=lambda *a, command=self.host.command: (
+                    self.assertRaises(MigrationError, operation_lock(self.root, '.migration-host.lock').__enter__), command(*a))):
+                self.update()
+        with operation_lock(self.root, '.migration-host.lock'):
+            self.assertIn('Another command', self.update(answer=1))
+
+    def test_what_there_is_to_do_is_decided_inside_the_lock(self):
         self.version(2)
-        self.update()
-        with runtime.required(self.root).write() as db:
-            db.execute("INSERT INTO effects(id,key,kind,payload_json,created_at,updated_at) VALUES('e','k','comment','{}',1,1)")
-        before, calls = self.state(), len(self.host.calls)
-        self.assertIn('has worked since', self.update('--undo-store-change', answer=1))
-        self.assertEqual((self.state(), len(self.host.calls)), (before, calls))
+        alone = change._alone
 
-    def test_a_way_back_killed_at_any_step_is_finished_by_the_same_command(self):
-        before = self.state()
-        self.version(2)
-        self.update()
+        @contextlib.contextmanager
+        def late(root):
+            (self.root / 'state/storage-v2').unlink()  # Another command went back while this one waited.
+            with alone(root):
+                yield
+        update, before = Mock(), self.state()
+        with patch.object(change, '_alone', late):
+            self.assertIsNone(change.change(self.host, prepare=Mock(), update=update))
+        update.assert_called_once_with()
+        self.assertEqual((self.state(), self.host.calls, self.backups()), (before, [], []))
 
-        def after():
-            self.assertTrue(self.state()[0] == 2 or self.state() == before)
-            if self.state()[0] == 2:
-                self.update('--undo-store-change')
-            self.assertEqual(self.state(), before)
-            self.update()
+    def test_the_updater_that_the_remote_upgrade_starts_shares_its_lock(self):
+        script = ('import sys\nfrom forge.store.migration.snapshot import operation_lock\n'
+                  'with operation_lock(sys.argv[1], ".migration-host.lock"): pass\n')
 
-        self.assertGreater(self.kill_everywhere(lambda: self.update('--undo-store-change'), after), 5)
+        def child(**options):
+            return subprocess.run([sys.executable, '-c', script, str(self.root)], cwd=host_setup.SOURCE, capture_output=True, timeout=60, **options).returncode
+        with operation_lock(self.root, '.migration-host.lock') as held:
+            self.assertEqual(child(**shared(held)), 0)
+            self.assertNotEqual(child(), 0)
+            self.assertNotEqual(child(env={**os.environ, **{key: '0' for key in shared(held)['env'].keys() - os.environ.keys()}}), 0)
+            self.assertNotEqual(child(), 0)  # The child that shared it did not release it.
 
     def test_the_remote_upgrade_makes_the_same_backup(self):
         self.version(2)
@@ -230,14 +258,6 @@ class ChangeTests(unittest.TestCase):
         self.assertEqual((self.state()[0], len(self.backups())), (2, 1))
         change.apply(self.root, Upgrade(self.host).store())
         self.assertEqual(len(self.backups()), 1)
-
-    def test_a_damaged_backup_is_never_put_back(self):
-        self.version(2)
-        self.update()
-        before = self.state()
-        self.backups()[0].write_bytes(b'not a database')
-        self.update('--undo-store-change', answer=1)
-        self.assertEqual(self.state(), before)
 
 
 if __name__ == '__main__':
