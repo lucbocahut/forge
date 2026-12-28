@@ -113,6 +113,32 @@ def update(root, bind=None, assume_yes=False):
         check(root)
 
 
+def switch_store(root):
+    """Move this installation to the new core. Anything that fails before the last step leaves the old one running."""
+    from .core.switch import switch
+    from .store.migration.host import Host
+    from .store.runtime import required
+    if required(root).core:
+        print('Forge already uses its new store.')
+        return
+    bind = host_update.Record(root).data['bind']
+    backup, aside = switch(Host(root, SOURCE), start=lambda: host_update.reconcile_services(root, bind))
+    if aside:
+        print('An earlier, interrupted switch left ' + str(aside) + '. It is not used.')
+    print('Forge now uses its new store. The old one is unchanged, and a verified backup is in ' + str(backup) + '.')
+    print('To go back: bin/forge update --switch-back')
+
+
+def switch_back(root):
+    from .core.switch import switch_back as back
+    from .store.migration.host import Host
+    left = back(Host(root, SOURCE))
+    if left:
+        print('Workers of the new version were left behind. Remove them: docker rm --force ' + ' '.join(left))
+    print('The old store is in use again and Forge is stopped. Check out the version from before the switch, '
+          'then run bin/forge update --no-pull. The new store stays in ' + str(root / 'sqlite-v2') + '.')
+
+
 class LoginBusy(ValueError):
     """Another caller owns this provider login; retry observation later."""
 
@@ -385,6 +411,9 @@ def main():
     parser.add_argument('--bind', help='Operator UI address: loopback (default) or a private tailnet address; kept across updates')
     parser.add_argument('--no-pull', action='store_true', help='update: apply the checkout as it is, without fetching')
     parser.add_argument('--yes', action='store_true', help='Replace service or policy files that were edited outside Forge')
+    store = parser.add_mutually_exclusive_group()
+    store.add_argument('--switch-store', action='store_true', help='update: afterwards move from the old store to the new one, with a backup')
+    store.add_argument('--switch-back', action='store_true', help='update: stop Forge and select the old store again; changes nothing else')
     auth = parser.add_mutually_exclusive_group()
     auth.add_argument('--api-key', action='store_true')
     auth.add_argument('--token', action='store_true',
@@ -394,9 +423,15 @@ def main():
     args = parser.parse_args()
     if args.name is not None and args.action != 'initialize':
         parser.error('--name is only supported with initialize')
+    if (args.switch_store or args.switch_back) and args.action != 'update':
+        parser.error('--switch-store and --switch-back are only supported with update')
     os.umask(0o077)
     try:
         root = private_root(args.root)
+        if args.switch_back:
+            preflight()
+            switch_back(root)
+            return 0
         if args.action == 'initialize':
             initialize(root, args.name)
         if args.action == 'update':
@@ -405,8 +440,11 @@ def main():
                 argv = [sys.executable, '-m', 'forge.launch', 'forge.host_setup', 'update', '--no-pull', '--root', str(root)]
                 argv += ['--bind', args.bind] if args.bind else []
                 argv += ['--yes'] if args.yes else []
+                argv += ['--switch-store'] if args.switch_store else []
                 os.execv(sys.executable, argv)
             update(root, args.bind, args.yes)
+            if args.switch_store:
+                switch_store(root)
         if args.action in (None, 'install'):
             if install(root, args.bind, args.yes) and Onboarding(root).view()['provider_connected']:
                 print('The runner changed; run bin/forge setup check to verify connected accounts against it.')

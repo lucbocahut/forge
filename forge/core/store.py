@@ -4,11 +4,11 @@ It keeps every rule of forge/store/db.py with its own schema. The old store and
 its marker stay as they are, so the old version still starts.
 """
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import shutil
 import tempfile
-import time
 
 from ..store import db as storage
 from ..store import runtime
@@ -53,6 +53,10 @@ def maintenance(root):
         yield
 
 
+def dated(name):
+    return name + datetime.now(timezone.utc).strftime('-%Y%m%dT%H%M%S.%fZ')
+
+
 def set_aside(root):
     """Move a store that was made but never selected to a dated name, so another can be made.
 
@@ -62,7 +66,7 @@ def set_aside(root):
     directory = Path(root) / DIRECTORY
     if os.path.lexists(Path(root) / 'state' / MARKER) or not (directory / _OURS).is_file():
         return None
-    target = directory.with_name(DIRECTORY + time.strftime('-unselected-%Y%m%dT%H%M%SZ', time.gmtime()))
+    target = directory.with_name(dated(DIRECTORY + '-unselected'))
     os.rename(directory, target)
     storage._fsync_directory(Path(root))
     return target
