@@ -132,22 +132,17 @@ class Captures:
 
 # How a Run ended.
 
-UNREADABLE = 'A person could not read what it says about a risk.'
-
-def judge(job, template, capture, work=None, edited=False, interrupted=False, timed_out=False, last=False):
+def judge(job, template, capture, work=None, edited=False, interrupted=False, timed_out=False):
     """(ending, Result or None, fault or None, output commit or None) for one capture.
 
     Only an edit of the request makes a Run `stopped`. A fault is Forge's or the
     provider's. Anything else is the worker's own answer.
-    `last`: this check already ran again because a person could not read its answer.
     """
     status = (capture.get('execution_envelope') or {}).get('harness_status')
     raw, result, output = capture.get('result'), None, None
     if raw is not None:
         try:
-            result = forms.validate(raw, template, work, last=last)
-        except forms.UnreadableConcern:
-            result = _failed(UNREADABLE)
+            result = forms.validate(raw, template, work)
         except ValueError:
             result = _failed('Its answer did not fit the form.')
     if result and result.outcome == 'done' and template.returns == 'change':
@@ -311,8 +306,7 @@ class Containers:
             never = current is None or current['status'] == 'created'
             with self.store.read_snapshot() as db:
                 work = works.get(db, job['work_id']) if job['work_id'] else None
-                last = self._unreadable_before(db, job['id'])
-            ending = judge(job, template, capture, work, job['stopping'], bool(stop), late and not never, last)
+            ending = judge(job, template, capture, work, job['stopping'], bool(stop), late and not never)
         ending, result, fault, output = ending
         # A worker that only reads hands over its form and nothing else.
         bundle = capture.pop('worktree_bundle', None) if output else None
@@ -329,14 +323,6 @@ class Containers:
                 self._rest(db, runner, job, capture, now)
             self.settle(db, job['id'], now)
         return True
-
-    @staticmethod
-    def _unreadable_before(db, run_id):
-        """Whether this check of this exact version was already repeated for an answer nobody could read."""
-        return db.execute(
-            'SELECT 1 FROM runs r JOIN runs o ON o.work_id=r.work_id AND o.returns=r.returns AND o.input_oid=r.input_oid '
-            "AND o.base_oid=r.base_oid AND o.scope_hash=r.scope_hash WHERE r.id=? AND o.id!=r.id AND o.ending='failed' "
-            "AND o.result_json ->> '$.why' = ?", (run_id, UNREADABLE)).fetchone() is not None
 
     def _rest(self, db, runner, job, capture, now):
         """Leave a provider that failed alone for a while."""

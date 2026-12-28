@@ -108,7 +108,8 @@ class LoopTests(EngineCase):
 
     def test_a_new_version_asks_again_about_old_problems(self):
         key = self.approve()
-        for name, stays in (('missing:x', False), ('foreign-merge:' + key, True), ('asks:builder', True), ('repeats:builder', True)):
+        for name, stays in (('missing:x', False), ('foreign-merge:' + key, True), ('asks:builder', True), ('repeats:builder', True),
+                            ('undescribed-risk:' + key, True)):
             self.do(works.set_problem, key, version=self.work().version, key=name, text='Broken.')
             self.engine.generation += 'new'
             self.engine.renew()

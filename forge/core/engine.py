@@ -25,7 +25,7 @@ MODES = ('running', 'paused', 'draining')
 TESTS_WORKFLOW = '.github/workflows/ci.yml'
 SEEN_AGAIN = ('tests-', 'mac-', 'pull:', 'merge:', 'wait:')  # Problems the next look at GitHub can end.
 # What a new version of Forge does not end: a merge by another program, and a worker's own question.
-KEPT_PROBLEMS = ('foreign-merge:', 'asks:', 'repeats:')
+KEPT_PROBLEMS = ('foreign-merge:', 'asks:', 'repeats:', 'undescribed-risk:')
 STATUS_SECONDS = 24 * 60 * 60
 SAME_ERROR_TIMES = 3
 # The first word of a WaitNext that may not last. The others are for a person, or have a deadline of their own.

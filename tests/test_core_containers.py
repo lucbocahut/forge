@@ -4,7 +4,6 @@ import unittest
 
 from forge.core import work as works
 from forge.core.containers import authority_in, exclusive
-from forge.core.forms import RISK_AREAS
 from forge.factory.runner import RunnerError
 from forge.factory.worker_boundary import BoundaryError
 from forge.mirror.policy import MirrorError
@@ -221,18 +220,6 @@ class ContainerTests(CoreCase):
         self.edit()
         self.assertEqual(self.containers.step(run.id), 'released')
         self.assertEqual((self.last().ending, self.docker.workers()), ('stopped', {}))
-
-    def test_a_risk_nobody_can_read_is_written_once_more(self):
-        self.published()
-        for ending in ('failed', 'done'):
-            run = self.begin('security', provider='claude')
-            self.containers.step(run.id)
-            risks = {area: area == 'network' for area in RISK_AREAS}
-            self.finish(run, 'security', dict(verdict='pass', findings=[], risks=risks, concern=None))
-            self.containers.step(run.id)
-            self.assertEqual((self.last().ending, self.last().fault), (ending, None))
-        self.assertEqual([c.verdict for c in self.snapshot().checks if c.name == 'security'], ['ask'])
-        self.assertTrue(self.last().result.concern.about)
 
     def test_only_an_edit_makes_a_run_stopped(self):
         run = self.start()
