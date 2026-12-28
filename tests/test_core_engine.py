@@ -1023,7 +1023,7 @@ class StatusTests(unittest.TestCase):
                 ('# one', r'\# one'), ('> one', r'\> one'), ('---', r'\---'), ('&lt;b> <b>', '&amp;lt;b> &lt;b>'), ('$a$ :tada:', f'${gap}a$ :{gap}tada:'),
                 ('Alerts by mail, at 20.30.', 'Alerts by mail, at 20.30.')):
             with self.subTest(words):
-                self.assertEqual(status._one_line(words), shown)
+                self.assertEqual(status.literal(words), shown)
         ask = dict(about='- [x](y)', question='#12?', answers=[dict(label='`a`', then='*b*')], if_silent='c', details='')
         lines = status.text(self.entry(state='waiting', ask=ask), public=False).split('\n')
         for line in (r'\- \[x\](y)', f'**#{gap}12?**', r'- **\`a\`**: \*b\*'):

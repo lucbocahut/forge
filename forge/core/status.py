@@ -16,7 +16,7 @@ QUIET = {**VERDICTS, 'ask': 'not yet'}
 
 def text(work, *, public):
     """`work` is one entry of board(). In a public repository: no finding, question, problem text or details."""
-    lines = [f"**{OUTCOMES.get(work['outcome']) or PLACES[work['state']]}**: {_one_line(work['goal'])}", '']
+    lines = [f"**{OUTCOMES.get(work['outcome']) or PLACES[work['state']]}**: {literal(work['goal'])}", '']
     if work['state'] != 'finished':
         lines.append('Next: ' + _next(work))
     if work['pull_url']:
@@ -26,14 +26,14 @@ def text(work, *, public):
     if work.get('why'):
         lines += ['', work['why']]
     if work['problem']:
-        lines += ['', 'Forge is fixing this.' + ('' if public else ' ' + _one_line(work['problem']))]
+        lines += ['', 'Forge is fixing this.' + ('' if public else ' ' + literal(work['problem']))]
     if work['ask'] and public:
         lines += ['', 'A question is waiting on the board.']
     elif work['ask']:
         ask = work['ask']
-        lines += ['', _one_line(ask['about']), '', f"**{_one_line(ask['question'])}**", '',
-                  *(f"- **{_one_line(a['label'])}**: {_one_line(a['then'])}" for a in ask['answers']),
-                  '', f"If nobody answers: {_one_line(ask['if_silent'])}", 'Answer on the Forge board.']
+        lines += ['', literal(ask['about']), '', f"**{literal(ask['question'])}**", '',
+                  *(f"- **{literal(a['label'])}**: {literal(a['then'])}" for a in ask['answers']),
+                  '', f"If nobody answers: {literal(ask['if_silent'])}", 'Answer on the Forge board.']
     return '\n'.join(lines)
 
 
@@ -47,7 +47,7 @@ def _next(work):
     return 'Forge.'
 
 
-def _one_line(value):
+def literal(value):
     """Text from an issue or a worker shows literally: it must not notify anyone, link anywhere, or pass for a
     marker or a part of this comment."""
     text = re.sub(r'([\\`*_~\[\]])', r'\\\1', clean(value).replace('&', '&amp;').replace('<', '&lt;'))

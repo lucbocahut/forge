@@ -433,7 +433,7 @@ class Engine:
         # Nothing a worker wrote: the repository may be public, now or later. Its summary is on the board.
         result = self.effects.publish(build.id, dict(
             pr_title=work.goal[:200], commit_message=work.goal[:200],
-            pr_body=f'{work.goal}\n\nForge built this and checks it before it is merged.\n'))
+            pr_body=f'{status.literal(work.goal)}\n\nForge built this and checks it before it is merged.\n'))
         if isinstance(result, dict):
             code = str(result.get('code'))
             LOG.warning('Publishing %s stopped: %s', work.id, code if re.fullmatch('[a-z_]{1,64}', code) else 'unknown')
