@@ -26,6 +26,7 @@ FINISHED_SHOWN = 50
 FOREIGN_MERGE = 'foreign-merge:'  # Problem key: a bot merged without Forge.
 BUILD_ANSWERS = ('retry', 'use_new_text', 'keep_text')            # Another build, whatever the last one did.
 GO_ON_ANSWERS = BUILD_ANSWERS + ('more_minutes', 'allow_access')  # Go on after a Run that was stopped.
+RETIRE_SECONDS = 600                                              # Longer than any request of ours can live.
 LAPSED = 'The group changed. Set ready again to go on.'
 FORGE = 'forge'                                                   # Who decided, when no person did.
 UNBLOCK_ANSWERS = ('resume', 'allow_access')                      # What a blocked Run asks for.
@@ -801,13 +802,15 @@ def merged(db, work_id, *, pull_number, head_oid, merge_oid, actor, now):
     sent = db.execute("SELECT * FROM effects WHERE work_id=? AND kind='merge' AND status IN ('sent','uncertain')",
                       (work_id,)).fetchone()
     ours = sent and json.loads(sent['payload_json'])['head_oid'] == head_oid
+    late = db.execute("SELECT 1 FROM effects WHERE work_id=? AND kind='merge' AND proof_json ->> '$.state' = 'open' "
+                      "AND payload_json ->> '$.head_oid' = ?", (work_id, head_oid)).fetchone()  # One we no longer waited for.
     if ours:
         db.execute("UPDATE effects SET status='confirmed',remote_id=?,updated_at=? WHERE id=?", (merge_oid, now, sent['id']))
     elif sent:
         retire_merge(db, sent['id'], pull_number=pull_number, head_oid=head_oid, state='closed', merged=True, now=now)
     if is_person(replace(actor, permission='write'), db):
         why = f'merged by {actor.login} on GitHub'
-    elif ours:
+    elif ours or late:
         why = 'GitHub shows the merge'
     else:
         seen = _json(dict(pull_number=pull_number, head_oid=head_oid, merge_oid=merge_oid, login=actor.login))
@@ -865,18 +868,21 @@ def claim_merge(db, effect_id, *, base_ref, now):
     return target
 
 
-def retire_merge(db, effect_id, *, pull_number, head_oid, state, merged, now):
+def retire_merge(db, effect_id, *, pull_number, head_oid, state, merged, now, read_at=None):
     """A fresh read of the pull request, after a merge that may have been sent -> True
-    when it proves that this merge can no longer happen: closed without a merge, or
-    another head. The proof is kept and it is never sent again. False: only observe.
+    when it proves that this merge can no longer happen: closed without a merge,
+    another head, or still open and not merged in a read that began (`read_at`) at
+    least RETIRE_SECONDS after it was sent. The proof is kept and it is never sent
+    again. False: only observe.
     """
     row = db.execute("SELECT * FROM effects WHERE id=? AND kind='merge' AND status IN ('sent','uncertain')",
                      (effect_id,)).fetchone()
     target = json.loads(row['payload_json']) if row else {}
     _require(row and target['pull_number'] == pull_number, 'not_this_merge', 'This is not the pull request of an open merge')
-    if not head_oid or head_oid == target['head_oid'] and (state != 'closed' or merged is not False):
+    never_came = state == 'open' and read_at is not None and read_at - row['updated_at'] >= RETIRE_SECONDS
+    if not head_oid or head_oid == target['head_oid'] and (merged is not False or state != 'closed' and not never_came):
         return False
-    proof = _json(dict(pull_number=pull_number, head_oid=head_oid, state=state, merged=merged))
+    proof = _json(dict(pull_number=pull_number, head_oid=head_oid, state=state, merged=merged, sent_at=row['updated_at'], read_at=read_at))
     db.execute("UPDATE effects SET status='refused',proof_json=?,updated_at=? WHERE id=?", (proof, now, effect_id))
     return True
 

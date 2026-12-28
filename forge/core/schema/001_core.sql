@@ -250,7 +250,9 @@ CREATE TRIGGER effect_status_legal BEFORE UPDATE OF status, attempts ON effects 
         AND NEW.proof_json ->> '$.pull_number' IS OLD.payload_json ->> '$.pull_number'
         AND typeof(NEW.proof_json ->> '$.head_oid') = 'text'
         AND (NEW.proof_json ->> '$.head_oid' IS NOT OLD.payload_json ->> '$.head_oid'
-            OR NEW.proof_json ->> '$.state' IS 'closed' AND NEW.proof_json ->> '$.merged' IS 0))
+            OR NEW.proof_json ->> '$.state' IS 'closed' AND NEW.proof_json ->> '$.merged' IS 0
+            OR NEW.proof_json ->> '$.state' IS 'open' AND NEW.proof_json ->> '$.merged' IS 0 -- No request lives for ten minutes.
+                AND NEW.proof_json ->> '$.sent_at' IS OLD.updated_at AND NEW.proof_json ->> '$.read_at' >= OLD.updated_at + 600))
     OR OLD.status IN ('uncertain','refused') AND NEW.status = 'sent'
         AND (OLD.kind NOT IN ('commit','merge') OR OLD.uncertain_at IS NULL AND OLD.proof_json IS NULL))
 BEGIN SELECT RAISE(ABORT,'this effect cannot take this status'); END;
