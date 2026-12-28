@@ -90,17 +90,17 @@ class FormTests(unittest.TestCase):
 
 
 class SecurityTests(unittest.TestCase):
-    def concern(self, raw, work=WORK, last=False):
-        return forms.validate(raw, LOADED['security'], work, last=last).concern
+    def concern(self, raw, work=WORK):
+        return forms.validate(raw, LOADED['security'], work).concern
 
     def test_every_named_risk_asks_a_person_even_when_the_worker_does_not(self):
         self.assertEqual(set(forms.RISK_AREAS), {'access', 'sensitive_data', 'new_destination', 'network', 'dependencies',
                                                  'permissions', 'deletion'})
         self.assertIsNone(self.concern(security()))
-        self.assertEqual(set(forms.RISK_QUESTIONS), set(forms.RISK_AREAS))
+        self.assertEqual(set(forms.RISK_QUESTIONS), {*forms.RISK_AREAS, 'other'})
         for name, question in forms.RISK_QUESTIONS.items():
             with self.subTest(name=name):
-                concern = self.concern(security(name, concern=WORDS))
+                concern = self.concern(security(*{name} - {'other'}, concern=WORDS))
                 self.assertEqual(concern.areas, (name,))
                 self.assertTrue(concern.details.startswith(question.removesuffix(' Allow it?')))
                 self.assertTrue(question.startswith('This change ') and question.endswith(' Allow it?') and len(question) <= 160)
@@ -120,18 +120,15 @@ class SecurityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'its work'):
             self.concern(security('access'), None)
 
-    def test_an_unreadable_sentence_is_refused_once_then_left_out(self):
+    def test_an_unreadable_sentence_is_left_out_and_the_risk_kept(self):
         for what in ('', '...', 'x' * 141, 'Is `a` fine.', 'See src/LICENSE', 'See #12', 'From ' + 'abcdef' * 6 + 'abcd', 'One. Two.',
                      'One.\nTwo.', 'Should we prevent this?', 'Hidden \u202e text'):
             raw = security('access', concern={**WORDS, 'what': what})
             with self.subTest(what=what):
-                with self.assertRaises(forms.UnreadableConcern):
-                    self.concern(raw)
-                again = self.concern(raw, last=True)
-                self.assertEqual((again.about, again.areas), ('', ('access',)))
-                self.assertIn(what, again.details)
-        with self.assertRaises(forms.UnreadableConcern):
-            self.concern(security('access'))
+                concern = self.concern(raw)
+                self.assertEqual((concern.about, concern.areas), ('', ('access',)))
+                self.assertIn(what, concern.details)
+        self.assertEqual(self.concern(security('access')).about, '')
         rejected = security('access', verdict='changes', findings=[FINDING])
         self.assertEqual(self.concern(rejected).areas, ('access',))
 

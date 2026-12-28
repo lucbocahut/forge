@@ -63,10 +63,10 @@ def after(work, runs, checks, available):
             run, check = case.last(returns), case.check(name)
             if verdicts[name] == 'ask' and questions.describes(case.concern(check)):
                 return case.ask(questions.risk(work, case.concern(check)))
-            if verdicts[name] == 'ask' and (run is None or run.id == check.run_id):
-                if case.decided(f'run:{check.run_id}') == 'resume':
-                    return case.run(returns)  # The problem was cleared: the check gets one more run.
-                return ProblemNext(f'undescribed-risk:{check.run_id}',
+            if verdicts[name] == 'ask' and run.id == check.run_id:  # Nobody can say yes to that. It gets one more run.
+                if len(case.finished(run)) == 1 or case.decided(f'run:{run.id}') == 'resume':
+                    return case.run(returns)
+                return ProblemNext(f'undescribed-risk:{run.id}',
                                    'The security check could not say in plain words what this change does.')
             if run is None:
                 return case.run(returns)
@@ -91,6 +91,11 @@ class Case:
         exact = (self.work.head_oid, self.work.base_oid)
         return next((r for r in reversed(self.runs) if r.returns == returns and r.scope_hash == self.work.scope_hash
                      and (returns == 'change' or (r.input_oid, r.base_oid) == exact)), None)
+
+    def finished(self, run):
+        """The runs that judged exactly what this one judged."""
+        return [r for r in self.runs if r.ending == 'done' and (r.returns, r.input_oid, r.base_oid, r.scope_hash)
+                == (run.returns, run.input_oid, run.base_oid, run.scope_hash)]
 
     def check(self, name):
         exact = (name, self.work.head_oid, self.work.base_oid, self.work.scope_hash)

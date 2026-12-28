@@ -72,14 +72,14 @@ class Builders(unittest.TestCase):
             self.assertEqual({a.label: a.do for a in asked.answers}['Yes, allow all of them'], 'accept_risk')
             self.assertEqual(asked.about, f'{about} {risk_list(areas)}')
             self.assertIn('auth/x.py', asked.details)
-        self.assertIn('Allow it?', questions.risk(work(), concern('It sends reports.')).question)
+        self.assertIn('Allow it?', questions.risk(work(), concern('It sends reports.', 'other')).question)
 
     def test_no_yes_is_offered_to_a_risk_that_nobody_described(self):
         for words in ('Sends `x` to a/b.py', '', ' '):
-            for areas in (('access',), ('access', 'network'), ()):
+            for areas in (('access',), ('access', 'network'), ('other',)):
                 with self.assertRaises(ValueError):
                     questions.risk(work(), Concern(words, 'It wrote this.', areas))
-        for areas in (('access',), ('access', 'network'), ()):
+        for areas in (('access',), ('access', 'network'), ('other',)):
             self.assertTrue(questions.risk(work(), Concern('It sends reports.', '', areas)).details.strip())
 
     def test_what_only_forge_can_set_up_is_recognized(self):

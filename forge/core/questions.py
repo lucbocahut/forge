@@ -183,17 +183,15 @@ def risk(work, concern):
     if not describes(concern):
         raise ValueError('a risk needs readable words about what the change does')
     about = _flat(concern.about)
-    details = concern.details if concern.details.strip() else risk_list(concern.areas) if concern.areas else about
+    details = concern.details if concern.details.strip() else risk_list(concern.areas)
     it, them = 'this', 'it'
     if len(concern.areas) == 1:
         question = RISK_QUESTIONS[concern.areas[0]]
-    elif concern.areas:
+    else:
         question = f'This change needs your yes for {len(concern.areas)} things. Allow all of them?'
         it, them = 'these', 'all of them'
         listed = risk_list(concern.areas)
         about = about if listed in about else f'{about.rstrip(".")}. {listed}'
-    else:
-        question = 'The security check wants a person to decide about this change. Allow it?'
     return _build(risk_subject(work), 'risk', about, question, (
         Answer('without', f'No, do it without {it}', f'Forge changes the work so that it does not need {it}.', 'retry'),
         Answer('allow', f'Yes, allow {them}', 'This version may go ahead as it is.', 'accept_risk'),

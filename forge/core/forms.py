@@ -5,7 +5,7 @@ import textwrap
 
 from ..harnesses.schema import schema_check
 from .plain import technical
-from .types import MISSING, RISKS, Concern, Finding, Missing, Result
+from .types import MISSING, OTHER_RISK, RISKS, Concern, Finding, Missing, Result
 
 # A yes to any of these asks a person, whatever else the worker says. Owned by
 # code, so no template can drop one. Area: what the worker answers yes or no to.
@@ -27,12 +27,14 @@ RISK_QUESTIONS = {
     'dependencies': 'This change adds code from others, or gets it from a new place. Allow it?',
     'permissions': 'This change alters what automatic builds, releases or isolated workers may do. Allow it?',
     'deletion': 'This change alters how saved data is deleted or overwritten. Allow it?',
+    OTHER_RISK: 'This change has a risk that only a person can decide about. Allow it?',
 }
-# The same areas in a few words, so that all seven fit in one `about`.
+# The same areas in a few words, so that all of them fit in one `about`.
 RISK_WORDS = {
     'access': 'who can see or do things', 'sensitive_data': 'secrets, personal data or payments',
     'new_destination': 'where data is sent', 'network': 'what outsiders can reach', 'dependencies': 'code from others',
     'permissions': 'what automatic workers may do', 'deletion': 'deleting saved data',
+    OTHER_RISK: 'something else that the security check found',
 }
 MAX_ABOUT, MAX_WHAT = 200, 140
 # A tool or service, such as postgres or sqlite>=3.51.3. Bounded: a worker writes these too.
@@ -44,10 +46,6 @@ SHA = re.compile(r'[0-9a-f]{40}(?:[0-9a-f]{24})?\Z')
 
 class FormError(ValueError):
     pass
-
-
-class UnreadableConcern(FormError):
-    """Everything fits but the sentence for a person. Run the worker once more, then validate with last=True."""
 
 
 def risk_list(areas):
@@ -133,18 +131,16 @@ def _said(what):
     return what if plain else None
 
 
-def _concern(risks, words, work, strict):
+def _concern(risks, words, work):
     """Code decides that a person is asked, and writes everything but one quoted sentence.
 
-    `strict` refuses an unreadable sentence, so that the worker writes it again. Otherwise `about`
-    stays empty: nobody is asked to allow what no one could describe.
+    Without a readable sentence `about` stays empty: nobody is asked to allow what no one could describe.
     """
     areas = tuple(name for name in RISK_AREAS if risks[name])
     if not areas and words is None:
         return None
+    areas = areas or (OTHER_RISK,)
     what = _said(words['what']) if words else None
-    if what is None and strict:
-        raise UnreadableConcern('A risk needs one plain sentence about what the change does')
     about = f'The security check says: "{what}"' if what else ''
     room = MAX_ABOUT - len(about) - 2
     goal = next((text for text in (' '.join(text.split()).rstrip('.!?') for text in (work.goal, *(i.title for i in work.issues)))
@@ -170,8 +166,7 @@ def _difference(entries, work):
     return '\n'.join(given[issue.number] for issue in changed)
 
 
-def validate(raw, template, work=None, *, last=False):
-    """`last`: this worker already ran again after an UnreadableConcern, so the concern comes back without a description."""
+def validate(raw, template, work=None):
     if template.returns == 'security' and work is None:
         raise ValueError('A security result is read together with its work')
     try:
@@ -204,6 +199,5 @@ def validate(raw, template, work=None, *, last=False):
           'Exactly a verdict of changes has findings')
     result.update(verdict=payload['verdict'], findings=tuple(Finding(**item) for item in payload['findings']))
     if template.returns == 'security':
-        result['concern'] = _concern(payload['risks'], payload['concern'], work,
-                                     strict=payload['verdict'] == 'pass' and not last)
+        result['concern'] = _concern(payload['risks'], payload['concern'], work)
     return Result(**result)
