@@ -263,8 +263,8 @@ left, and run:
 bin/forge update --switch-store
 ```
 
-If the GitHub App was last seen without a permission that the new version needs, this
-names it and changes nothing. Otherwise it stops the services, saves a verified private backup in `backups/`, copies
+If the GitHub App was last seen without a permission that the new version needs, or
+Forge does not know its permissions, this says so and changes nothing. Otherwise it stops the services, saves a verified private backup in `backups/`, copies
 settings, accounts and sign-in to a new store, selects it, and then updates the host
 and starts the services. It fetches nothing, and the old store is only read. After
 any interruption, run the same command again.
