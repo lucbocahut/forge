@@ -232,16 +232,20 @@ class Engine:
                               work.parent_number == issue['number'] or issue['number'] in {i.number for i in work.issues}))
 
     def _know_tests(self, item, oid, branch=None):
-        """Whether GitHub runs tests here, read once from `branch`. After a no every newer commit is looked at."""
+        """Whether GitHub runs tests here. After a no every newer commit is looked at.
+        Only the tip of the default `branch` can say no; any other base, given as `oid`, only yes."""
         with self.store.read_snapshot() as db:
-            known = works.github_tests(db, item['repo_id'])
+            known, switched = works.github_tests(db, item['repo_id']), works.switched_at(db, item['repo_id'])
         if known and known['present']:
             return
         oid = oid or observe.base_tip(self.github, item, branch)
         if known is None or known['commit_oid'] != oid:
             present = observe.has_workflows(self.github, item, oid)
+            if not present and branch is None:
+                return
             with self.store.write() as db:
-                works.know_github_tests(db, item['repo_id'], present=present, commit_oid=oid)
+                if works.switched_at(db, item['repo_id']) == switched:  # Else a person cleared it since: read it anew.
+                    works.know_github_tests(db, item['repo_id'], present=present, commit_oid=oid)
 
     def _observe(self, item, work):
         # A merge closes the issues too, so the pull request is read before them.

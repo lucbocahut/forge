@@ -917,6 +917,54 @@ class StepTests(EngineCase):
         self.tick()
         self.assertEqual((self.no_tests(), self.work().required), ([(0,)], ('review', 'security')))
 
+    def test_only_the_default_branch_can_say_that_there_are_no_tests(self):
+        self.upto_published()
+        self.sql('DELETE FROM github_tests')
+        other, real = self.commit(self.base, 'the new default'), self.hub.call
+        self.hub.refs['next'], self.hub.has_workflows = other, lambda oid: False
+
+        def renamed(role, item, method, path, *args, **values):
+            if method == 'GET' and path == '':
+                return {**real(role, item, method, path, *args, **values), 'default_branch': 'next'}
+            if other in path:
+                raise GitHubUnavailable('unclear')
+            return real(role, item, method, path, *args, **values)
+        self.next = t.RunNext('reviewer', 'codex')  # Both the pull request's base and that of a new Run are looked at.
+        with mock.patch.object(self.hub, 'call', renamed):
+            self.tick(2)
+            self.assertEqual((self.last().template, self.no_tests(), self.work().required),
+                             ('reviewer', [], ('tests', 'review', 'security')))
+            self.hub.has_workflows = lambda oid: True
+            self.tick()
+        self.assertEqual(self.no_tests(), [(1,)])
+
+    def test_a_look_from_before_a_switch_saves_nothing_after_it(self):
+        self.approve()
+        self.next = t.WaitNext('')
+        for present in (False, True):
+            def switched(oid):
+                self.sql('UPDATE repositories SET enabled=0')
+                self.sql('UPDATE repositories SET enabled=1')
+                return present
+            with self.subTest(present=present):
+                self.hub.has_workflows = switched
+                self.engine.look(dict(repo=self.work().repository, repo_id=self.work().repository_id))
+                self.assertEqual(self.no_tests(), [])
+
+    def test_a_404_while_access_is_gone_does_not_say_that_there_are_no_tests(self):
+        self.approve()
+        self.next, real, gone = t.WaitNext(''), self.hub.call, []
+
+        def losing(role, item, method, path, *args, **values):
+            if '/contents/.github/workflows' in path:
+                gone.append(path)
+            if gone:
+                raise GitHubUnavailable('missing', status=404)
+            return real(role, item, method, path, *args, **values)
+        with mock.patch.object(self.hub, 'call', losing):
+            self.tick()
+        self.assertEqual((bool(gone), self.no_tests()), (True, []))
+
     def test_a_project_without_the_workflow_is_seen_at_once(self):
         with mock.patch('forge.core.observe.workflow_id', lambda *a: None):
             self.upto_published()

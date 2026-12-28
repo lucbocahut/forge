@@ -108,14 +108,18 @@ def base_tip(github, item, branch):
 
 
 def has_workflows(github, item, oid):
-    """Whether this commit has a .github/workflows folder. Only a 404 for the folder of a commit that can be read says no."""
-    if _get(github, item, '/git/commits/' + oid).get('sha') != oid:
-        raise GitHubUnavailable('The commit could not be read')
+    """Whether this commit has a .github/workflows folder. Only a 404 for the folder of a commit that
+    can be read before and after it says no: GitHub also answers 404 while access is gone."""
+    def readable():
+        if _get(github, item, '/git/commits/' + oid).get('sha') != oid:
+            raise GitHubUnavailable('The commit could not be read')
+    readable()
     try:
         _get(github, item, '/contents/.github/workflows?ref=' + oid)
     except GitHubUnavailable as error:
         if error.status != 404:
             raise
+        readable()
         return False
     return True
 
