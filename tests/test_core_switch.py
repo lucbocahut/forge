@@ -43,10 +43,17 @@ def installation(root):
         data['phase'] = 'active'
     upstream_secret(root / rehearse_switch.SECRET)
     Settings(root).save_config({**DEFAULT, 'repositories': [{'id': 7, 'name': 'owner/project', 'enabled': True}]})
+    observe(root)
     runtime_settings = setup.runtime()
     runtime_settings['image'] = 'sha256:' + 'a' * 64
     setup.save_runtime(runtime_settings, active=True)
     return store
+
+
+def observe(root, **permissions):
+    """What the old version saves after it asked GitHub about the App."""
+    Settings(root).save_observation({'observed_at': 1, 'roles': {role: {
+        'status': 'ok', 'observed_at': 1, 'permissions': {**APP_PERMISSIONS, **permissions}} for role in ROLE_PERMISSIONS}})
 
 
 class Host:
@@ -188,18 +195,23 @@ class SwitchTests(unittest.TestCase):
         switch.restore(self.saved, self.copy)
 
     def test_a_missing_permission_of_the_app_is_named_before_anything_stops(self):
-        def observed(**permissions):
-            Settings(self.root).save_observation({'observed_at': 1, 'roles': {role: {
-                'status': 'ok', 'observed_at': 1, 'permissions': {**APP_PERMISSIONS, **permissions}} for role in ROLE_PERMISSIONS}})
+        def refused(code, text):
             self.before = rehearse_switch.checksums(self.root)
-        observed(actions='none')
-        with self.assertRaisesRegex(StoreError, 'lacks actions: read') as caught:
-            self.switch()
-        self.assertEqual(caught.exception.code, 'permission_missing')
-        self.assertEqual(self.host.calls, [])
-        self.assertFalse((self.root / 'backups').exists())
-        self.assert_old()
-        observed()
+            with self.assertRaisesRegex(StoreError, text + '.*Refresh access in Settings.*reads the permissions anew') as caught:
+                self.switch()
+            self.assertEqual(caught.exception.code, code)
+            self.assertEqual(self.host.calls, [])
+            self.assertFalse((self.root / 'backups').exists())
+            self.assert_old()
+        observe(self.root, actions='none')
+        refused('permission_missing', 'lacks actions: read')
+        for change in ("UPDATE access_role_observations SET details_json=json_remove(details_json,'$.permissions') WHERE role='controller'",
+                       "DELETE FROM access_repository_observations", "DELETE FROM access_role_observations"):
+            with runtime.required(self.root).write() as db:
+                db.execute(change)
+            refused('permissions_unknown', 'does not know which permissions')
+        observe(self.root)
+        self.before = rehearse_switch.checksums(self.root)
         self.switch()
         self.assertEqual(self.host.running, ['started on sqlite-v2'])
 

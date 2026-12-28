@@ -119,11 +119,14 @@ def check_granted(root):
     """The GitHub App had every permission this version needs when the old version last looked."""
     with read_old(root) as (_, db):
         rows = db.execute("SELECT role,details_json FROM access_role_observations WHERE scope='live'").fetchall()
-    seen = [(role, json.loads(details).get('permissions')) for role, details in rows]
-    missing = sorted({name for role, granted in seen if granted is not None for name in missing_permissions(role, granted)})
+    seen = {role: json.loads(details).get('permissions') for role, details in rows}
+    refresh = f'Choose Refresh access in Settings, which reads the permissions anew, {AGAIN}'
+    if seen.get('controller') is None:
+        raise StoreError('permissions_unknown', f'Forge does not know which permissions the GitHub App has. Nothing was changed. {refresh}')
+    missing = sorted({name for role, granted in seen.items() if granted is not None for name in missing_permissions(role, granted)})
     if missing:
         raise StoreError('permission_missing', f"The GitHub App lacks {', '.join(missing)}, which this version needs. Nothing was changed. "
-                                               f'Grant it on GitHub, choose Refresh access in Settings, {AGAIN}')
+                                               f'Grant it on GitHub. {refresh}')
 
 
 def check_old(root):
