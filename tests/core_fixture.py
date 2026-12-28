@@ -27,6 +27,7 @@ from forge.factory.github import COMPARISONS, GitHub, GitHubUnavailable
 from forge.factory.runner import ContainerRunner
 from forge.factory.source_inputs import digest
 from forge.factory.source_preparation import SourcePreparation
+from forge.mirror import git_store
 from forge.mirror.git_store import GitStore, environment, run_git
 from tests.test_mirror_service import no_credentials
 from tests.test_source_preparation import Access, Settings
@@ -347,7 +348,17 @@ class CoreCase(unittest.TestCase):
         with self.store.write() as db:
             db.execute('INSERT INTO repositories VALUES(?,?,1)', (REPO, NAME))
         COMPARISONS.clear()
-        cache = GitStore(self.root / 'cache', credentials=no_credentials)
+        # Its clock is the real one: it would soon ask the real GitHub.
+        cache = GitStore(self.root / 'cache', credentials=no_credentials, refresh_seconds=float('inf'))
+        asked, spool = [], git_store.spool_git
+        self.addCleanup(lambda: self.assertEqual(asked, [], 'A test went to the network'))
+
+        def offline(args, **values):
+            if any('://' in str(arg) for arg in args):
+                asked.append(args)
+                raise AssertionError('A test went to the network')
+            return spool(args, **values)
+        stack.enter_context(mock.patch.object(git_store, 'spool_git', offline))
         self.git = ['--git-dir', str(cache.path(REPO))]
         run_git(['init', '--bare', str(cache.path(REPO))])
         self.base = self.commit(None, 'first')
