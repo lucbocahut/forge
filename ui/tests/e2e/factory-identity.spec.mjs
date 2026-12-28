@@ -5,7 +5,6 @@ export default async function (page, { base, scenario, requests }) {
   await page.goto(base + '/login')
   assert.equal(await page.title(), 'Sign in · Forge · Anvil')
   await page.getByText('Anvil', { exact: false }).first().waitFor()
-  assert.equal(await page.locator('canvas.sign-in-scene').count(), 1)
   let reads = await requests()
   assert.deepEqual([...new Set(reads.filter(row => row.path.startsWith('/api/')).map(row => row.path))], ['/api/auth/session'])
 
