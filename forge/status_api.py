@@ -23,10 +23,6 @@ VIEWS = ViewCache()
 # process: a 0600 file only this account (and the UI container, read-only) can
 # read. Loaded by __main__; None only when imported by tests.
 UPSTREAM_SECRET = None
-# The board's two ends in the Work store. Whoever starts the new core sets them;
-# there is no switch, file or variable that puts sample data here.
-BOARD_SNAPSHOT = None  # (root) -> forge.core.types.Snapshot
-BOARD_ANSWER = None    # (root, work_id, ask_id=, answer_id=, person=)
 ANSWER_PATH = re.compile(r'/api/works/([A-Za-z0-9_-]{1,64})/answer')
 # What the header, the settings and the setup screens need to know of the factory.
 RUNTIME_FIELDS = ('active', 'runtime', 'runtime_revision', 'coding_accounts', 'observation', 'operator', 'actions', 'deployments')
@@ -487,15 +483,17 @@ class H(BaseHTTPRequestHandler):
                 if (not isinstance(value, dict) or set(value) != {'ask_id', 'answer_id'}
                         or not all(isinstance(part, str) and part for part in value.values())):
                     raise ValueError('Expected a question and one of its answers')
-                if BOARD_ANSWER is None:
-                    raise RuntimeError('No Work store')
+                from forge.core.screens import give_answer
                 try:
-                    BOARD_ANSWER(WD, answering[1], **value, person=self._operator_actor())
-                except (ValueError, RuntimeError) as exc:
-                    if isinstance(exc, RuntimeError) and getattr(exc, 'code', None) != 'question_stale':
-                        raise
-                    self._mutation_audit.failed('invalid_request')
-                    self._send(json.dumps({'ok': False, 'reason': 'This question changed or was already answered.'}), status=409);return
+                    given = give_answer(WD, answering[1], **value, login=self._session['operator']['login'])
+                except (OSError, RuntimeError) as exc:
+                    refused = getattr(exc, 'code', None) in ('question_stale', 'answer_unknown', 'work_unknown')
+                    self._mutation_audit.failed('invalid_request' if refused else 'operation_interrupted', uncertain=not refused)
+                    self._send(json.dumps({'ok': False, 'reason': 'This question changed or was already answered.' if refused
+                                           else 'Your answer was not saved. Try again.'}), status=409 if refused else 503);return
+                if given is None:
+                    self._mutation_audit.failed('operation_unavailable')
+                    self._send(json.dumps({'ok': False, 'reason': 'The board is unavailable.'}), status=503);return
                 self._send(json.dumps({'ok': True}));return
             if self.path == '/api/repositories/planning':
                 from forge.factory.planning_service import PlanningService
@@ -575,7 +573,8 @@ class H(BaseHTTPRequestHandler):
                 from forge.factory.control import save_runtime
                 if not isinstance(value, dict) or set(value) != {'config', 'revision'}:
                     raise ValueError('Expected config and revision')
-                result=save_runtime(WD, **value)
+                from forge.core import screens
+                result=screens.save_runtime(WD, **value, actor=self._operator_actor()) or save_runtime(WD, **value)
                 self._send(json.dumps({**runtime_view(result),'ok':True,'controls_token':self._action_token}));return
             if self.path == '/api/repositories/check':
                 from forge.repository_setup import RepositorySetup
@@ -881,14 +880,19 @@ class H(BaseHTTPRequestHandler):
                 self._send(json.dumps({'ok':False,'reason':'Factory state is unavailable; check the supervisor service and retry.'}))
         elif u.path == '/api/board':
             try:
-                if BOARD_SNAPSHOT is None:
-                    raise RuntimeError('No Work store')
-                from forge.core.board import board
-                self._send(json.dumps({'ok': True, **board(BOARD_SNAPSHOT(WD)), 'controls_token': self._action_token}))
+                from forge.core.screens import board_view
+                found = board_view(WD)
+                if found is None:
+                    raise RuntimeError('The new store is not selected')
+                self._send(json.dumps({'ok': True, **found, 'controls_token': self._action_token}))
             except (ValueError, OSError, RuntimeError):
                 self._send(json.dumps({'ok': False, 'reason': 'The board is unavailable. It will try again by itself.'}), status=503)
         elif u.path == '/api/runtime':
             try:
+                from forge.core import screens
+                found = screens.runtime_view(WD)
+                if found is not None:
+                    self._send(json.dumps({'ok': True, **found, 'controls_token': self._action_token}));return
                 from forge.factory.control import factory_view
                 self._cached(('runtime',), lambda: runtime_view(factory_view(WD, section='board')))
             except (ValueError, OSError, RuntimeError):

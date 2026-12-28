@@ -54,6 +54,11 @@ export function boxKey(work: BoardWork, number: number): string {
   return `${work.repository}#${number}`
 }
 
+// Only a board with several repositories needs to say which one.
+export function severalRepositories(works: BoardWork[]): boolean {
+  return new Set(works.map(work => work.repository)).size > 1
+}
+
 // What really changed place since the last look: a Work in another state, or
 // an issue the planner put in another Work. A new Work has not moved.
 export function boardMoves(before: BoardWork[], after: BoardWork[]) {
