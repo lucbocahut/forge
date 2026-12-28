@@ -411,10 +411,10 @@ class CoreCase(unittest.TestCase):
 
     def finish_build(self, run, text='second', **receipt):
         """A real commit on top of the input, its bundle and the trusted receipt."""
-        head = self.commit(run.input_oid, text)
+        head = self.commit(run.input_oid, text, base=run.base_oid)
         checkout, made = self.root / 'checkout', self.root / 'made.bundle'
         run_git([*self.git, 'worktree', 'add', '--force', '--detach', str(checkout), head])
-        run_git(['-C', str(checkout), 'bundle', 'create', str(made), 'HEAD', '^' + run.base_oid])
+        run_git(['-C', str(checkout), 'bundle', 'create', str(made), 'HEAD', '^' + run.base_oid, '^' + run.input_oid])
         run_git([*self.git, 'worktree', 'remove', '--force', str(checkout)])
         bundle, source = made.read_bytes(), self.sources.mirror.prepared(run.id)['source_input']
         proof = dict(version=1, job_id=run.id, input_manifest_hash=source['manifest_digest'], base_oid=run.base_oid, local_head_oid=head,
@@ -423,12 +423,16 @@ class CoreCase(unittest.TestCase):
                                                             ('/work/home/forge-output.json', {**proof, **receipt})])
         return head
 
-    def commit(self, parent, text):
+    def commit(self, parent, text, base=None):
+        """With `base`, a merge of it when the parent does not hold it yet."""
         def git(*args, **values):
             return run_git([*self.git, *args], env={**environment(), **AUTHOR}, **values).decode().strip()
         blob = git('hash-object', '-w', '--stdin', data=(text + '\n').encode())
         tree = git('mktree', data=f'100644 blob {blob}\tREADME\n'.encode())
-        return git('commit-tree', tree, *(('-p', parent) if parent else ()), '-m', text)
+        parents = [parent] if parent else []
+        if base and git('rev-list', '--max-count=1', base, '^' + parent):
+            parents.append(base)
+        return git('commit-tree', tree, *(part for oid in parents for part in ('-p', oid)), '-m', text)
 
     def built(self):
         """An approved Work whose build ended and whose container is gone."""

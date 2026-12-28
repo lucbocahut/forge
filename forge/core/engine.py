@@ -24,7 +24,8 @@ LOG = logging.getLogger(__name__)
 MODES = ('running', 'paused', 'draining')
 TESTS_WORKFLOW = '.github/workflows/ci.yml'
 SEEN_AGAIN = ('tests-', 'mac-', 'pull:', 'merge:', 'wait:')  # Problems the next look at GitHub can end.
-HELD_BY_A_PERSON = 'foreign-merge:'                 # The one problem a new version of Forge does not end.
+# What a new version of Forge does not end: a merge by another program, and a worker's own question.
+KEPT_PROBLEMS = ('foreign-merge:', 'asks:', 'repeats:')
 STATUS_SECONDS = 24 * 60 * 60
 SAME_ERROR_TIMES = 3
 # The first word of a WaitNext that may not last. The others are for a person, or have a deadline of their own.
@@ -94,7 +95,7 @@ class Engine:
             if row is None or row[0] == self.generation:
                 return
             for key in {w.problem_key for w in works.snapshot(db).works if w.problem_key}:
-                if not key.startswith(HELD_BY_A_PERSON):
+                if not key.startswith(KEPT_PROBLEMS):
                     works.clear_problem(db, key)
             db.execute("UPDATE runtime_controls SET source_generation=?,updated_at=? WHERE name='engine'", (self.generation, self.clock()))
 

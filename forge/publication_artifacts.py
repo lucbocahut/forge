@@ -218,17 +218,13 @@ def inspect_output(content, head, source, base_objects, *, limits=Limits()):
             if len(trees)!=1 or any(not re.fullmatch('[0-9a-f]{40}',oid) for oid in [*trees,*parents]):raise PublicationClaim('git_commit_invalid')
             return trees[0],parents
         base_tree,_=commit(source['base_oid']);target_tree,_=commit(head)
-        reached=set();seen=set();todo=[head]
-        while todo:
-            current=todo.pop()
-            if current in pins:reached.add(current)
-            if current in seen or current==source['base_oid']:continue
-            seen.add(current)
-            if len(seen)>limits.commits:raise PublicationClaim('history_limit',limit=limits.commits)
-            _,parents=commit(current)
-            if not parents:raise PublicationClaim('base_ancestry_missing')
-            todo.extend(parents)
-        if reached!=pins:raise PublicationClaim('assigned_input_missing')
+        # Only new history counts: an input may have left the base branch before the base it is merged with.
+        new=git('rev-list','--max-count='+str(limits.commits+1),head,*('^'+pin for pin in sorted(pins))).decode().split()
+        if len(new)>limits.commits:raise PublicationClaim('history_limit',limit=limits.commits)
+        for oid in new:commit(oid)
+        absent={pin for pin in pins if git('rev-list','--max-count=1',pin,'^'+head).strip()}
+        if source['base_oid'] in absent:raise PublicationClaim('base_ancestry_missing')
+        if absent:raise PublicationClaim('assigned_input_missing')
         def tree_entries(root):
             trees={};entries={};todo=[('',root,0)];path_size=0
             while todo:

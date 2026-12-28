@@ -108,7 +108,7 @@ class LoopTests(EngineCase):
 
     def test_a_new_version_asks_again_about_old_problems(self):
         key = self.approve()
-        for name, stays in (('missing:x', False), ('foreign-merge:' + key, True)):
+        for name, stays in (('missing:x', False), ('foreign-merge:' + key, True), ('asks:builder', True), ('repeats:builder', True)):
             self.do(works.set_problem, key, version=self.work().version, key=name, text='Broken.')
             self.engine.generation += 'new'
             self.engine.renew()
@@ -275,6 +275,16 @@ class StepTests(EngineCase):
         _, launch = self.containers.captures.begun(self.last().id)
         self.assertEqual((self.last().template, self.last().base_oid, self.work().state), ('builder', moved, 'building'))
         self.assertEqual(launch['prompt'].count('Merge commit ' + moved), 1)
+
+    def test_a_merge_of_the_moved_base_can_be_published(self):
+        """Its history leaves the base branch before the newest base. That once blocked every such build."""
+        moved = self.conflict()
+        self.tick()
+        self.next = t.WaitNext('')
+        self.hub.mergeable = True
+        self.finish_build(self.last(), 'merged')
+        self.tick(6)
+        self.assertEqual((self.work().state, self.work().base_oid, self.work().problem), ('checking', moved, None))
 
     def test_a_conflict_with_no_tries_left_asks_about_the_goal(self):
         self.conflict()
