@@ -74,7 +74,8 @@ def switch_back(host):
         with controller_lock(root):
             remove_workers(host)
             check_old(root)
-            deselect(root)
+            if os.path.lexists(root / 'state' / NEW):
+                deselect(root)
 
 
 @contextmanager

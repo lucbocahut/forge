@@ -84,7 +84,8 @@ def deselect(root):
     """Only the marker goes. The new store is not opened: it may be damaged or gone. The caller holds `maintenance`."""
     root = Path(root)
     with suppress(OSError):
-        (root / DIRECTORY / _OURS).unlink()  # It was in use, so it is not a leftover.
+        if not (root / DIRECTORY).is_symlink():
+            (root / DIRECTORY / _OURS).unlink()  # It was in use, so it is not a leftover.
     (root / 'state' / MARKER).unlink(missing_ok=True)
     storage._fsync_directory(root / 'state')
 
