@@ -1,8 +1,8 @@
 """Switch an installation from the old store to the new one, and back.
 
 The old store, its marker and its secrets are only read, until the way back ends
-the sign-ins in it. One rename selects the
-new store. Until then the old version starts as if nothing had happened, and
+the sign-ins in it. One rename selects the new store. Until then the old version
+starts as if nothing had happened, and
 after a kill at any point the same command finishes what it began.
 """
 from contextlib import closing, contextmanager
@@ -67,7 +67,8 @@ def switch_back(host):
 
     The new store is not opened, because it may be the reason to go back, and it
     stays on disk. All of it also happens when its marker is gone already, since
-    workers may still run. In the end everyone is signed out. The services stay stopped until the old version is checked out.
+    workers may still run. Everyone is signed out before the old store is selected.
+    The services stay stopped until the old version is checked out.
     """
     root = host.root
     with _alone(root):
@@ -76,13 +77,13 @@ def switch_back(host):
         with controller_lock(root):
             remove_workers(host)
             check_old(root)
+            try:
+                sign_out(root)  # First: once the old store is chosen, its earlier sign-ins would count again.
+            except (OSError, sqlite3.Error, StoreError) as error:
+                raise StoreError('still_signed_in', 'The earlier sign-ins of the old store could not be ended, so the store in use '
+                                                    'was not changed. Run the same command again before you start the old version') from error
             if os.path.lexists(root / 'state' / NEW):
                 deselect(root)
-            try:
-                sign_out(root)
-            except (OSError, sqlite3.Error, StoreError) as error:
-                raise StoreError('still_signed_in', 'The old store is in use again, but its earlier sign-ins could not be ended. '
-                                                    'Run the same command again before you start the old version') from error
 
 
 def sign_out(root):
