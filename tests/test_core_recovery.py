@@ -227,6 +227,25 @@ class Table(unittest.TestCase):
         self.assertLessEqual(found, known)
         self.assertGreater(len(found), 6)
 
+    def test_access_grows_by_exactly_what_was_approved(self):
+        offline = replace(blocked(1, 'builder', ACCESS), access=('write', 'none', ()))
+        home = replace(BUILDER, network='none')
+        exact = replace(DATABASE, network='none')
+        more = replace(exact, name='more', services=('postgres', 'redis'))
+        approved = work(**dict(FIRST, needs=('postgres',)))
+        for wider in (DATABASE, more):
+            for item in (work(**FIRST), approved):
+                self.assertEqual(after(item, (offline,), (), able(home, wider)).key, 'missing:postgres')
+        self.assertIsInstance(after(work(**FIRST), (offline,), (), able(home, exact, DATABASE, more)), AskNext)
+        self.assertEqual(after(approved, (offline,), (), able(home, exact, DATABASE, more)).template, 'database')
+        # The approval makes a new scope: the first run there is held to the same rule.
+        fresh = replace(approved, scope_hash='s2', approval=Approval('op', 'board', 's2', 1))
+        self.assertEqual(after(fresh, (offline,), (), able(home, DATABASE)).key, 'missing:postgres')
+        self.assertEqual(after(fresh, (offline,), (), able(home, exact)).template, 'database')
+        # A missing tool never brings the network with it.
+        tool = replace(offline, result=Result('blocked', '', missing=(Missing('tool', 'network', ''),)))
+        self.assertEqual(after(work(**FIRST), (tool,), (), able(home, OTHER)).key, 'missing:network')
+
     def test_an_edit_is_explained_before_it_is_asked_about(self):
         everyone, said = able(*BASIC, PLANNER), 'Sign-in now also covers guests.'
         edited = work(issues=(Issue(1, 'Sign-in', 'Old.', 'a', 'b', None, 'Sign-in', 'New.'),))
@@ -237,6 +256,7 @@ class Table(unittest.TestCase):
                 ('nobody said it yet', (BUILT,), None), ('a worker must stop first', (BUILT, busy), None),
                 ('it is being said', (BUILT, replace(told, state='running', ending=None)), WaitNext),
                 ('said', (BUILT, told), said),
+                ('said about another change to the same text', (BUILT, replace(told, scope_hash='s0')), None),
                 ('said about an older text', (BUILT, replace(told, saw=((1, 'x'),))), None),
                 ('refused once', (BUILT, silent), None),
                 ('refused twice', (BUILT, silent, replace(silent, id='r3', ordinal=3)), 'Build the new version?')):
@@ -380,8 +400,8 @@ class World:
         kind = next(t for t in self.available.templates if t.name == step.template)
         provider = self.pick([p for p in self.available.providers if p != step.avoid_provider])
         if kind.returns == 'plan':
-            self.explained[changed] += 1
-            assert self.explained[changed] <= 2, 'the same text explained again and again'
+            self.explained[work.scope_hash, changed] += 1
+            assert self.explained[work.scope_hash, changed] <= 2, 'the same text explained again and again'
         elif kind.returns != 'change':
             assert provider != self.author[work.head_oid], 'the builder judged its own work'
             assert self.truth.get(('tests', *self.exact())) == 'pass', 'a verdict before the tests passed'
@@ -531,6 +551,21 @@ class Walk(unittest.TestCase):
         db.deserialize(self.blank)
         db.row_factory = sqlite3.Row
         return World(db, random.Random(seed).choice, seed)
+
+    def test_an_undone_edit_puts_the_work_back(self):
+        world = self.world(1)
+        world.pick = lambda options: options[0]  # Nothing goes wrong.
+        while world.work.state != 'checking':
+            world.step()
+        world.edit(1)
+        while world.work.state != 'waiting':
+            world.step()
+        world.edit(0)
+        self.assertEqual((world.work.state, world.work.ask), ('checking', None))
+        while world.work.state != 'finished':
+            world.step()
+            self.assertLess(world.steps, 60)
+        self.assertEqual(world.work.outcome, 'merged')
 
     def test_every_story_ends_within_the_limits(self):
         outcomes = Counter()

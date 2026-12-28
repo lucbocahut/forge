@@ -74,6 +74,25 @@ class Builders(unittest.TestCase):
             self.assertIn('auth/x.py', asked.details)
         self.assertIn('Allow it?', questions.risk(work(), Concern('')).question)
 
+    def test_an_unreadable_risk_still_says_what_the_change_does(self):
+        for words in ('Sends `x` to a/b.py', ''):
+            for areas in (('access',), ('access', 'network'), ()):
+                asked = questions.risk(work(), Concern(words, '', areas))
+                self.assertTrue(asked.about.startswith(work().goal + '. '))
+                self.assertGreater(len(asked.about), len(work().goal) + 20)
+                self.assertTrue(asked.details.strip())
+                self.assertIn(words, asked.details)
+        self.assertIn('This change lets more people see or do something.',
+                      questions.risk(work(), Concern('`x`', '', ('access',))).about)
+
+    def test_what_only_forge_can_set_up_is_recognized(self):
+        for words in ('Can you provision SQLite?', 'Could you set up the thing?', 'Who can provide it?', 'Enable it?',
+                      'Is there a database?', 'Which server?', 'Start a container?', 'Where is the token?', 'Which key?'):
+            self.assertTrue(questions.is_upkeep(work(), Missing('answer', words, ''), ()), words)
+        for words in ('Which colour?', 'Should people sign in twice?', 'Is the keyboard enough?'):
+            self.assertFalse(questions.is_upkeep(work(), Missing('answer', words, ''), ()), words)
+        self.assertFalse(questions.is_upkeep(work(goal='A key for guests'), Missing('answer', 'Which key?', ''), ()))
+
     def test_a_changed_request_says_what_changed(self):
         issue = Issue(7, 'Pause warnings at night', 'Quiet from 22:00. Set `x`.', 'a', 'b', None,
                       'Pause warnings at night', 'Quiet from 20:00. Set `x`.')

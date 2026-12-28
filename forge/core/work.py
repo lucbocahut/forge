@@ -10,6 +10,7 @@ Every accepted change raises `Work.version`. The schema writes `moves`.
 from dataclasses import asdict, replace
 import json
 import re
+import time
 import uuid
 
 from ..store.canonical import _json, manifest_hash
@@ -25,6 +26,7 @@ FINISHED_SHOWN = 50
 FOREIGN_MERGE = 'foreign-merge:'  # Problem key: a bot merged without Forge.
 BUILD_ANSWERS = ('retry', 'use_new_text', 'keep_text')            # Another build, whatever the last one did.
 GO_ON_ANSWERS = BUILD_ANSWERS + ('more_minutes', 'allow_access')  # Go on after a Run that was stopped.
+FORGE = 'forge'                                                   # Who decided, when no person did.
 UNBLOCK_ANSWERS = ('resume', 'allow_access')                      # What a blocked Run asks for.
 
 
@@ -63,8 +65,10 @@ def may_merge(work, checks):
 
 def question_current(work):
     """False when an answer would be refused: ask anew with `ask`. Pure."""
+    changed = changed_issues(work)
     return (work.ask is not None and work.ask.scope_hash == work.scope_hash and work.ask.commit_oid == work.head_oid
-            and tuple((number, digest) for number, _, _, digest in work.ask.issue_texts) == changed_issues(work))
+            and bool(work.ask.issue_texts) == bool(changed)
+            and all((number, digest) in changed for number, _, _, digest in work.ask.issue_texts))
 
 
 def difference(work, runs):
@@ -286,21 +290,26 @@ def _counts(db, work, template, input_oid, base_oid, conflict):
     if last is None:
         return 'builds' if kind == 'change' else None
     # An answer about one Run lets only that Run go on. Any other counts for the next Run.
-    about = db.execute('SELECT action FROM decisions WHERE work_id=? AND subject=? ORDER BY sequence DESC LIMIT 1',
+    about = db.execute('SELECT action,actor FROM decisions WHERE work_id=? AND subject=? ORDER BY sequence DESC LIMIT 1',
                        (work.id, 'run:' + last['id'])).fetchone()
     said = about[0] if about else db.execute('SELECT go_ahead FROM works WHERE id=?', (work.id,)).fetchone()[0]
     if last['ending'] == 'failed':
         return 'builds' if kind == 'change' and not last['fault'] else 'faults'
     if last['ending'] == 'blocked':
-        if about and said in UNBLOCK_ANSWERS:
-            return None
+        go_on = about and said in UNBLOCK_ANSWERS
         lacked = _result(json.loads(last['result_json'])).missing if last['result_json'] else ()
-        _require(all(_supplied(item, work, template, last) for item in lacked),
-                 'needs_answer', 'What the last Run lacked is still missing')
+        # Forge can answer a worker's question; only a person can settle anything else.
+        _require(go_on and about['actor'] != FORGE or all(
+            go_on and item.kind == 'answer' or _supplied(item, work, template, last) for item in lacked),
+            'needs_answer', 'What the last Run lacked is still missing')
+        if go_on:
+            return None
         return 'swaps' if last['template'] != template.name else 'faults'
     if last['ending'] == 'stopped':
         return None if last['stopping'] or said in GO_ON_ANSWERS else 'faults'
     _require(kind == 'change', 'already_judged', 'This commit already has this verdict')
+    if last['ordinal'] != db.execute("SELECT MAX(ordinal) FROM runs WHERE work_id=? AND returns='change'", (work.id,)).fetchone()[0]:
+        return 'builds'  # An edit was made and undone: what was built since is not this.
     failing = {row[0] for row in db.execute(
         "SELECT name FROM checks WHERE work_id=? AND verdict='changes' AND commit_oid=? AND base_oid=? AND scope_hash=?",
         (work.id, work.head_oid, work.base_oid, work.scope_hash))}
@@ -512,20 +521,24 @@ def _security_ask(db, work):
 def ask(db, work_id, question, *, version, now):
     """Set or replace the one open question -> its id. No Run may be live.
 
-    Fills id, scope_hash, commit_oid and issue_texts. While an issue is changed,
-    only a question offering use_new_text or keep_text is accepted. The wording
+    Fills id, scope_hash and commit_oid. While an issue is changed, only a question
+    offering use_new_text or keep_text is accepted. Its `issue_texts` are the changed
+    issues it shows, as they are now; the others are asked about next. The wording
     is `questions.validate`'s to judge; here only what an answer needs to work.
     """
     work = _open(db, work_id, version)
     _require(not _live_run(db, work_id), 'run_live', 'Stop the Run before asking')
     _require(not _merge_sent(db, work_id), 'merge_sent', 'A merge may already have happened')
-    texts = tuple((issue.number, issue.latest_title, issue.latest_body, issue.latest_hash)
-                  for issue in work.issues if issue.changed)
+    changed = [(issue.number, issue.latest_title, issue.latest_body, issue.latest_hash)
+               for issue in work.issues if issue.changed]
+    texts = tuple(map(tuple, question.issue_texts))
     actions = [item.do for item in question.answers]
     _require(question.question and question.subject and len(actions) in (2, 3) and len({item.id for item in question.answers}) == len(actions)
              and set(actions) <= set(t.ANSWER_ACTIONS), 'invalid_question', 'A question needs two or three known answers')
-    _require(bool(texts) == bool({'use_new_text', 'keep_text'} & set(actions)), 'issue_changed',
+    _require(bool(changed) == bool(texts) == bool({'use_new_text', 'keep_text'} & set(actions)), 'issue_changed',
              'A changed issue is asked about first, and only then')
+    _require(len(set(texts)) == len(texts) and set(texts) <= set(changed), 'issue_changed',
+             'The question shows a text that is not the one GitHub shows now')
     _require('accept_risk' not in actions or _security_ask(db, work), 'invalid_question',
              'The security check did not ask this')
     _require(work.approved or not {'more_minutes', 'allow_access'} & set(actions), 'not_approved',
@@ -545,6 +558,11 @@ def ask(db, work_id, question, *, version, now):
     return json.loads(asked)['id']
 
 
+def _decide(db, work_id, question_id, decision):
+    db.execute('INSERT INTO decisions(question_id,work_id,subject,kind,question,answer,action,actor,at) VALUES(?,?,?,?,?,?,?,?,?)',
+               (question_id, work_id, *asdict(decision).values()))
+
+
 def answer(db, work_id, *, ask_id, answer_id, actor, now):
     """The signed-in operator (people.Actor) answers the exact open question -> types.Answer.
 
@@ -558,8 +576,8 @@ def answer(db, work_id, *, ask_id, answer_id, actor, now):
     chosen = next((item for item in work.ask.answers if item.id == answer_id), None)
     _require(chosen, 'answer_unknown', 'This is not one of the answers')
     why, to, fields = f'{actor.login} answered: {chosen.label}', work.back_to, {}
-    db.execute('INSERT INTO decisions(question_id,work_id,subject,kind,question,answer,action,actor,at) VALUES(?,?,?,?,?,?,?,?,?)',
-               (ask_id, work_id, work.ask.subject, work.ask.kind, work.ask.question, chosen.label, chosen.do, actor.login, now))
+    _decide(db, work_id, ask_id, t.Decision(work.ask.subject, work.ask.kind, work.ask.question, chosen.label, chosen.do,
+                                            actor.login, now))
     if chosen.do == 'drop':
         _finish(db, work, 'dropped', why, now)
         return chosen
@@ -599,10 +617,22 @@ def set_problem(db, work_id, *, version, key, text):
         _set(db, work_id, problem_key=key, problem=text)
 
 
-def clear_problem(db, key):
-    """The fault is fixed: every Work it held goes on -> their ids."""
+def clear_problem(db, key, *, note=None, now=None):
+    """The fault is fixed: every Work it held goes on -> their ids.
+
+    `asks:<template>` and `repeats:<template>` hold a worker's own question. `note`
+    answers it: a Decision by Forge that lets only that blocked Run go on, once.
+    It allows no access, scope or risk. `now` is the time of that Decision.
+    """
     held = [row[0] for row in db.execute('SELECT id FROM works WHERE problem_key=?', (key,)).fetchall()]
+    asked, _, template = key.partition(':')
     for work_id in held:
+        run = asked in ('asks', 'repeats') and db.execute(
+            'SELECT id,ending FROM runs WHERE work_id=? AND template=? ORDER BY ordinal DESC LIMIT 1', (work_id, template)).fetchone()
+        if run and run['ending'] == 'blocked':
+            _decide(db, work_id, uuid.uuid4().hex, t.Decision(
+                'run:' + run['id'], 'do', get(db, work_id).problem, note or 'Go on with your own judgment', 'resume', FORGE,
+                time.time() if now is None else now))
         _set(db, work_id, problem=None, problem_key=None, faults_used=0, swaps_used=0)
     return held
 
