@@ -219,9 +219,12 @@ def inspect_output(content, head, source, base_objects, *, limits=Limits()):
             return trees[0],parents
         base_tree,_=commit(source['base_oid']);target_tree,_=commit(head)
         # Only new history counts: an input may have left the base branch before the base it is merged with.
+        for pin in sorted(pins):
+            try:git('cat-file','-e',pin+'^{commit}')
+            except PublicationClaim as error:raise PublicationClaim('assigned_input_missing') if error.code=='git_object_invalid' else error
         new=git('rev-list','--max-count='+str(limits.commits+1),head,*('^'+pin for pin in sorted(pins))).decode().split()
         if len(new)>limits.commits:raise PublicationClaim('history_limit',limit=limits.commits)
-        for oid in new:commit(oid)
+        if any(not commit(oid)[1] for oid in new):raise PublicationClaim('base_ancestry_missing')  # An unrelated history.
         absent={pin for pin in pins if git('rev-list','--max-count=1',pin,'^'+head).strip()}
         if source['base_oid'] in absent:raise PublicationClaim('base_ancestry_missing')
         if absent:raise PublicationClaim('assigned_input_missing')
