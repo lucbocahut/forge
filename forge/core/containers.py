@@ -10,6 +10,7 @@ from dataclasses import asdict
 import fcntl
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import stat
@@ -20,6 +21,12 @@ from ..factory.source_inputs import digest
 from ..mirror.policy import MirrorError
 from . import forms, work as works
 from .types import Result, Template
+
+LOG = logging.getLogger(__name__)
+
+
+class OtherInputs(RunnerError):
+    """This worker started with another fence or other inputs than its Run has. That never becomes right."""
 
 
 @contextmanager
@@ -264,6 +271,8 @@ class Containers:
                     fault = None if error.transient else 'forge'
                 except RunnerUnavailable:
                     fault = 'provider'
+                except OtherInputs:
+                    fault = 'forge'  # `_finish` finds the same and says so.
                 job = self.job(run_id)
             if not job['fenced'] and not self._finish(runner, job, template, stop, fault):
                 return job['state']
@@ -303,9 +312,10 @@ class Containers:
         """The frozen inputs this Run started with, also put on the job, when they are still this Run's own."""
         fence = job['execution_fence']  # As read in this pass. An edit gave a stopping Run a new one.
         record = runner.source_record(job)
-        if (record is None or record['source_input']['manifest_digest'] != digest(job['manifest'])
-                or record['execution_fence'] != fence and not job['stopping']):
-            raise RunnerError('This worker started with other inputs than its Run has')
+        if record is None or record['source_input']['manifest_digest'] != digest(job['manifest']):
+            raise OtherInputs('inputs_differ')
+        if record['execution_fence'] != fence and not job['stopping']:
+            raise OtherInputs('fence_differs')
         return record
 
     def _finish(self, runner, job, template, stop, fault):
@@ -321,9 +331,13 @@ class Containers:
             raise RunnerError('A worker that started is never read as one that could not start')
         if not (exited or lost or late or stop or fault):
             return False
-        if current and not never:
-            self._source(runner, job)
-        capture = runner.capture(job)
+        capture, differs = None, None
+        try:
+            if current:
+                self._source(runner, job)
+            capture = runner.capture(job)
+        except OtherInputs as error:  # Nothing it made is this Run's: none of it is read. Recovery decides.
+            fault, differs = 'forge', str(error)
         if fault:
             ending = ('failed', None, fault, None)
         else:
@@ -332,9 +346,7 @@ class Containers:
             # A worker that never started did not use up its time: Forge could not start it.
             ending = judge(job, template, capture, work, job['stopping'], bool(stop) or lost, late and not never)
         ending, result, fault, output = ending
-        bundle = capture.pop('worktree_bundle', None)
-        kept = capture if job['role'] == 'build' else self._facts(job, capture, result)
-        ref = self.captures.save(job['id'], {**kept, 'stopped': stop}, bundle if output else None)
+        ref = None if differs else self._keep(job, capture, result, stop, output)
         # Without Docker's word on when it started, it counts from when its time was reserved.
         started = (current or {}).get('started_at') or job['started_at']
         minutes = 0 if never else min(job['minutes'], max(0, (ended - started) / 60))
@@ -345,7 +357,14 @@ class Containers:
             if fault == 'provider':
                 self._rest(db, runner, job, capture, now)
             self.settle(db, job['id'], now)
+        if differs:
+            LOG.error('run %s: %s', job['id'], differs)  # Once: it has ended.
         return True
+
+    def _keep(self, job, capture, result, stop, output):
+        bundle = capture.pop('worktree_bundle', None)
+        kept = capture if job['role'] == 'build' else self._facts(job, capture, result)
+        return self.captures.save(job['id'], {**kept, 'stopped': stop}, bundle if output else None)
 
     def _facts(self, job, capture, result):
         """All that is kept of a worker that only reads: its checked form, and what Docker and the harness say."""

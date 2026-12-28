@@ -7,7 +7,7 @@ from unittest import mock
 
 from forge.core import templates, work as works
 from forge.core.containers import authority_in, exclusive
-from forge.factory.runner import RunnerError
+from forge.factory.runner import RunnerCapacity, RunnerError
 from forge.factory.worker_boundary import BoundaryError
 from forge.mirror.policy import MirrorError
 from tests.core_fixture import CoreCase
@@ -410,18 +410,49 @@ class ContainerTests(CoreCase):
                 self.assertEqual((self.last().ending, self.last().fault, self.last().minutes),
                                  ('failed', 'forge', minutes or run.minutes_reserved))
 
-    def test_11_a_result_counts_only_under_the_fence_and_inputs_it_started_with(self):
+    def damage(self, run, name):
+        """What the schema refuses, done anyway."""
+        trigger, column = dict(fence_differs=('run_fenced_once', 'fence'), inputs_differ=('run_inputs_stay', 'scope_hash'))[name]
+        self.sql(f'DROP TRIGGER IF EXISTS {trigger}')
+        self.sql(f"UPDATE runs SET {column}='another' WHERE id=?", run.id)
+
+    def test_11_other_inputs_or_another_fence_end_the_run_as_a_fault_and_keep_nothing(self):
+        self.approve()
+        for name, started in (('fence_differs', True), ('inputs_differ', True), ('inputs_differ', False)):
+            with self.subTest(name, started=started):
+                run = self.begin()
+                if started:
+                    self.containers.step(run.id)
+                    self.finish_build(run)
+                else:  # Created, and then the host was full.
+                    self.containers.runner = lambda *given, real=self.containers.runner: mock.Mock(
+                        wraps=real(*given), config=self.config, prepare=mock.Mock(side_effect=RunnerCapacity({'allowed': False})))
+                    self.assertEqual(self.containers.step(run.id), 'starting')
+                    self.restart()
+                worker, saved = self.worker()['Id'], set((self.root / 'state/runs').rglob('*'))
+                self.damage(run, name)
+                self.docker.log.clear()
+                with self.assertLogs('forge.core.containers', 'ERROR') as seen:
+                    self.assertEqual(self.containers.step(run.id), 'released')
+                    self.assertEqual(self.containers.held(), [])
+                    self.assertEqual(self.containers.step(run.id), 'released')
+                self.assertEqual(seen.output, [f'ERROR:forge.core.containers:run {run.id}: {name}'])
+                last = next(r for r in self.snapshot().runs if r.id == run.id)
+                self.assertEqual((last.state, last.ending, last.fault, last.result, last.output_oid), ('ended', 'failed', 'forge', None, None))
+                self.assertEqual(self.sql('SELECT log_ref FROM runs WHERE id=?', run.id), [(None,)])
+                self.assertEqual(set((self.root / 'state/runs').rglob('*')), saved)
+                self.assertFalse([args for args in self.docker.log if args[0] == 'logs' or args[0] == 'cp' and '/work/result.json' in args[1]])
+                self.assertEqual([args[-1] for args in self.docker.log if args[0] == 'rm'], [worker])
+                self.assertFalse(any(self.docker.resources.values()))
+
+    def test_11_a_changed_request_with_other_inputs_ends_stopped_and_keeps_nothing(self):
         run = self.start()
         self.finish_build(run)
-        prepared = self.sources.mirror.prepared
-        source = prepared(run.id)['source_input']
-        for wrong in (dict(execution_fence='older'), dict(source_input={**source, 'manifest_digest': 'f' * 64})):
-            with self.subTest(wrong=list(wrong)), mock.patch.object(self.sources.mirror, 'prepared', lambda key: {**prepared(key), **wrong}):
-                with self.assertRaisesRegex(RunnerError, 'other inputs'):
-                    self.containers.step(run.id)
-                self.assertEqual((self.last().state, self.work().minutes_used, len(self.docker.workers())), ('running', 0, 1))
-        self.containers.step(run.id)
-        self.assertEqual(self.last().ending, 'done')
+        self.edit()
+        self.damage(run, 'inputs_differ')
+        with self.assertLogs('forge.core.containers', 'ERROR'):
+            self.assertEqual(self.containers.step(run.id), 'released')
+        self.assertEqual((self.last().ending, self.last().output_oid), ('stopped', None))
 
     def test_a_reader_leaves_its_checked_form_and_fixed_facts_only(self):
         self.published()
