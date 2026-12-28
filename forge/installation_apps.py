@@ -32,7 +32,7 @@ class FreshAppConsent:
     def call(self, action, binding, **parameters):
         from forge_client.contracts import fields, require
         from .operator_auth import configuration
-        from .app_access import missing_app_permissions
+        from .app_access import lacks, missing_app_permissions
         from .sqlite_identity import identity_effect_lock
         # Older clients still send the retired `codex_parallel_auth` choice.
         binding = {key: value for key, value in binding.items() if key != 'codex_parallel_auth'} if isinstance(binding, dict) else binding
@@ -111,9 +111,10 @@ class FreshAppConsent:
                         and verified.get('client_id') == app['client_id']
                         and verified.get('owner', {}).get('id') == owner['id']
                         and verified.get('owner', {}).get('login', '').lower() == owner['login'].lower()
-                        and not missing_app_permissions(verified.get('permissions', {}))
                         and (not binding['workflow_edits'] or verified.get('permissions', {}).get('workflows') == 'write'),
                         'app_identity_changed')
+                missing = missing_app_permissions(verified.get('permissions', {}))
+                require(not missing, 'app_permissions_missing', lacks(missing))
                 self.setup.credentials.put(key, app['pem'], file=True)
                 self.setup.credentials.put('FORGE_SETUP_APP_SIGN_IN_SECRET', app['client_secret'])
                 with self.setup.store.transaction() as current:

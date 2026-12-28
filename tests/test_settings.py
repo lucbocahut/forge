@@ -230,6 +230,19 @@ class SettingsTests(unittest.TestCase):
         self.assertNotEqual(digest(validate(copy.deepcopy(config))),
                             digest({**config, 'repositories': [{'id': 10, 'name': 'example/project', 'enabled': True}]}))
 
+    def test_a_missing_required_permission_is_named_and_stops_every_repository(self):
+        granted = {k: v for k, v in ROLE_PERMISSIONS['controller'].items() if k != 'actions'}
+        discover = self.client.discover.side_effect
+        self.client.discover.side_effect = lambda c: {**discover(c), **({'permissions': granted} if ROLES[c['app_id'] - 1] == 'controller' else {})}
+        self.settings.refresh()
+        view = self.settings.view()
+        self.assertEqual(view['roles']['controller']['status'], 'missing_permissions')
+        self.assertEqual(view['roles']['controller']['missing_permissions'], ['actions: read'])
+        self.assertEqual(view['roles']['controller']['reason'],
+                         'The GitHub App lacks actions: read. Forge does not work on a repository until you grant it on GitHub.')
+        self.assertTrue(view['repositories'])
+        self.assertFalse(any(row['access_ready'] or row['dispatch_allowed'] for row in view['repositories']))
+
     def test_deployment_reads_are_recommended_and_never_required(self):
         # A live installation must keep minting controller tokens without the new grant.
         self.assertNotIn('deployments', ROLE_PERMISSIONS['controller'])

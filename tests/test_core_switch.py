@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+from forge.app_access import APP_PERMISSIONS, ROLE_PERMISSIONS
 from forge.core import store as core, switch
 from forge.credentials import Credentials
 from forge.harnesses.accounts import owner
@@ -185,6 +186,22 @@ class SwitchTests(unittest.TestCase):
         index.write_bytes(content)
         index.chmod(0o600)
         switch.restore(self.saved, self.copy)
+
+    def test_a_missing_permission_of_the_app_is_named_before_anything_stops(self):
+        def observed(**permissions):
+            Settings(self.root).save_observation({'observed_at': 1, 'roles': {role: {
+                'status': 'ok', 'observed_at': 1, 'permissions': {**APP_PERMISSIONS, **permissions}} for role in ROLE_PERMISSIONS}})
+            self.before = rehearse_switch.checksums(self.root)
+        observed(actions='none')
+        with self.assertRaisesRegex(StoreError, 'lacks actions: read') as caught:
+            self.switch()
+        self.assertEqual(caught.exception.code, 'permission_missing')
+        self.assertEqual(self.host.calls, [])
+        self.assertFalse((self.root / 'backups').exists())
+        self.assert_old()
+        observed()
+        self.switch()
+        self.assertEqual(self.host.running, ['started on sqlite-v2'])
 
     def test_running_work_blocks_it(self):
         with patch.object(switch.Upgrade, 'blockers', return_value=['uncleaned_jobs']):

@@ -685,7 +685,7 @@ class ReadyTests(EngineCase):
 
     def test_a_pull_request_of_someone_else_is_ignored(self):
         self.hub.refs['theirs'] = self.commit(self.base, 'theirs')
-        self.hub.call(None, None, 'POST', '/pulls', dict(body='', head='theirs'))
+        self.hub.call('controller', None, 'POST', '/pulls', dict(body='', head='theirs'))
         self.hub.writes.clear()
         self.tick(2)
         self.assertEqual((self.snapshot().works, self.hub.writes), ((), []))

@@ -20,7 +20,7 @@ import time
 from .store.configuration import Configuration
 from .store.runtime import writable
 from .app_access import (AppClient, AccessError, ROLE_PERMISSIONS, OPTIONAL_PERMISSIONS, REPO_PATTERN,
-                         missing_permissions, recommended_permissions)
+                         lacks, missing_permissions, recommended_permissions)
 
 ROLES = tuple(ROLE_PERMISSIONS)
 DEFAULT = {'version': 1, 'sync_interval_seconds': 300, 'access_max_age_seconds': 900,
@@ -405,7 +405,7 @@ class Settings:
                                 'required_permissions': ROLE_PERMISSIONS[role],
                                 'recommended_permissions': OPTIONAL_PERMISSIONS.get(role, {}),
                                 'missing_recommended': recommended_permissions(role, row.get('permissions', {})) if matches else [],
-                                'reason': row.get('reason') if matches else None,
+                                'reason': lacks(missing) if status == 'missing_permissions' else row.get('reason') if matches else None,
                                 'observed_at': row.get('observed_at') if matches else None,
                                 'installation_url': row.get('installation_url') if matches else None,
                                 'app_slug': row.get('app_slug') if matches else None}
