@@ -13,7 +13,7 @@ from .types import RETURNS, Missing, Template
 DIRECTORY = Path(__file__).resolve().parents[1] / 'templates'
 CHECKOUT = '/work/repository'
 SERVICES = ('mongodb', 'postgres', 'redis')
-GETS = ('issues', 'work', 'change', 'findings', 'test_results')
+GETS = ('issues', 'work', 'change', 'findings', 'test_results', 'answers')
 PROVIDERS = ('claude', 'codex')  # Those that take instructions apart from the assignment.
 MAX_JOB = 300  # One or two sentences. Anything longer belongs in a field, a tool or a check.
 
@@ -141,9 +141,10 @@ def _planner(work, run, repository, issues):
                          for i in changed])
 
 
-def assignment(work, run, findings=(), test_results=(), templates=None, *, repository=None, issues=()):
+def assignment(work, run, findings=(), test_results=(), templates=None, *, repository=None, issues=(), answers=()):
     """The JSON a worker gets: the Work itself. `test_results` are Checks on the run's commit.
 
+    `answers` are (question, answer) pairs a person gave on this Work, newest last.
     A planner before any Work gets `repository`, as (id, full name), and its open `issues` instead.
     """
     template = _of(run, templates)
@@ -167,6 +168,8 @@ def assignment(work, run, findings=(), test_results=(), templates=None, *, repos
     if 'test_results' in gets and test_results:
         value['test_results'] = [dict(name=c.name, verdict=c.verdict, findings=[asdict(f) for f in c.findings])
                                  for c in test_results]
+    if 'answers' in gets and answers:
+        value['answers'] = [dict(question=question, answer=answer) for question, answer in answers]
     if 'work' in gets and 'mac' in work.needs:
         value['tested_separately'] = ['mac']
     if template.services:
@@ -175,13 +178,13 @@ def assignment(work, run, findings=(), test_results=(), templates=None, *, repos
     return value
 
 
-def launch(work, run, findings=(), test_results=(), templates=None, *, repository=None, issues=()):
+def launch(work, run, findings=(), test_results=(), templates=None, *, repository=None, issues=(), answers=()):
     """What the harness needs to run a template.
 
     The model sees `instructions` in its provider's instruction channel, `prompt` as input, and `result_schema`.
     """
     template = _of(run, templates)
-    given = assignment(work, run, findings, test_results, templates, repository=repository, issues=issues)
+    given = assignment(work, run, findings, test_results, templates, repository=repository, issues=issues, answers=answers)
     job = DIFFERENCE_JOB if template.returns == 'plan' and work is not None else template.job
     number, name = repository if work is None else (work.repository_id, work.repository)
     return dict(id=run.id, repo=name, repo_id=number, publisher='forge-' + template.name,

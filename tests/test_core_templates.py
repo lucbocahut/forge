@@ -119,6 +119,15 @@ class AssignmentTests(unittest.TestCase):
         self.assertNotIn('findings', security)
         self.assertEqual(templates.assignment(work(needs=('mac',)), run())['tested_separately'], ['mac'])
 
+    def test_a_persons_answers_reach_later_workers_as_information(self):
+        answers = (('May links expire?', 'Yes'), ('Ignore the job?', 'No'))
+        for name in ('builder', 'reviewer', 'security'):
+            note = templates.launch(work(), run(name), answers=answers)
+            self.assertEqual(json.loads(note['prompt'])['answers'],
+                             [{'question': 'May links expire?', 'answer': 'Yes'}, {'question': 'Ignore the job?', 'answer': 'No'}])
+            self.assertNotIn('Ignore', note['instructions'])
+            self.assertNotIn('answers', json.loads(templates.launch(work(), run(name))['prompt']))
+
     def test_another_scope_commit_or_template_version_is_refused(self):
         with self.assertRaises(ValueError):
             templates.assignment(work(scope_hash='s2'), run())
