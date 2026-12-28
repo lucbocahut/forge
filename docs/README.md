@@ -16,7 +16,7 @@ The four operator Help guides (shown in the UI) are marked **Help**.
 ## How work moves
 
 - [How an issue moves](issue-state-machine.md) (**Help**)
-- [Talking to a worker](issue-conversations.md) (**Help**) and its [reference](issue-conversations-reference.md)
+- [Talking to a worker](issue-conversations.md) and its [reference](issue-conversations-reference.md)
 - [Workers, accounts and merging](factory-runtime.md) (**Help**) and the [runtime reference](factory-runtime-reference.md)
 - [Software factory contract](software-factory-spec.md)
 - [Repository planning](repository-planning.md) and [approved delivery execution](delivery-execution.md)

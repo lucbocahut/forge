@@ -40,13 +40,13 @@ describe('useForgeApi', () => {
         _data: { ok: true, controls_token: 'private-token' } })
       window.history.replaceState(null, '', '/')
       const api = useForgeApi()
-      await api.get('/api/factory')
+      await api.get('/api/board')
       expect(store['forge-http-timings']!.value).toEqual([])
       window.history.replaceState(null, '', '/?timings=1')
-      await api.get('/api/factory?issue=private-repo:123')
+      await api.get('/api/board?work=private-work')
       expect(store['forge-http-timings']!.value).toHaveLength(1)
       const sample = store['forge-http-timings']!.value[0]
-      expect(sample).toEqual({ view: 'factory', source: 'browser', status: 200, fetchMs: expect.any(Number),
+      expect(sample).toEqual({ view: 'board', source: 'browser', status: 200, fetchMs: expect.any(Number),
         serverMs: { cache_miss: 20, request: 22 } })
       expect(JSON.stringify(sample)).not.toContain('private')
       expect(fetchRaw).toHaveBeenCalledTimes(2)
@@ -83,7 +83,7 @@ describe('useForgeApi', () => {
       fetchRaw.mockRejectedValue({ response: { status: 401, _data: { reason: 'Sign in again' } } })
       const first = useForgeApi(), second = useForgeApi()
       const results = await Promise.allSettled([
-        first.get('/api/factory'), second.get('/api/issues'), second.act('/api/settings/sync', {}),
+        first.get('/api/board'), second.get('/api/runtime'), second.act('/api/settings/sync', {}),
       ])
       expect(results.every(result => result.status === 'rejected')).toBe(true)
       expect(replace).toHaveBeenCalledExactlyOnceWith('/login')
@@ -118,7 +118,7 @@ describe('useForgeApi', () => {
     fetchRaw.mockResolvedValue({ headers: new Headers(), status: 200, ok: true, _data: { ok: true } })
     const spy = vi.spyOn(AbortSignal, 'timeout')
     const api = useForgeApi()
-    await api.get('/api/factory')
+    await api.get('/api/board')
     expect(spy).toHaveBeenCalledWith(15000)
     expect((fetchRaw.mock.calls[0] as any)[1].signal).toBeInstanceOf(AbortSignal)
     spy.mockRestore()
@@ -128,7 +128,7 @@ describe('useForgeApi', () => {
     fetchRaw.mockResolvedValue({ headers: new Headers(), status: 200, ok: true, _data: { ok: true } })
     const spy = vi.spyOn(AbortSignal, 'timeout')
     const api = useForgeApi()
-    await api.get('/api/issues?state=open', { timeout: 30000 })
+    await api.get('/api/runtime?state=open', { timeout: 30000 })
     expect(spy).toHaveBeenCalledWith(30000)
     spy.mockRestore()
   })
@@ -139,13 +139,13 @@ describe('useForgeApi', () => {
       .mockResolvedValueOnce({ status: 200, headers: new Headers(), _data: { ok: true } })
       .mockResolvedValueOnce({ status: 200, headers: new Headers({ etag: '"two"' }), _data: { ...payload, controls_token: 'second' } })
     const api = useForgeApi()
-    expect(await api.get('/api/factory')).toBe(payload)
+    expect(await api.get('/api/board')).toBe(payload)
     api.token.value = ''
-    expect(await api.get('/api/factory')).toBe(payload)
+    expect(await api.get('/api/board')).toBe(payload)
     expect(fetchRaw.mock.calls[1][1].headers['If-None-Match']).toBe('"one"')
     expect(api.token.value).toBe('first')
     await api.act('/api/repositories/disable', { repo_id: 1, revision: 'r' })
-    await api.get('/api/factory')
+    await api.get('/api/board')
     expect(fetchRaw.mock.calls[3][1].headers['If-None-Match']).toBeUndefined()
     expect(api.token.value).toBe('second')
   })

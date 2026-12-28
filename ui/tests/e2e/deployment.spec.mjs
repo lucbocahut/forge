@@ -14,18 +14,21 @@ async function waitForRequests(requests, match, timeout = 10000) {
   }
 }
 
+const hydrated = page => page.waitForFunction(() => document.querySelector('#__nuxt')?.__vue_app__?.config.globalProperties.$nuxt?.isHydrating === false)
 const posted = (path) => (entry) => entry.method === 'POST' && entry.path === path
 
 // End-to-end behaviour of deployment tracking: the Deployment card on
 // Settings · Repository setup (the strategist's proposal, the decision it
-// posts, and a confirmed profile with its observation), the Activity board's
-// deployed box, and the issue page's Deployment line.
+// posts, and a confirmed profile with its observation), and the recommended
+// permission on Settings · GitHub.
 export default async function (page, { base, scenario, requests }) {
   await scenario('deployment')
 
   // Proposed: what the strategist read, with the domain it found prefilled
   // and nothing saved yet.
   await page.goto(base + '/settings/repositories/1')
+  // A section opened before hydration does not load its content.
+  await hydrated(page)
   await page.locator('summary').filter({ hasText: 'More settings' }).click()
   await page.locator('summary').filter({ hasText: /^Deployment tracking/ }).click()
   await page.getByText('Inspection details', { exact: true }).click()
@@ -55,6 +58,7 @@ export default async function (page, { base, scenario, requests }) {
 
   // Confirmed: the profile as one line, and what Forge last observed.
   await page.goto(base + '/settings/repositories/2')
+  await hydrated(page)
   await page.locator('summary').filter({ hasText: 'More settings' }).click()
   await page.locator('summary').filter({ hasText: /^Deployment tracking/ }).click()
   await waitForText(page, 'Tracked')

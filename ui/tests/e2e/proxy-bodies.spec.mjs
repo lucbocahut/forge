@@ -33,5 +33,5 @@ export default async function (page, { base, scenario, requests }) {
     request.write('{')
     request.once('socket', socket => socket.once('connect', () => { request.destroy(); resolve() }))
   })
-  assert.equal((await fetch(base + '/api/factory')).status, 200)
+  assert.equal((await fetch(base + '/api/runtime')).status, 200)
 }
