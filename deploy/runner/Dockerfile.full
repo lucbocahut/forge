@@ -15,7 +15,8 @@ COPY --from=mongodb /usr/bin/mongod /usr/bin/mongod
 RUN mongod --version && npm install --global mongoose@9.10.2 \
     && ln -s /opt/forge/build_environment.py /usr/local/bin/forge-services \
     && sed -i '/^"\/sys\/fs\/cgroup" = "read"$/a "/sys/devices/system/cpu/possible" = "read"' /etc/codex/requirements.toml \
-    && touch /opt/forge/full-environment
+    && touch /opt/forge/full-environment \
+    && COREPACK_HOME=/opt/forge/corepack python3 /opt/forge/tools_manifest.py
 COPY --chmod=0644 deploy/runner/services-canary.cjs /opt/forge/services-canary.cjs
 LABEL org.forge.services="mongodb,postgres,redis"
 USER 1000:1000

@@ -222,8 +222,12 @@ def invoke(note, directory, env, result_schema, prompt, *, canary=None):
     # Scrub mode protects the launch directory's manifests, lockfiles, scripts
     # and node_modules/.bin. Keep that directory image-owned: repository code
     # executes only in the sandbox, with the checkout as an added working dir.
-    prompt = ('The assigned repository is ' + str(directory) + '. Run repository commands with '
-              'an explicit cd to that directory. The launch directory is trusted runner code.\n' + prompt)
+    # A template's assignment already names its checkout.
+    if 'template' in note:
+        args += ['--append-system-prompt', note['instructions']]
+    else:
+        prompt = ('The assigned repository is ' + str(directory) + '. Run repository commands with '
+                  'an explicit cd to that directory. The launch directory is trusted runner code.\n' + prompt)
     code, raw = collect(args, prompt, launch, env,
                         max_bytes=max(2*1024*1024, 2*RESULTS['result_limit'](note)+65536))
     events = []
@@ -258,7 +262,7 @@ def run(note, directory, env, result_schema):
     except (OSError, subprocess.SubprocessError):
         build['blocked'](note, 'Forge toolchain readiness failed before work started. Repair the runner image; the candidate PR was not changed.')
         return 125
-    prompt = json.dumps(note) + '\nReturn your result as the final structured response. The supervisor publishes it; do not write /work/result.json.'
+    prompt = RESULTS['worker_prompt'](note, '\nReturn your result as the final structured response. The supervisor publishes it; do not write /work/result.json.')
     result, _ = invoke(note, directory, env, result_schema, prompt)
     if result is None:
         return 1
