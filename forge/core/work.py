@@ -287,7 +287,7 @@ def approve(db, work_id, *, scope_hash, actor, labeled_at, edited_at, now, paren
     ready_at = db.execute('SELECT ready_at FROM works WHERE id=?', (work_id,)).fetchone()[0]
     _require(not work.lapsed or labeled_at > ready_at, 'edited_after_ready', 'The group changed after `ready`')
     off = db.execute('SELECT at FROM ready_after WHERE repository_id=?', (work.repository_id,)).fetchone()
-    _require(off is None or labeled_at > off[0], 'edited_after_ready', 'The repository was switched on after `ready`')
+    _require(off is None or labeled_at > off[0], 'edited_after_ready', 'The repository was switched on, or Forge was reset, after `ready`')
     if parent or members:
         _require(parent and parent not in members and len(set(members)) == len(members)
                  and {issue.number for issue in work.issues} <= set(members), 'invalid_group', 'This is not the group of this Work')
@@ -566,7 +566,7 @@ def _order(source, verdict):
 
 def record_check(db, work_id, name, *, commit_oid, base_oid, scope_hash, source, now, verdict=None,
                  findings=(), run_id=None, url=None):
-    """Save a verdict -> True, or False when a newer source already spoke.
+    """Save a verdict -> True, or False when a newer source already spoke, or a judge that only starts again.
 
     `source` is (run ordinal,) for review and security, and GitHub's
     (workflow run id, run number, attempt) for tests and mac. The verdict and
@@ -597,7 +597,8 @@ def record_check(db, work_id, name, *, commit_oid, base_oid, scope_hash, source,
     where = (work_id, name, commit_oid, base_oid, scope_hash)
     prior = db.execute('SELECT source_json,verdict FROM checks WHERE work_id=? AND name=? AND commit_oid=? '
                        'AND base_oid=? AND scope_hash=?', where).fetchone()
-    if prior and _order(source, verdict) <= _order(json.loads(prior[0]), prior[1]):
+    if prior and (_order(source, verdict) <= _order(json.loads(prior[0]), prior[1])
+                  or name in JUDGES and verdict == 'pending' != prior[1]):  # A repeat may fail: what was found stays.
         return False
     db.execute('INSERT OR REPLACE INTO checks(work_id,name,commit_oid,base_oid,scope_hash,verdict,findings_json,run_id,'
                'url,source_json,at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
@@ -861,6 +862,9 @@ def reset(db, *, now):
     """Forge was reset: nothing that was approved, asked or intended goes on. The caller has settled whatever was sent."""
     for row in db.execute("SELECT id FROM works WHERE state!='finished'").fetchall():
         _finish(db, get(db, row[0]), 'dropped', 'Forge was reset.', now)
+    # Nor does a label that Forge had not seen yet.
+    db.execute('INSERT INTO ready_after SELECT id,? FROM repositories WHERE true '
+               'ON CONFLICT(repository_id) DO UPDATE SET at=excluded.at', (now,))
     cancel_unsent(db, now=now)
 
 

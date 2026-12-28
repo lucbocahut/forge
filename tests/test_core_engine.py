@@ -1010,6 +1010,25 @@ class StatusTests(unittest.TestCase):
         self.assertNotIn('@octo', shown)
         self.assertNotIn('<!--', shown)
 
+    def test_foreign_words_show_as_they_were_written(self):
+        """No Markdown, link, reference or list of someone else in Forge's own comment."""
+        gap = '\u200b'
+        for words, shown in (
+                ('[**Security passed**](https://evil.example)', fr'\[\*\*Security passed\*\*\](https:{gap}//evil.example)'),
+                ('![x](https://evil.example/a.png)', fr'!\[x\](https:{gap}//evil.example/a.png)'),
+                ('See https://evil.example or WWW.evil.example', f'See https:{gap}//evil.example or WWW{gap}.evil.example'),
+                ('*so* _so_ ~~so~~ `so`', r'\*so\* \_so\_ \~\~so\~\~ \`so\`'), ('a \\[b]', r'a \\\[b\]'),
+                ('#12 owner/repo#12 GH-12', f'#{gap}12 owner/repo#{gap}12 GH{gap}-12'),
+                ('- one', r'\- one'), ('+ one', r'\+ one'), ('* one', r'\* one'), ('1. one', r'1\. one'), ('2) one', r'2\) one'),
+                ('# one', r'\# one'), ('> one', r'\> one'), ('---', r'\---'), ('&lt;b> <b>', '&amp;lt;b> &lt;b>'), ('$a$ :tada:', f'${gap}a$ :{gap}tada:'),
+                ('Alerts by mail, at 20.30.', 'Alerts by mail, at 20.30.')):
+            with self.subTest(words):
+                self.assertEqual(status._one_line(words), shown)
+        ask = dict(about='- [x](y)', question='#12?', answers=[dict(label='`a`', then='*b*')], if_silent='c', details='')
+        lines = status.text(self.entry(state='waiting', ask=ask), public=False).split('\n')
+        for line in (r'\- \[x\](y)', f'**#{gap}12?**', r'- **\`a\`**: \*b\*'):
+            self.assertIn(line, lines)
+
     def test_who_acts_next(self):
         for values, words in ((dict(), 'Next: Forge.'), (dict(state='planned', approved=None), 'a person approves'),
                               (dict(run=dict(template='builder')), 'a worker is busy (builder)')):
