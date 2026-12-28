@@ -84,7 +84,7 @@ class PublishTests(CoreCase):
 
         def open_it(method, path):
             if path.startswith('/pulls?') and branch in self.hub.refs and not self.hub.pull:
-                self.hub.call(None, None, 'POST', '/pulls', dict(body='Mine', head=branch))
+                self.hub.call('controller', None, 'POST', '/pulls', dict(body='Mine', head=branch))
                 self.hub.pull['user'] = {'id': 9, 'login': 'octo', 'type': 'User'}
         self.hub.on_call = open_it
         self.assertIsInstance(self.push(run.id), dict)

@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 from urllib.parse import unquote
 
+from forge.app_access import RANK, ROLE_PERMISSIONS
 from forge.core import templates, work as works
 from forge.core.containers import Containers
 from forge.core.engine import Engine
@@ -26,6 +27,7 @@ from forge.factory.github import COMPARISONS, GitHub, GitHubUnavailable
 from forge.factory.runner import ContainerRunner
 from forge.factory.source_inputs import digest
 from forge.factory.source_preparation import SourcePreparation
+from forge.mirror import git_store
 from forge.mirror.git_store import GitStore, environment, run_git
 from tests.test_mirror_service import no_credentials
 from tests.test_source_preparation import Access, Settings
@@ -122,6 +124,12 @@ class Docker(BoundaryEngine):
         return None
 
 
+# The first part of a path -> the permission GitHub asks for it.
+NEEDS = {'': 'metadata', 'collaborators': 'metadata', 'issues': 'issues', 'labels': 'issues', 'pulls': 'pull_requests',
+         'check-runs': 'checks', 'check-suites': 'checks', 'actions': 'actions',
+         **dict.fromkeys(('git', 'contents', 'compare', 'commits', 'branches'), 'contents')}
+
+
 class Hub(GitHub):
     """The kept GitHub client over a repository whose commits are real git objects."""
 
@@ -133,6 +141,7 @@ class Hub(GitHub):
         self.actions, self.labels, self.groups, self.writers = [], {}, {}, {'octo'}
         self.writes, self.lose, self.refuse, self.on_call = [], set(), {}, lambda method, path: None
         self.private, self.mergeable = True, True
+        self.has_workflows, self.workflow = lambda oid: True, True  # A .github/workflows folder on a commit, and ci.yml.
         self.client = SimpleNamespace(jwt=lambda connection: 'app', request=lambda method, path, token: {
             'id': 43, 'app_id': 42, 'permissions': {'contents': 'write', 'pull_requests': 'write'}})
 
@@ -183,7 +192,15 @@ class Hub(GitHub):
         except Exception:
             return {'status': 'diverged'}
 
+    def _permitted(self, role, method, path):
+        """GitHub's 403 when the role lacks what this request needs, also when the caller asks for it as an extra."""
+        parts = path.split('?')[0].split('/')
+        area = {'/check-runs': 'checks', '/merge': 'contents'}.get('/' + parts[-1]) or NEEDS[parts[1] if path else '']
+        if RANK[{'metadata': 'read', **ROLE_PERMISSIONS[role]}.get(area, 'none')] < RANK['read' if method == 'GET' else 'write']:
+            raise GitHubUnavailable(f'{role} may not {method} {path}', status=403)
+
     def call(self, role, item, method, path, payload=None, *, extra=None):
+        self._permitted(role, method, path)
         self.on_call(method, path)
         if method != 'GET':
             self.writes.append((method, path, payload))
@@ -234,7 +251,13 @@ class Hub(GitHub):
         if plain.startswith('/check-suites/'):
             return {'id': 5, 'app': {'id': 15368}, 'head_sha': self.actions[-1]['head_sha']}
         if plain.startswith('/actions/workflows/'):
+            if not self.workflow:
+                raise GitHubUnavailable('missing', status=404)
             return {'id': 77}
+        if plain == '/contents/.github/workflows':
+            if not self.has_workflows(path.split('?ref=')[1]):
+                raise GitHubUnavailable('missing', status=404)
+            return [{'name': 'ci.yml'}]
         if plain.startswith('/contents/'):
             return {'sha': 'd' * 40}
         if plain == '/actions/runs':
@@ -281,6 +304,7 @@ class Hub(GitHub):
         self.pull.update(merged=True, state='closed', merge_commit_sha='c' * 40, merged_by={'login': login, 'type': kind})
 
     def graphql(self, role, item, query, variables, *, extra=None):
+        self._permitted(role, *(('POST', '/git/refs') if query.startswith('mutation') else ('GET', '/issues')))
         if 'IssueReadyApproval' in query:
             number = int(variables['id'][2:])
             row, label = self.issue_rows[number], self.labels[number]
@@ -319,11 +343,22 @@ class CoreCase(unittest.TestCase):
         (self.root / 'registry/socket').mkdir(mode=0o700, parents=True)
         self.store = CoreStore.create(self.root / 'database')
         self.now = 1767400000.0
+        self.own_tests = dict(result='passed', what='SECRET npm test ran and passed.')
         self.clock = lambda: self.now
         with self.store.write() as db:
             db.execute('INSERT INTO repositories VALUES(?,?,1)', (REPO, NAME))
         COMPARISONS.clear()
-        cache = GitStore(self.root / 'cache', credentials=no_credentials)
+        # Its clock is the real one: it would soon ask the real GitHub.
+        cache = GitStore(self.root / 'cache', credentials=no_credentials, refresh_seconds=float('inf'))
+        asked, spool = [], git_store.spool_git
+        self.addCleanup(lambda: self.assertEqual(asked, [], 'A test went to the network'))
+
+        def offline(args, **values):
+            if any('://' in str(arg) for arg in args):
+                asked.append(args)
+                raise AssertionError('A test went to the network')
+            return spool(args, **values)
+        stack.enter_context(mock.patch.object(git_store, 'spool_git', offline))
         self.git = ['--git-dir', str(cache.path(REPO))]
         run_git(['init', '--bare', str(cache.path(REPO))])
         self.base = self.commit(None, 'first')
@@ -401,6 +436,8 @@ class CoreCase(unittest.TestCase):
 
     def finish(self, run, returns, payload=None, *, status='ok', files=(), **form):
         """The worker of this Run ends with a form, as the harness would leave it."""
+        if returns == 'verdict' and payload and self.own_tests and self.work().github_tests == 0:
+            payload = {**payload, 'own_tests': self.own_tests}
         code = 0 if status == 'ok' else 1
         self.worker()['State'].update(Status='exited', Running=False, ExitCode=code, FinishedAt='1970-01-01T00:30:00Z')
         envelope = dict(version=1, attempt=run.id, harness_status=status, exit_code=code)

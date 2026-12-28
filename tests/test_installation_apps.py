@@ -71,7 +71,7 @@ class RoleHandoffTests(unittest.TestCase):
     def test_owner_id_and_role_binding_cannot_be_substituted(self):
         state = self.token(self.begin())
         self.app['owner'] = {**self.owner, 'id': 100}
-        with self.assertRaisesRegex(ValueError, 'owner or role'): self.handoff.callback(state, 'code', 7)
+        with self.assertRaisesRegex(ValueError, 'owner differs'): self.handoff.callback(state, 'code', 7)
         self.assertEqual(self.setup.read()['apps'], {})
         # A failed conversion was consumed; an old code is not retried.
         with self.assertRaises(ValueError): self.handoff.callback(state, 'code', 7)

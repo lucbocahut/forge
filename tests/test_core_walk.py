@@ -30,6 +30,8 @@ class WalkTests(CoreCase):
         self.random, self.armed, self.deaths, self.wrong, self.truth = random.Random(seed), False, 0, [], {}
         self.count, self.problems, self.by_hand, self.stories, self.kept = 0, 0, False, 0, None
         self.next = recovery.after
+        self.tested = seed % 2 == 1  # In every other life GitHub runs no tests for the project.
+        self.hub.has_workflows = lambda oid: self.tested
         for owner, name in ((self.docker, 'run'), (self.hub, 'call')):
             setattr(owner, name, self.mortal(getattr(owner, name), name == 'call'))
         write = self.store.write
@@ -66,7 +68,7 @@ class WalkTests(CoreCase):
         work = self.work()
         exact = (payload['sha'], self.hub.refs['main'], work.scope_hash)
         for name, key in (('tests', payload['sha']), ('review', exact), ('security', exact)):
-            if self.truth.get((name, key)) != 'pass':
+            if self.truth.get((name, key)) != ('pass' if name != 'tests' or self.tested else 'none'):
                 self.wrong.append(f'merged without {name}')
         if self.hub.issue_rows[1]['body'] not in (work.issues[0].body, self.kept):
             self.wrong.append('merged a request that was edited')
@@ -97,8 +99,9 @@ class WalkTests(CoreCase):
         if work.pull_number and self.hub.pull['head']['ref'] in self.hub.refs:
             head = self.hub.refs[self.hub.pull['head']['ref']]
             if ('tests', head) not in self.truth and work.head_oid == head and self.pick(True, False):
-                self.truth['tests', head] = verdict = self.pick('pass', 'pass', 'pass', 'changes')
-                self.ran('success' if verdict == 'pass' else 'failure')
+                self.truth['tests', head] = verdict = self.pick('pass', 'pass', 'pass', 'changes') if self.tested else 'none'
+                if self.tested:
+                    self.ran('success' if verdict == 'pass' else 'failure')
                 self.hub.mergeable = True  # A new version has no conflict yet.
         if work.state == 'waiting':
             self.answer(work)

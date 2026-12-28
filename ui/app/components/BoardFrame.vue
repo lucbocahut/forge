@@ -11,7 +11,9 @@ const group = computed(() => props.work.issues.length !== 1)
 const named = computed(() => group.value || props.work.goal !== props.work.issues[0]!.title)
 const APPROVED = { ready: 'ready', board: 'approved', setup: 'approved at setup' }
 const unapproved = computed(() => props.work.state === 'planned' && !props.work.approved)
-const marks = computed(() => props.work.pull_url && props.work.state !== 'finished'
+const checked = computed(() => !!props.work.pull_url && props.work.state !== 'finished')
+const untested = computed(() => checked.value && !props.work.checks.tests && !!props.work.tests_note)
+const marks = computed(() => checked.value
   ? (Object.entries(props.work.checks) as [CheckName, Verdict | null][]).filter((entry): entry is [CheckName, Verdict] => !!entry[1])
   : [])
 const line = computed(() => {
@@ -60,7 +62,7 @@ function minutes(run: BoardRun) {
 
     <component
       :is="inside ? 'button' : 'div'"
-      v-if="line || work.problem || marks.length || inside"
+      v-if="line || work.problem || marks.length || untested || inside"
       :type="inside ? 'button' : undefined"
       :aria-expanded="inside ? open : undefined"
       data-frame-line
@@ -71,18 +73,20 @@ function minutes(run: BoardRun) {
       <span class="min-w-0 flex-1">
         <span v-if="work.problem" class="block font-semibold text-amber-200">Forge is fixing this</span>
         <span v-if="line" class="block text-default">{{ line }}</span>
-        <span v-if="marks.length" class="flex flex-wrap gap-x-2.5">
+        <span v-if="marks.length || untested" class="flex flex-wrap gap-x-2.5">
+          <span v-if="untested" data-untested>no tests on GitHub</span>
           <span v-for="[name, verdict] in marks" :key="name" :data-check="name" :data-verdict="verdict" class="inline-flex items-center gap-1 whitespace-nowrap">
             {{ name }}<UIcon :name="ICONS[verdict].icon" class="size-3.5" :class="ICONS[verdict].color" aria-hidden="true" /><span class="sr-only">{{ VERDICT_WORDS[verdict] }}</span>
           </span>
         </span>
-        <span v-if="!line && !work.problem && !marks.length" class="block">Runs</span>
+        <span v-if="!line && !work.problem && !marks.length && !untested" class="block">Runs</span>
       </span>
       <UIcon v-if="inside" name="i-lucide-chevron-down" class="size-4 shrink-0 motion-safe:transition-transform" :class="open && 'rotate-180'" aria-hidden="true" />
     </component>
 
     <div v-if="open && inside" data-frame-inside class="px-1 pb-1.5 text-[13px] text-muted">
       <p v-if="work.problem" class="mb-1.5">{{ work.problem }}</p>
+      <p v-if="!work.checks.tests && work.tests_note" data-tests-note class="mb-1.5 [overflow-wrap:anywhere]">{{ work.tests_note }}</p>
       <ol v-if="work.runs.length" aria-label="Runs">
         <li v-for="run in work.runs" :key="run.template + run.ordinal + run.started_at" class="flex justify-between gap-2 py-0.5">
           <span>{{ runName(run) }}</span><span class="text-right tabular-nums">{{ [run.ending, minutes(run)].filter(Boolean).join(' · ') }}</span>

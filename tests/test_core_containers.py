@@ -524,7 +524,7 @@ class ContainerTests(CoreCase):
         self.containers.step(run.id)
         ref = self.sql('SELECT log_ref FROM runs WHERE id=?', run.id)[0][0]
         self.assertEqual(self.containers.captures.capture(ref), dict(
-            result=asdict(self.last().result) | {key: [] for key in ('missing', 'findings', 'works')}, stopped=None, bundle=None,
+            result=asdict(self.last().result) | {key: [] for key in ('missing', 'findings', 'works', 'own_tests')}, stopped=None, bundle=None,
             facts=dict(started_at=1200, finished_at=1800, exit_code=0, oom_killed=False, harness_status='ok', provider='claude',
                        model=None, result_bytes=mock.ANY, log_bytes=len('copied source'))))
         run = self.begin('security', provider='claude')

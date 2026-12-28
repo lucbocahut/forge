@@ -23,6 +23,10 @@ export default async function (page, { base, scenario, requests }) {
     const small = await page.locator('[data-place]').evaluateAll(places => places.flatMap(place => [...place.querySelectorAll('a,button,summary')])
       .filter(control => control.getBoundingClientRect().height < 44).map(control => control.textContent))
     assert.deepEqual(small, [], 'every control is at least 44px high')
+    // Where GitHub runs no tests the closed frame says so, on one line.
+    const untested = page.locator('[data-untested]').first()
+    assert.equal(await untested.innerText(), 'no tests on GitHub')
+    assert.ok((await untested.boundingBox()).height < 24, `the note about tests wraps at ${width}`)
     // The longest question Forge may ask is drawn whole, outside Details.
     const whole = await page.locator('[data-question]').evaluate(element => {
       const asked = element.textContent

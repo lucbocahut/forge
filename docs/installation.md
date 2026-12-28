@@ -22,6 +22,12 @@ which can only be installed on its owner's account. Private repositories on
 GitHub Free can use Forge without enabling branch protection. The supervisor
 enforces Forge's Review, Audit, CI and approval checks before its own merges.
 
+The App needs these repository permissions: Contents, Issues, Pull requests and Checks
+(read and write), Administration and Actions (read). Forge reads the results of your
+tests through Actions. It does not work on a repository while one of them is missing.
+An App from before Actions was required needs it added in its settings on GitHub, and
+the new permission accepted for each installation. Then choose **Refresh access** in Settings.
+
 Preflight reports progress while checking each repository and the host. If it
 finds a prerequisite to fix, it stops before installation starts. To change the
 saved choices or select a newer Forge release at this point, run
@@ -257,7 +263,8 @@ left, and run:
 bin/forge update --switch-store
 ```
 
-This stops the services, saves a verified private backup in `backups/`, copies
+If the GitHub App was last seen without a permission that the new version needs, or
+Forge does not know its permissions, this says so and changes nothing. Otherwise it stops the services, saves a verified private backup in `backups/`, copies
 settings, accounts and sign-in to a new store, selects it, and then updates the host
 and starts the services. It fetches nothing, and the old store is only read. After
 any interruption, run the same command again.

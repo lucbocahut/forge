@@ -4,7 +4,7 @@ A projection and nothing more. Every value is a field of one of the three, so
 the board can never say something the store does not hold.
 """
 from .plain import clean
-from .work import LAPSED, standing
+from .work import LAPSED, TO_MERGE, standing, tests_note
 
 
 def board(snapshot):
@@ -31,8 +31,9 @@ def _work(work, snapshot):
         'runs': [{'template': run.template, 'ordinal': nth[run.id], 'ending': run.ending,
                   'started_at': run.started_at, 'ended_at': run.ended_at} for run in runs],
         'checks': _checks(work, snapshot.checks),
-        'why': LAPSED if work.lapsed else None,
-        'problem': work.problem and clean(work.problem),
+        'tests_note': tests_note(work, snapshot.checks),  # In the place of `tests` where GitHub runs none.
+        'why': LAPSED if work.lapsed else TO_MERGE if work.problem == TO_MERGE else None,
+        'problem': clean(work.problem) if work.problem and work.problem != TO_MERGE else None,
         'ask': work.ask and _ask(work.ask),
         'pull_url': f'{page}/pull/{work.pull_number}' if work.pull_number else None,
         'outcome': work.outcome,

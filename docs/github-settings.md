@@ -55,6 +55,7 @@ The one App has these repository grants; Metadata read is implicit:
 | Pull requests | Read & write |
 | Checks | Read & write |
 | Administration | Read |
+| Actions | Read |
 | Workflows | Write only when selected repository policy requires it |
 
 Administration write is not requested. Repository rules are observed read-only.
@@ -101,6 +102,7 @@ Their role grants are:
 | Pull requests | Read & write | Read & write | Read & write | Read & write |
 | Checks | None | Read & write | Read & write | Read & write |
 | Administration | None | None | None | Read |
+| Actions | None | None | None | Read |
 
 For such a factory, grant each configured App access to the same repositories,
 then refresh access in Forge. The separate sign-in App identifies operators.
@@ -187,7 +189,7 @@ The controller and resettable runners are implemented in `forge/factory`; see
 [factory runtime](factory-runtime.md) for image/native-sandbox provisioning, the
 three-failure budget and approval enforcement. Controller
 App permissions now also include **Administration: read** for branch-protection
-verification. This does not grant administration writes.
+verification, and **Actions: read** for the results of the tests. Neither grants writes.
 
 For repositories across accounts, configure the Forge App for installation on the
 relevant accounts and install it on each account. A legacy factory must install

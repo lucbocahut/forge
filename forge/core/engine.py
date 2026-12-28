@@ -29,7 +29,8 @@ KEPT_PROBLEMS = ('foreign-merge:', 'asks:', 'repeats:', 'undescribed-risk:', 'le
 SAME_ERROR_TIMES = 3
 NOT_YET = 'GitHub does not show yet that this can be merged.'
 # The first word of a WaitNext that may not last. The others are for a person, or have a deadline of their own.
-WAITS = {'check': 'A check on GitHub is not finished after half an hour.', 'verdict': 'The answer of a check was not saved.'}
+WAITS = {'check': 'A check on GitHub is not finished after half an hour.', 'verdict': 'The answer of a check was not saved.',
+         'publish': 'The finished change was not put on GitHub.', 'merge': NOT_YET}
 # The outside world gave no clear answer. Nothing is concluded; the next pass looks again.
 UNCLEAR = (GitHubUnavailable, RequestBudgetExhausted, RunnerError, MirrorError, BlockingIOError)
 
@@ -122,7 +123,7 @@ class Engine:
     def tick(self):
         of = {run.id: run.work_id for run in self._snapshot().runs}
         for run_id in self.containers.held():
-            self._try(run_id, self._step, run_id, holds=lambda work: work.id == of.get(run_id))
+            self._try(run_id, self._step, run_id, of.get(run_id), holds=lambda work: work.id == of.get(run_id))
         with self.store.read_snapshot() as db:
             repositories = [dict(repo_id=row['id'], repo=row['full_name']) for row in
                             db.execute('SELECT id,full_name FROM repositories WHERE enabled=1 ORDER BY id')]
@@ -139,8 +140,12 @@ class Engine:
         for work_id in self.effects.left() if self.mode() != 'paused' else ():
             self._try('settle:' + work_id, self.effects.settle_left, work_id, holds=lambda other: other.id == work_id)
 
-    def _step(self, run_id):
-        waiting = self.mode() != 'running' and self.containers.job(run_id)['state'] == 'starting'
+    def _step(self, run_id, work_id):
+        starting = self.containers.job(run_id)['state'] == 'starting'
+        waiting = starting and self.mode() != 'running'
+        if starting and work_id:  # With a problem nothing starts. `advance` shows its own wait again if this does not help.
+            with self.store.write() as db:
+                works.clear_problem(db, 'wait:' + work_id)
         # Nothing may start now, and a Run that waits for its start would hold up the drain.
         self.containers.step(run_id, stop='Forge starts nothing now.' if waiting else None)
 
@@ -216,6 +221,8 @@ class Engine:
         if repository.get('id') != item['repo_id'] or not repository.get('default_branch'):
             raise GitHubUnavailable('The repository could not be read')
         self.repositories[item['repo_id']] = repository
+        self._try(item['repo'] + ' tests', self._know_tests, item, None, repository['default_branch'],
+                  holds=lambda work: work.repository_id == item['repo_id'])
         mine = [w for w in self._snapshot().works if w.repository_id == item['repo_id'] and w.state != 'finished']
         for work in mine:
             if not self._try('issues:' + work.id, self._observe, item, work, holds=lambda other: other.id == work.id):
@@ -228,6 +235,22 @@ class Engine:
                 self._try(f"{item['repo']}#{issue['number']}", self._consider, item, issue, repository['default_branch'],
                           holds=lambda work: work.repository_id == item['repo_id'] and (
                               work.parent_number == issue['number'] or issue['number'] in {i.number for i in work.issues}))
+
+    def _know_tests(self, item, oid, branch=None):
+        """Whether GitHub runs tests here. After a no every newer commit is looked at.
+        Only the tip of the default `branch` can say no; any other base, given as `oid`, only yes."""
+        with self.store.read_snapshot() as db:
+            known, switched = works.github_tests(db, item['repo_id']), works.switched_at(db, item['repo_id'])
+        if known and known['present']:
+            return
+        oid = oid or observe.base_tip(self.github, item, branch)
+        if known is None or known['commit_oid'] != oid:
+            present = observe.has_workflows(self.github, item, oid)
+            if not present and branch is None:
+                return
+            with self.store.write() as db:
+                if works.switched_at(db, item['repo_id']) == switched:  # Else a person cleared it since: read it anew.
+                    works.know_github_tests(db, item['repo_id'], present=present, commit_oid=oid)
 
     def _observe(self, item, work):
         # A merge closes the issues too, so the pull request is read before them.
@@ -324,6 +347,8 @@ class Engine:
             self.containers.step(live.id, stop='Something else comes first.')
             return
         word = step.why.split(' ')[0] if isinstance(step, WaitNext) else None
+        if word == 'worker' and live and live.state == 'starting':
+            raise Waiting('The worker for this work cannot start yet. Forge keeps trying.')
         if word in WAITS:
             raise Waiting(WAITS[word])
         if word == 'provider':
@@ -369,6 +394,8 @@ class Engine:
             self._problem(work.id, ProblemNext('pull:' + work.id, 'The pull request was closed or changed by someone else.'))
             return False
         tip = observe.base_tip(self.github, item, work.base_branch)
+        self._know_tests(item, tip)
+        work = self._read(work.id)[0]
         if tip != work.base_oid and not works.changed_issues(work):
             with self.store.write() as db:
                 works.published(db, work.id, version=work.version, branch=work.branch, pull_number=work.pull_number,
@@ -382,11 +409,12 @@ class Engine:
 
     def _read_checks(self, item, work, pr):
         """Save what GitHub's own checks say -> the first problem among them or None, and whether all of them show a pass."""
-        readings = []
-        if pr.get('mergeable') is not False:  # With a conflict GitHub runs no checks, and old ones say nothing.
+        readings, needed = [], set(work.required) - set(works.JUDGES)
+        if needed and pr.get('mergeable') is not False:  # With a conflict GitHub runs no checks, and old ones say nothing.
             found = observe.workflow_runs(self.github, item, work)
-            file = self.workflow(work.repository_id)
-            readings = [observe.tests(self.github, item, work, found, file, self._workflow_id(item, file), self.clock())]
+            if 'tests' in needed:
+                file = self.workflow(work.repository_id)
+                readings.append(observe.tests(self.github, item, work, found, file, self._workflow_id(item, file), self.clock()))
             if 'mac' in work.needs and self.github.contains(item, work.base_oid, work.head_oid):
                 readings.append(observe.mac_build(
                     self.github, item, work, found, self._workflow_id(item, observe.mac.WORKFLOW),
@@ -401,7 +429,7 @@ class Engine:
                                        findings=check.findings, url=check.url, now=self.clock())
         passed = {r.check.name for r in readings if r.check.source and r.check.verdict == 'pass' and not r.problem}
         return (next((reading.problem for reading in readings if reading.problem), None),
-                set(works.required_checks(work.needs)) - set(works.JUDGES) <= passed)
+                needed <= passed)
 
     def _workflow_id(self, item, workflow):
         """GitHub's number for this file, read once and kept: a later file of the same name is another workflow."""
@@ -433,11 +461,13 @@ class Engine:
         # Nothing a worker wrote: the repository may be public, now or later. Its summary is on the board.
         result = self.effects.publish(build.id, dict(
             pr_title=work.goal[:200], commit_message=work.goal[:200],
-            pr_body=f'{work.goal}\n\nForge built this and checks it before it is merged.\n'))
+            pr_body=f'{status.literal(work.goal)}\n\nForge built this and checks it before it is merged.\n'))
         if isinstance(result, dict):
             code = str(result.get('code'))
             LOG.warning('Publishing %s stopped: %s', work.id, code if re.fullmatch('[a-z_]{1,64}', code) else 'unknown')
             self._problem(work.id, ProblemNext('publish:' + work.id, 'The finished change could not be put on GitHub.'))
+        if result == 'pending':
+            raise Waiting('The finished change cannot be put on GitHub yet. Forge keeps trying.')
         return result == 'published'
 
     def settle(self, db, run_id, now):
@@ -483,6 +513,8 @@ class Engine:
             if template.returns == 'change' and work.head_oid and not self.github.contains(item, base, work.head_oid):
                 note = observe.merge_base(work, base)
                 findings = (note, *(f for f in findings if f != note))
+        self._know_tests(item, base)
+        work = self._read(work.id)[0]
         try:
             run = self._save_run(work, template, entry, base, slot, checks, findings, conflict)
         except StoreError as error:
@@ -533,7 +565,7 @@ class Engine:
         if not self._automatic(work.repository_id):
             if not self.effects.summarize(work.id, lambda: self._look_again(work.id)):
                 raise Waiting(NOT_YET)
-            return
+            raise Waiting(works.TO_MERGE)
         result = self.effects.merge(work.id, lambda: self._look_again(work.id))
         if result in ('waiting', 'changed'):
             raise Waiting(NOT_YET)

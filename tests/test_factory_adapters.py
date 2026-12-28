@@ -72,9 +72,18 @@ class AdapterTests(unittest.TestCase):
             body = client.request.call_args.args[-1]
             self.assertEqual(body['repository_ids'], [71])
             self.assertEqual(set(body['permissions'].values()), {'read'})
+            self.assertNotIn('actions', body['permissions'])
         github.token('build', 71, worker=True); github.token('build', 71, worker=True)
         self.assertEqual(client.request.call_count, 5)
         self.assertNotIn('administration', client.request.call_args.args[-1]['permissions'])
+
+    def test_only_the_controller_reads_actions(self):
+        github, client, _ = self.github()
+        for role, options in (('build', {}), ('review', {}), ('audit', {}), ('recovery', {}),
+                              ('controller', {'read_only': True})):
+            with self.subTest(role=role, **options):
+                github.token(role, 71, **options)
+                self.assertNotIn('actions', client.request.call_args.args[-1]['permissions'])
 
     def test_managed_children_cannot_mint_publication_credentials(self):
         github, client, _ = self.github()
@@ -89,6 +98,7 @@ class AdapterTests(unittest.TestCase):
         github, client, _ = self.github(); github.token('controller', 71)
         permissions = client.request.call_args.args[-1]['permissions']
         self.assertEqual(permissions['administration'], 'read')
+        self.assertEqual(permissions['actions'], 'read')
         # A live installation without the new grant must keep minting controller tokens.
         self.assertNotIn('deployments', permissions)
         self.assertEqual({k for k, v in permissions.items() if v != 'read'},

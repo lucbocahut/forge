@@ -161,9 +161,10 @@ def make_backup(root, backup):
     check(True, f'a verified backup of {len(switch.verify(backup))} files was made')
     try:
         switch.check_free(root)
+        switch.check_granted(root)
     except StoreError as error:
         check(False, f'the switch will refuse: {error}')
-    check(True, 'there is room for the new store')
+    check(True, 'there is room for the new store, and the GitHub App has the permissions it needs')
 
 
 def rehearse(root, backup, old_source):

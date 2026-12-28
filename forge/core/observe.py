@@ -8,7 +8,6 @@ from . import mac
 from .people import Actor, is_person
 from .types import Check, Finding, ProblemNext
 
-READ_ACTIONS = {'actions': 'read'}
 LATE = 30 * 60           # Seconds a workflow may take to appear for a new head.
 
 GROUP = '''query IssueGroup($id: ID!) { node(id: $id) { ... on Issue {
@@ -108,8 +107,25 @@ def base_tip(github, item, branch):
     return oid
 
 
+def has_workflows(github, item, oid):
+    """Whether this commit has a .github/workflows folder. Only a 404 for the folder of a commit that
+    can be read before and after it says no: GitHub also answers 404 while access is gone."""
+    def readable():
+        if _get(github, item, '/git/commits/' + oid).get('sha') != oid:
+            raise GitHubUnavailable('The commit could not be read')
+    readable()
+    try:
+        _get(github, item, '/contents/.github/workflows?ref=' + oid)
+    except GitHubUnavailable as error:
+        if error.status != 404:
+            raise
+        readable()
+        return False
+    return True
+
+
 def _get(github, item, path):
-    return github.call('controller', item, 'GET', path, extra=READ_ACTIONS)
+    return github.call('controller', item, 'GET', path)
 
 
 def workflow_id(github, item, workflow):
@@ -147,12 +163,13 @@ def tests(github, item, work, runs, workflow, workflow_id, now):
         return mac.Reading(check, ProblemNext(problem, text) if problem else None)
 
     name = workflow.rsplit('/', 1)[1]
+    gone = ' If you removed all workflows of this project on purpose, switch it off and on again in Settings.'
     if workflow_id is None:
-        return reading('pending', (), 'tests-missing', f'This project has no workflow {name} that runs its tests.')
+        return reading('pending', (), 'tests-missing', f'This project has no workflow {name} that runs its tests.' + gone)
     if run is None:
         if now - work.moved_at < LATE:
             return reading('pending')
-        return reading('pending', (), 'tests-not-started', f'GitHub did not start the tests in {name}.')
+        return reading('pending', (), 'tests-not-started', f'GitHub did not start the tests in {name}.' + gone)
     if ((_suite(github, item, run).get('app') or {}).get('id')) != mac.GITHUB_ACTIONS_APP:
         return reading('pending', (), 'tests-other-app', 'The test result did not come from GitHub Actions.')
     if run.get('status') != 'completed':

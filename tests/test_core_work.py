@@ -7,8 +7,11 @@ import tempfile
 import unittest
 
 from forge.core import setup_issue, types as t, work
+from forge.core.board import board
 from forge.core.people import Actor
+from forge.core.recovery import after
 from forge.core.store import CoreStore
+from forge.core.types import WaitNext
 from forge.store.canonical import _json
 from forge.store.db import StoreError
 
@@ -76,8 +79,8 @@ class WorkTests(unittest.TestCase):
             self.sql(statement, *values)
 
     def propose(self, *numbers, **values):
-        return self.do(work.propose, repository_id=REPO, issues=[(n, f'Title {n}', f'Body {n}') for n in numbers or (1,)],
-                       **{**dict(goal='Alerts work', done_when=['An alert arrives'], risk='normal', needs=[],
+        return self.do(work.propose, issues=[(n, f'Title {n}', f'Body {n}') for n in numbers or (1,)],
+                       **{**dict(repository_id=REPO, goal='Alerts work', done_when=['An alert arrives'], risk='normal', needs=[],
                                  base_branch='main'), **values})
 
     def label(self, key, **values):
@@ -398,7 +401,7 @@ class WorkTests(unittest.TestCase):
         item, checks = self.get(key), self.snapshot().checks
         self.assertTrue(work.may_merge(item, checks))
         for change in (dict(head_oid=oid('c')), dict(base_oid=oid('c')), dict(scope_hash='0' * 64), dict(approval=None),
-                       dict(problem='Broken'), dict(ask=question()), dict(state='building'), dict(needs=('mac',)),
+                       dict(problem='Broken'), dict(ask=question()), dict(state='building'), dict(required=('tests', 'review', 'security', 'mac')), dict(github_tests=0),
                        dict(issues=(replace(item.issues[0], latest_hash='new'),))):
             self.assertFalse(work.may_merge(replace(item, **change), checks), change)
         for index, check in enumerate(checks):
@@ -406,6 +409,19 @@ class WorkTests(unittest.TestCase):
             self.assertFalse(work.may_merge(item, others))
             for verdict in ('pending', 'changes', 'ask'):
                 self.assertFalse(work.may_merge(item, (*others, replace(check, verdict=verdict))))
+
+    def test_only_a_person_can_say_that_a_project_has_no_tests_any_more(self):
+        key, version = self.approved(), self.snapshot().version
+        for present, required in ((False, ('review', 'security')), (True, ('tests', 'review', 'security')), (False, ('tests', 'review', 'security'))):
+            with self.store.write() as db:
+                work.know_github_tests(db, REPO, present=present, commit_oid=oid('a'))
+            self.assertEqual(self.get(key).required, required)
+        self.assertGreater(self.snapshot().version, version)
+        self.illegal('UPDATE github_tests SET present=0')
+        self.sql('UPDATE repositories SET enabled=1')  # Nothing changed.
+        self.assertEqual(self.get(key).github_tests, 1)
+        self.sql('UPDATE repositories SET enabled=0')
+        self.assertEqual((self.get(key).github_tests, self.get(key).required), (None, ('tests', 'review', 'security')))
 
     def test_a_new_base_needs_new_checks(self):
         key = self.ready_to_merge()
@@ -590,6 +606,40 @@ class WorkTests(unittest.TestCase):
         self.judged(key, 'd', vague)
         self.assertEqual(self.judged(key, 'c', vague)[0], 'ask')
         self.no_start('already_judged', key, SECURITY, 'two')
+
+    def test_a_repeat_that_fails_takes_nothing_back(self):
+        """A finished verdict stays while the same version is judged again."""
+        vague = replace(SAID['ask'], concern=t.Concern('', areas=('access',)))
+        key = self.built(self.approved())
+        self.judged(key, 'c', SAID['pass'], REVIEWER)
+        self.judged(key, 'c', SAID['pass'])
+        self.github(key)
+        self.judged(key, 'd', SAID['pass'], REVIEWER)
+        self.github(key)
+        self.judged(key, 'd', vague)
+        repeat = self.start(key, SECURITY, 'two')
+        self.assertFalse(self.record(repeat, 'security', verdict='pending'))
+        seen = self.snapshot()
+        self.assertEqual(work.standing(self.get(key), seen.checks)['security'].verdict, 'ask')
+        self.assertEqual(board(seen)['works'][0]['checks']['security'], 'ask')
+        available = t.Available((BUILDER, REVIEWER, SECURITY), ('one', 'two'))
+        self.assertEqual(after(self.get(key), seen.runs, seen.checks, available), WaitNext('worker'))
+        self.end(repeat, 'failed', fault='forge')
+        seen = self.snapshot()
+        self.assertEqual(after(self.get(key), seen.runs, seen.checks, available).template, SECURITY.name)
+        self.do(work.published, key, **self.publish(key, oid('a'), base_oid=oid('c')))
+        self.assertFalse(self.may_merge(key))
+        self.assertEqual(self.judged(key, 'd', SAID['pass'])[0], 'ask')  # A finished repeat does count.
+
+    def test_a_label_from_before_a_reset_does_not_count(self):
+        self.sql("INSERT INTO repositories VALUES(8,'owner/other',1)")
+        labeled = self.clock
+        self.do(work.reset)
+        for repository in (REPO, 8):
+            key = self.propose(repository, repository_id=repository)
+            known = dict(scope_hash=self.get(key).scope_hash, actor=WRITER, edited_at=None)
+            self.refused('edited_after_ready', work.approve, key, labeled_at=labeled, **known)
+            self.do(work.approve, key, labeled_at=self.clock + 1, **known)
 
     def test_changes_stay_for_that_commit(self):
         for template in (SECURITY, REVIEWER):
@@ -1043,6 +1093,14 @@ class WorkTests(unittest.TestCase):
         self.assertEqual(self.moves(keys[0]), before)
         self.assertEqual(self.do(work.clear_problem, 'tool:x'), keys)
         self.assertEqual((self.get(keys[0]).problem, self.get(keys[0]).faults_used), (None, 0))
+
+    def test_a_long_wait_that_is_over_gives_no_new_tries(self):
+        key = self.approved(1)
+        for _ in range(2):
+            self.end(self.start(key), 'failed', fault='forge')
+        self.do(work.set_problem, key, version=self.get(key).version, key='wait:' + key, text='It cannot start yet.')
+        self.assertEqual(self.do(work.clear_problem, 'wait:' + key), [key])
+        self.assertEqual((self.get(key).problem, self.get(key).faults_used), (None, 1))
 
     def test_clearing_what_a_worker_asked_lets_that_run_go_on_once(self):
         def stuck(name, *kinds):
