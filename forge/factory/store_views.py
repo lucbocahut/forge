@@ -309,7 +309,7 @@ class PipelineViews:
             for entry in evidence:
                 report=json.loads(entry['details_json']);report=report.get('report',report)
                 row['reviews'].append(dict(role=entry['kind'],outcome=entry['verdict'],summary=report.get('summary','')[:1000],
-                    human_required=report.get('human_required')=='required',human_reason=str(report.get('human_reason') or '')[:2000] or None))
+                    human_required=report.get('human_required') in ('required','unknown'),human_reason=str(report.get('human_reason') or '')[:2000] or None))
             row.update(reviewers=reviewers,
                        default_reviewers=config.get('human_reviewers',[]),reviewers_requested=reviewer_request_in(db,display_candidate_id))
         row['_jobs']=[dict(job) for job in jobs]
