@@ -8,7 +8,7 @@ from .client_connections import fields, need, ConnectionError
 from .repository_requirements import describe
 from .repository_setup import RepositorySetup
 from .sqlite_identity import active_in, audit_in
-from .store.transitions import _json
+from .store.canonical import _json
 from .store.runtime import required
 from forge_client.contracts import REVISION, positive
 

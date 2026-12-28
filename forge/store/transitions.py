@@ -11,9 +11,9 @@ import json
 import math
 import sqlite3
 import time
-import uuid
 
 from . import codes, status
+from .canonical import _id, _json, manifest_hash
 from .presentation import record_revision_display
 from .remote_time import normalize as remote_time, order as remote_order
 from .models import (
@@ -23,18 +23,6 @@ from .models import (
 
 TERMINAL = codes.TERMINAL_STATES
 GATE_PRIORITY = {code: (gate.priority, index) for index, (code, gate) in enumerate(codes.GATES.items())}
-
-
-def _json(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
-
-
-def manifest_hash(value):
-    return hashlib.sha256(_json(value).encode()).hexdigest()
-
-
-def _id(request, kind):
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"forge:{request}:{kind}"))
 
 
 def _unit(db, unit_id):

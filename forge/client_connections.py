@@ -12,7 +12,7 @@ from .sqlite_identity import active_in, audit_in, identity_effect_lock
 from .store.files import StateError
 from .store.identity import session_in, valid_connection_in
 from .store.runtime import required
-from .store.transitions import _json
+from .store.canonical import _json
 
 CAPABILITIES = ('repositories:read', 'repositories:prepare', 'repositories:activate', 'repositories:policy', 'repositories:triage')
 CLIENT_ID = 'forge-cli'
