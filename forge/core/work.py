@@ -56,11 +56,23 @@ def changed_issues(work):
     return tuple((issue.number, issue.latest_hash) for issue in work.issues if issue.changed)
 
 
+def standing(work, checks):
+    """The check that counts now, by name -> {name: types.Check}. Pure.
+
+    Each must have spoken on this exact base. For review and security the newest word on this
+    commit and scope then counts, whatever its base: it holds all that is still open.
+    """
+    same = [c for c in checks if (c.work_id, c.commit_oid, c.scope_hash) == (work.id, work.head_oid, work.scope_hash)]
+    found = {c.name: c for c in same if c.base_oid == work.base_oid}
+    for name in {*JUDGES} & {*found}:
+        if found[name].verdict != 'pending':
+            found[name] = max((c for c in same if c.name == name and c.verdict != 'pending'), key=lambda c: c.source[:1])
+    return found
+
+
 def may_merge(work, checks):
     """The merge rule. Pure: the caller reads head and base from GitHub first."""
-    exact = (work.id, work.head_oid, work.base_oid, work.scope_hash)
-    verdicts = {check.name: check.verdict for check in checks
-                if (check.work_id, check.commit_oid, check.base_oid, check.scope_hash) == exact}
+    verdicts = {name: check.verdict for name, check in standing(work, checks).items()}
     return bool(work.state == 'checking' and work.approved and work.problem is None and work.ask is None
                 and work.head_oid and work.base_oid and not changed_issues(work)
                 and all(verdicts.get(name) == 'pass' for name in required_checks(work.needs)))
@@ -323,6 +335,10 @@ def _supplied(missing, work, template, last):
     return name in offered
 
 
+def _checks_of(db, work_id):
+    return tuple(map(_check, db.execute('SELECT * FROM checks WHERE work_id=?', (work_id,)).fetchall()))
+
+
 def _runs_of(db, work_id):
     return tuple(map(_run, db.execute(_RUNS + 'WHERE r.work_id=? ORDER BY r.ordinal', (work_id,)).fetchall()))
 
@@ -356,20 +372,19 @@ def _counts(db, work, template, input_oid, base_oid, conflict):
         return 'swaps' if last['template'] != template.name else 'faults'
     if last['ending'] == 'stopped':
         return None if last['stopping'] or said in GO_ON_ANSWERS else 'faults'
-    if kind == 'security' and _undescribed(_result(json.loads(last['result_json']))):
-        judged = db.execute("SELECT count(*) FROM runs WHERE work_id=? AND returns=? AND scope_hash=? AND input_oid=? AND base_oid=? "
-                            "AND ending='done'", (work.id, kind, work.scope_hash, input_oid, base_oid)).fetchone()[0]
-        if judged == 1 or about and tuple(about) == ('resume', FORGE):
+    if kind == 'security':
+        judged = [r for r in _runs_of(db, work.id) if r.ending == 'done'
+                  and (r.returns, r.input_oid, r.scope_hash) == (kind, input_oid, work.scope_hash)]
+        cleared = any((d.subject, d.do, d.actor) == ('run:' + judged[-1].id, 'resume', FORGE) for d in work.decisions)
+        if _undescribed(judged[-1].result) and (cleared or [r.base_oid for r in judged].count(judged[-1].base_oid) == 1):
             return None  # One more try to say it plainly, and another each time that problem is cleared.
     _require(kind == 'change', 'already_judged', 'This commit already has this verdict')
     if last['ordinal'] != db.execute("SELECT MAX(ordinal) FROM runs WHERE work_id=? AND returns='change'", (work.id,)).fetchone()[0]:
         return 'builds'  # An edit was made and undone: what was built since is not this.
-    failing = {row[0] for row in db.execute(
-        "SELECT name FROM checks WHERE work_id=? AND verdict='changes' AND commit_oid=? AND base_oid=? AND scope_hash=?",
-        (work.id, work.head_oid, work.base_oid, work.scope_hash))}
+    verdicts = {name: check.verdict for name, check in standing(work, _checks_of(db, work.id)).items()}
+    failing = {name for name, verdict in verdicts.items() if verdict == 'changes'}
     refused = next((d.do for d in reversed(work.decisions) if d.subject == f'check:security:{work.head_oid}'), None) == 'retry'
-    if refused and db.execute("SELECT 1 FROM checks WHERE work_id=? AND name='security' AND verdict='ask' AND commit_oid=? "
-                              'AND base_oid=? AND scope_hash=?', (work.id, work.head_oid, work.base_oid, work.scope_hash)).fetchone():
+    if refused and verdicts.get('security') == 'ask':
         failing.add('security')  # A person's no to a risk stands when the base moves.
     _require(said in BUILD_ANSWERS or work.state == 'checking' and (failing or conflict), 'nothing_to_build',
              'No check, conflict or answer asks for another build')
@@ -600,12 +615,12 @@ def _accepted(db, work_id, commit_oid, scope_hash):
 
 
 def _security_ask(db, work):
-    """The exact check that asks about a risk: Run, commit, base, scope and areas."""
-    row = db.execute("SELECT c.run_id,r.result_json FROM checks c JOIN runs r ON r.id=c.run_id WHERE c.work_id=? "
-                     "AND c.name='security' AND c.verdict='ask' AND c.commit_oid=? AND c.base_oid=? AND c.scope_hash=?",
-                     (work.id, work.head_oid, work.base_oid, work.scope_hash)).fetchone()
-    return row and [row['run_id'], work.head_oid, work.base_oid, work.scope_hash,
-                    json.loads(row['result_json'])['concern']['areas']]
+    """The check that asks about a risk now: Run, commit, base, scope and areas."""
+    check = standing(work, _checks_of(db, work.id)).get('security')
+    if check is None or check.verdict != 'ask':
+        return None
+    result = db.execute('SELECT result_json FROM runs WHERE id=?', (check.run_id,)).fetchone()[0]
+    return [check.run_id, check.commit_oid, check.base_oid, check.scope_hash, json.loads(result)['concern']['areas']]
 
 
 def ask(db, work_id, question, *, version, now):
@@ -869,8 +884,7 @@ def _merge_target(work):
 def _merge_guard(db, work_id, payload):
     """`payload` may name less than the stored target, never anything else."""
     work = get(db, work_id)
-    checks = map(_check, db.execute('SELECT * FROM checks WHERE work_id=?', (work_id,)).fetchall())
-    _require(may_merge(work, checks) and not _live_run(db, work_id) and not _merge_sent(db, work_id)
+    _require(may_merge(work, _checks_of(db, work_id)) and not _live_run(db, work_id) and not _merge_sent(db, work_id)
              and not _foreign_merge(db, work_id) and {'head_oid', 'base_oid'} <= set(payload)
              and payload.items() <= _merge_target(work).items(),
              'may_not_merge', 'The merge rule does not hold for this commit')

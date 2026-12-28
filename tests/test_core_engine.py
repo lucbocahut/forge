@@ -980,7 +980,7 @@ class WholeTests(EngineCase):
         self.tick(2)
         work = self.work()
         self.assertEqual(work.state, 'waiting')
-        self.assertIn('by mail', work.ask.question)
+        self.assertIn('by mail', work.ask.about)
         self.assertEqual([r.ending for r in self.snapshot().runs], ['done', 'stopped'])
         keep = next(a for a in work.ask.answers if a.do == 'keep_text')
         self.do(works.answer, work.id, ask_id=work.ask.id, answer_id=keep.id, actor=Actor('octo', 'operator'), now=self.now)

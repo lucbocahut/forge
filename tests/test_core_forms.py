@@ -122,7 +122,7 @@ class SecurityTests(unittest.TestCase):
 
     def test_an_unreadable_sentence_is_left_out_and_the_risk_kept(self):
         for what in ('', '...', 'x' * 141, 'Is `a` fine.', 'See src/LICENSE', 'See #12', 'From ' + 'abcdef' * 6 + 'abcd', 'One. Two.',
-                     'One.\nTwo.', 'Should we prevent this?', 'Hidden \u202e text'):
+                     'One.\nTwo.', 'Should we prevent this?'):
             raw = security('access', concern={**WORDS, 'what': what})
             with self.subTest(what=what):
                 concern = self.concern(raw)
@@ -131,6 +131,17 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(self.concern(security('access')).about, '')
         rejected = security('access', verdict='changes', findings=[FINDING])
         self.assertEqual(self.concern(rejected).areas, ('access',))
+
+    def test_hidden_characters_go_no_further(self):
+        words = {'what': 'Show\u202e this\u200b.', 'details': 'One\x1b\nTwo\u2066'}
+        concern = self.concern(security('access', concern=words))
+        self.assertEqual(concern.about, 'Dates. The security check says: "Show this."')
+        self.assertTrue(concern.details.endswith('Show this.\nOne\nTwo'))
+        finding = {**FINDING, 'problem': 'Wrong\u202e here\u200b'}
+        result = forms.validate(form('reviewer', {'verdict': 'changes', 'findings': [finding]}), LOADED['reviewer'])
+        self.assertEqual(result.findings[0].problem, 'Wrong here')
+        with self.assertRaises(forms.FormError):
+            forms.validate(form('builder', {'commit': OID}, summary='\u200b'), LOADED['builder'])
 
     def test_what_it_is_about_always_fits_and_stays_plain(self):
         for goal in ('Dates', 'Show ' * 80, 'Edit src/LICENSE', ''):
@@ -176,9 +187,13 @@ class DifferenceTests(unittest.TestCase):
             self.assertEqual(self.check(self.clock, {'issue': 3, 'sentence': text}), text + '\n' + self.clock['sentence'])
         for text in ('', 'It now also asks for the time.', 'Add a clock now asks for the time.', 'Show the date adds the time',
                      'Show the date adds the time. It also adds a clock.', 'Show the date adds the time?', 'Show the date edits src/LICENSE.',
-                     'Show the date' + ' and more' * 13 + '.', 'Show the date\nadds the time.'):
+                     'Show the date' + ' and more' * 13 + '.'):
             with self.subTest(text=text), self.assertRaises(forms.FormError):
                 self.check({'issue': 3, 'sentence': text}, self.clock)
+
+    def test_a_line_break_or_a_hidden_character_does_not_reach_the_sentence(self):
+        self.assertEqual(self.check({'issue': 3, 'sentence': 'Show the\u200b date\nadds the time.'}, self.clock),
+                         'Show the date adds the time.\n' + self.clock['sentence'])
 
     def test_every_changed_request_has_exactly_one_entry(self):
         date = {'issue': 3, 'sentence': 'Show the date now asks for the time.'}

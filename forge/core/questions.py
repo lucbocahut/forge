@@ -13,7 +13,7 @@ import re
 from dataclasses import replace
 
 from forge.core.forms import MAX_DIFFERENCE, RISK_QUESTIONS, risk_list
-from forge.core.plain import technical
+from forge.core.plain import clean, quote, technical
 from forge.core.types import ANSWER_ACTIONS, QUESTION_KINDS, Answer, Question
 
 MAX_ABOUT, MAX_QUESTION, MAX_LABEL, MAX_SENTENCE = 200, 160, 40, 200
@@ -47,6 +47,8 @@ def validate(question):
             raise ValueError(f'question has no {name}')
         if len(text) > limit:
             raise ValueError(f'{name} is over {limit} characters')
+        if text != clean(text):
+            raise ValueError(f'{name} contains hidden characters')
         if found := technical(text):
             raise ValueError(f'{name} contains {found}')
 
@@ -80,7 +82,7 @@ def unclear(work, run, missing):
     """A worker cannot go on until it knows something only the request can say."""
     if missing.kind != 'answer':
         raise ValueError('only a missing answer is a question about the request')
-    quotes = (_quote(text) for text in (missing.name, missing.why) if _flat(text).endswith('?'))
+    quotes = (quote(text) for text in (missing.name, missing.why) if clean(text).endswith('?'))
     question = next((text for text in (f'A worker asks: {quote}' for quote in quotes) if _fits(text, MAX_QUESTION)),
                     'A worker needs something that the request does not say. Should Forge decide?')
     return _build(f'run:{run.id}', 'want', _goal(work), question, (
@@ -119,13 +121,15 @@ def issue_changed(work, said):
     At most three requests at once, and only as many as can be shown. The others are asked about next.
     """
     shown = [issue for issue in work.issues if issue.changed][:MAX_REQUESTS]
-    parts = [said.get(issue.number) or f'{_title(issue)} changed. {_what_changed(issue)}' for issue in shown]
+    sums = {number: f'A worker sums up the change: {quote(sentence)}' for number, sentence in said.items()}
+    parts = [sums.get(issue.number) or f'{_title(issue)} changed. {_what_changed(issue)}' for issue in shown]
     while len(shown) > 1 and len(' '.join(parts)) > MAX_CHANGES:
         shown.pop(), parts.pop()
     if len(shown) > 1:
         about, question = ' '.join(parts), f'{len(shown)} approved requests changed. Build them as they are now?'
-    elif sentence := said.get(shown[0].number):
-        about, question = _goal(work), f'{sentence} Build it that way?'
+    elif shown[0].number in sums:
+        about = f'{_goal(work).rstrip(".")}. {parts[0]}'
+        question = 'This request changed after you approved it. Build the new version?'
     else:
         about = _what_changed(shown[0])
         question = f'{_title(shown[0])} changed after you approved it. Build the new version?'
@@ -142,11 +146,11 @@ def issue_changed(work, said):
 
 def explains(sentence):
     """Whether a planner's sentence can stand in a question."""
-    return sentence.endswith('.') and _fits(sentence, MAX_DIFFERENCE)
+    return sentence.endswith('.') and _fits(clean(sentence), MAX_DIFFERENCE)
 
 
 def _title(issue):
-    return _quote(_readable(issue.title, 60) or 'A request')
+    return quote(_readable(issue.title, 60) or 'A request')
 
 
 def _what_changed(issue):
@@ -154,9 +158,11 @@ def _what_changed(issue):
     old, new = (_sentences(title, body) for title, body in
                 ((issue.title, issue.body), (issue.latest_title, issue.latest_body)))
     gone, came = [text for text in old if text not in new], [text for text in new if text not in old]
+    if old == new:
+        return 'Only spaces or hidden characters changed.'
     if not gone and not came:
         return 'It has the same sentences, in another order.'
-    parts = [f'{when}: {_quote(text)}' for when, texts in (('Before', gone), ('Now', came))
+    parts = [f'{when}: {quote(text)}' for when, texts in (('Before', gone), ('Now', came))
              if texts and (text := _readable(texts[0], 150))]
     more = max(len(gone), len(came)) - 1
     return ' '.join((parts or ['The new part is too technical to show here.'])
@@ -165,14 +171,14 @@ def _what_changed(issue):
 
 def _sentences(title, body):
     return [text for line in (title, *(body or '').splitlines())
-            for text in map(_flat, re.split(r'(?<=[.!?])\s+', line)) if text]
+            for text in map(clean, re.split(r'(?<=[.!?])\s+', line)) if text]
 
 
 # Is this risk all right?
 
 def describes(concern):
     """Whether it says in readable words what the change does. Without that nobody can say yes to it."""
-    return _fits(_flat(concern.about), MAX_ABOUT)
+    return _fits(clean(concern.about), MAX_ABOUT)
 
 
 def risk(work, concern):
@@ -182,7 +188,7 @@ def risk(work, concern):
     """
     if not describes(concern):
         raise ValueError('a risk needs readable words about what the change does')
-    about = _flat(concern.about)
+    about = clean(concern.about)
     details = concern.details if concern.details.strip() else risk_list(concern.areas)
     it, them = 'this', 'it'
     if len(concern.areas) == 1:
@@ -219,7 +225,7 @@ def more_access(work, run, missing, names):
     """`names` are the template's own names for what is allowed, never the worker's words."""
     if missing.kind != 'access':
         raise ValueError('only missing access can be allowed by a person')
-    wanted = ' and '.join(EVERYDAY.get(name, name) for name in names)
+    wanted = ' and '.join(EVERYDAY.get(name) or clean(name) for name in names)
     question = f'May this work also use {wanted}?'
     if not _fits(question, MAX_QUESTION):
         question = 'This work needs wider access than it has. Is that all right?'
@@ -233,7 +239,7 @@ def more_access(work, run, missing, names):
 # Something only you can do.
 
 def sign_in(work, account):
-    question = f'Forge is signed out of {_flat(account)}. Can you sign in again?'
+    question = f'Forge is signed out of {clean(account)}. Can you sign in again?'
     if not _fits(question, MAX_QUESTION):
         question = 'Forge is signed out of an account it needs. Can you sign in again?'
     return _build('work', 'do', _goal(work), question, (
@@ -250,20 +256,11 @@ def edit_subject(texts):
 
 
 def _build(subject, kind, about, question, answers, details, if_silent=WAITS):
-    return validate(Question(kind, about, question, answers, if_silent, details.strip(), subject=subject))
-
-
-def _flat(text):
-    return ' '.join(str(text or '').split())
+    return validate(Question(kind, about, question, answers, if_silent, clean(details, lines=True).strip(), subject=subject))
 
 
 def _words(text):
     return re.findall(r'\w+', text.lower())
-
-
-def _quote(text):
-    """Words Forge did not write always stand between quotation marks."""
-    return '"' + _flat(text).replace('"', "'") + '"'
 
 
 def _fits(text, limit):
@@ -272,20 +269,20 @@ def _fits(text, limit):
 
 def _goal(work):
     """The goal as it was approved, or the first title a person can read, or neither."""
-    words = (_flat(text) for text in (work.goal, *(issue.title for issue in work.issues)))
+    words = (clean(text) for text in (work.goal, *(issue.title for issue in work.issues)))
     return _shorten(next((text for text in words if text and not technical(text)), 'A piece of work you approved.'),
                     MAX_ABOUT)
 
 
 def _context(work, why):
     """The goal, and why this comes up when the worker said so in words a person can read."""
-    both = f'{_goal(work).rstrip(".")}. The worker says: {_quote(why)}'
-    return both if _flat(why) and _fits(both, MAX_ABOUT) else _goal(work)
+    both = f'{_goal(work).rstrip(".")}. The worker says: {quote(why)}'
+    return both if clean(why) and _fits(both, MAX_ABOUT) else _goal(work)
 
 
 def _readable(text, limit):
     """A person's own words with only the technical ones left out."""
-    text = ' '.join('…' if technical(word) else word for word in _flat(text).split())
+    text = ' '.join('…' if technical(word) else word for word in clean(text).split())
     text = _shorten(text, limit)
     return '' if technical(text) or not re.search(r'\w', text) else text
 
