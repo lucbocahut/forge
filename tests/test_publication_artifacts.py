@@ -1,10 +1,13 @@
+import base64
 import hashlib
+import json
 import os
 from pathlib import Path
 import struct
 import subprocess
 import tempfile
 import unittest
+from urllib.parse import quote
 import zlib
 
 from forge.factory.source_inputs import create, digest
@@ -26,11 +29,34 @@ class PublicationArtifactTests(unittest.TestCase):
     def git(self,*args):
         return subprocess.check_output(['git','-C',str(self.repo),*args],stderr=subprocess.DEVNULL,text=True,env={**os.environ,'GIT_CONFIG_GLOBAL':'/dev/null','GIT_CONFIG_NOSYSTEM':'1'})
 
-    def output(self, *, limits=Limits(), source=None, objects=None):
+    def output(self, *, limits=Limits(), source=None, objects=None, **options):
         self.git('add','.');self.git('commit','--quiet','--allow-empty','-m','work')
         head=self.git('rev-parse','HEAD').strip();bundle=self.root/'output.bundle'
         self.git('bundle','create',str(bundle),'HEAD','^'+self.base)
-        return inspect_output(bundle.read_bytes(),head,source or self.source,objects or self.objects,limits=limits)
+        return inspect_output(bundle.read_bytes(),head,source or self.source,objects or self.objects,limits=limits,**options)
+
+    def test_no_form_of_a_delivered_key_leaves(self):
+        key='sk-live/Ab+9_'+'xY7'*9
+        def commit(*args):
+            (self.repo/'plain.txt').write_text('nothing\n');self.git('add','.');self.git('commit','--quiet',*args)
+        def file(content,name='notes.txt'):
+            (self.repo/name).write_bytes(content);commit('-m','work')
+        def undone():
+            file(key.encode());(self.repo/'notes.txt').unlink();self.git('add','.');self.git('commit','--quiet','-m','undo')
+        wrapped=base64.encodebytes(b'some words before it, long enough to wrap: '+key.encode()+b' and after')
+        leaks={'plain':lambda:file(b'\0key='+key.encode()),'base64':lambda:file(base64.b64encode(key.encode())),
+               'wrapped base64':lambda:file(wrapped),'base64 for addresses':lambda:file(base64.urlsafe_b64encode(b'x'+key.encode())),
+               'URL':lambda:file(quote(key,safe='').encode()),'lower URL':lambda:file(quote(key,safe='').replace('%2F','%2f').replace('%2B','%2b').encode()),
+               'JSON':lambda:file(json.dumps({'a':key}).encode()),'file name':lambda:file(b'',base64.urlsafe_b64encode(key.encode()).decode()),
+               'message':lambda:commit('-m','work '+key),'author':lambda:commit('-m','work','--author',key+' <a@example.invalid>'),
+               'an earlier commit':undone}
+        for name,leak in leaks.items():
+            with self.subTest(name):
+                self.git('checkout','--quiet','-B','work',self.base);leak()
+                with self.assertRaises(PublicationClaim) as error:self.output(secrets=['another-key-0123456789',key])
+                self.assertEqual(error.exception.payload(),{'code':'key_in_output','paths':[]})
+        self.git('checkout','--quiet','-B','work',self.base);file(key[:-1].encode())
+        self.assertEqual(self.output(secrets=[key]).changes[0].path,'notes.txt')
 
     def test_exact_binary_tree_and_input_identity(self):
         (self.repo/'binary').write_bytes(b'\x00\xff\n')

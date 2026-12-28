@@ -32,6 +32,13 @@ class PublishTests(CoreCase):
             self.push(run.id)
         self.assertEqual(self.hub.writes, [])
 
+    def test_14_a_capture_that_was_not_compared_with_the_keys_is_never_published(self):
+        run = self.built()
+        real = self.effects.runtime.jobs.captures.capture
+        self.effects.runtime.jobs.captures.capture = lambda ref: {k: v for k, v in real(ref).items() if k != 'keys'}
+        self.assertEqual(self.push(run.id), {'code': 'keys_unchecked', 'paths': []})
+        self.assertFalse(self.hub.writes)
+
     def test_17_each_step_is_pinned_before_it_is_sent(self):
         run, seen = self.built(), []
 
