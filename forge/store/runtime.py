@@ -20,9 +20,8 @@ def instance_root(root):
     return root.parent if root.name == 'setup' else root
 
 
-def selected(root):
-    root = instance_root(root)
-    marker = root / 'state/storage'
+def read_marker(marker, label='forge-sqlite-v1'):
+    """The marker's lines and file identity, or None when nothing is selected."""
     if not os.path.lexists(marker):
         return None
     info = marker.lstat()
@@ -35,14 +34,22 @@ def selected(root):
         if (actual.st_dev, actual.st_ino) != (info.st_dev, info.st_ino):
             raise StoreError('runtime_selection_changed', 'Runtime storage selection changed during the read')
         value = stream.read(4097).splitlines()
-    if (len(value) != 3 or value[0] != 'forge-sqlite-v1'
+    if (len(value) != 3 or value[0] != label
             or not Path(value[1]).is_absolute() or not value[2] or len(value[2]) > 200):
         raise StoreError('runtime_selection_invalid', 'Runtime storage selection is malformed')
-    identity = (str(marker), info.st_dev, info.st_ino, info.st_mtime_ns, tuple(value))
+    return value, (str(marker), info.st_dev, info.st_ino, info.st_mtime_ns, tuple(value))
+
+
+def selected(root, *, name='storage', label='forge-sqlite-v1', store_class=Store):
+    root = instance_root(root)
+    found = read_marker(root / 'state' / name, label)
+    if found is None:
+        return None
+    value, identity = found
     with _lock:
         store = _stores.get(identity)
         if store is None:
-            store = Store.open(value[1])
+            store = store_class.open(value[1])
             if store.instance_id != value[2]:
                 raise StoreError('instance_mismatch', 'Selected database does not belong to this instance')
             with store.read_snapshot() as db:

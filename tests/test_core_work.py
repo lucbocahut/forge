@@ -1,0 +1,536 @@
+"""The rules of a Work: who approves, what counts, and what never happens twice."""
+from dataclasses import replace
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+
+from forge.core import setup_issue, types as t, work
+from forge.core.store import CoreStore
+from forge.store.canonical import _json
+from forge.store.db import StoreError
+
+REPO = 7
+BUILDER = t.Template('builder', 'Build it.', (), 'write', 'packages', (), (), 'any', 60, 'change', 'h1')
+REVIEWER = t.Template('reviewer', 'Judge it.', (), 'read', 'packages', (), (), 'other', 20, 'verdict', 'h2')
+SECURITY = replace(REVIEWER, name='security', returns='security')
+PLANNER = replace(REVIEWER, name='planner', returns='plan', model='any')
+DONE = t.Result('done', 'Finished.')
+
+
+def oid(letter):
+    return letter * 40
+
+
+def question(*actions, value=None):
+    return t.Question('want', 'About', 'Which one?',
+                      tuple(t.Answer(do, do, 'Then.', do, value) for do in (actions or ('resume', 'drop'))), 'It waits.')
+
+
+class WorkTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.store = CoreStore.create(Path(temporary.name).resolve())
+        self.clock, self.slots = 1000.0, 0
+        with self.store.write() as db:
+            db.execute("INSERT INTO repositories VALUES(?,'owner/project',1)", (REPO,))
+
+    # One call is one transaction, as the engine does it.
+    def do(self, operation, *args, **values):
+        self.clock += 1
+        if operation not in (work.mark_running, work.set_problem, work.clear_problem):
+            values.setdefault('now', self.clock)
+        with self.store.write() as db:
+            return operation(db, *args, **values)
+
+    def refused(self, code, operation, *args, **values):
+        before = self.snapshot()
+        with self.assertRaises(StoreError) as caught:
+            self.do(operation, *args, **values)
+        self.assertEqual(caught.exception.code, code)
+        self.assertEqual(self.snapshot(), before)
+
+    def snapshot(self):
+        with self.store.read_snapshot() as db:
+            return work.snapshot(db)
+
+    def get(self, key):
+        with self.store.read_snapshot() as db:
+            return work.get(db, key)
+
+    def sql(self, statement, *values):
+        with self.store.write() as db:
+            return [tuple(row) for row in db.execute(statement, values)]
+
+    def illegal(self, statement, *values):
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.sql(statement, *values)
+
+    def propose(self, *numbers, **values):
+        return self.do(work.propose, repository_id=REPO, issues=[(n, f'Title {n}', f'Body {n}') for n in numbers or (1,)],
+                       **{**dict(goal='Alerts work', done_when=['An alert arrives'], risk='normal', needs=[],
+                                 base_branch='main'), **values})
+
+    def label(self, key, **values):
+        return dict(scope_hash=self.get(key).scope_hash, person='octo', person_type='User', permission='write',
+                    labeled_at=20, edited_at=10, **values)
+
+    def approved(self, *numbers, **values):
+        key = self.propose(*numbers, **values)
+        self.do(work.approve, key, **self.label(key))
+        return key
+
+    def start(self, key, template=BUILDER, provider='one', **values):
+        self.slots += 1
+        item = self.get(key) if key else None
+        head = item and item.head_oid
+        return self.do(work.start_run, key, **{**dict(
+            version=item and item.version, template=template, provider=provider, model=None, input_oid=head or oid('0'),
+            base_oid=item and item.base_oid or oid('b'), container=f'c{self.slots}', slot=f's{self.slots}'), **values})
+
+    def end(self, run, ending='done', free=True, **values):
+        if ending == 'done':
+            values.setdefault('result', DONE)
+        ended = self.do(work.end_run, run.id, **{**dict(fence=run.fence, ending=ending, minutes=5), **values})
+        if free:
+            self.do(work.release, run.id)
+        return ended
+
+    def receipt(self, run, head):
+        self.sql("INSERT INTO publication_intents VALUES(?,?,?,?,'{}',?,'{}','{}','{}','confirmed',NULL,1,1,1)",
+                 'intent-' + run.id, run.id, run.work_id, run.fence, 'd' * 64)
+        self.sql('INSERT INTO publication_receipts VALUES(?,?,1)', 'intent-' + run.id, _json({'head_oid': head}))
+
+    def publish(self, key, head, **values):
+        return dict(version=self.get(key).version, branch='forge/1', pull_number=5, head_oid=head, base_oid=oid('b'), **values)
+
+    def built(self, key, head=oid('a')):
+        """The worker's commit is never the one GitHub signs."""
+        run = self.start(key)
+        self.end(run, output_oid=oid('9'))
+        self.receipt(run, head)
+        self.do(work.published, key, **self.publish(key, head))
+        return key
+
+    def judge(self, key, name, verdict='pass'):
+        run = self.start(key, REVIEWER if name == 'review' else SECURITY, 'two')
+        self.end(run)
+        self.assertTrue(self.do(work.record_check, key, name, commit_oid=run.input_oid, base_oid=run.base_oid,
+                                scope_hash=run.scope_hash, verdict=verdict, source=(run.ordinal,), run_id=run.id))
+        return run
+
+    def github(self, key, verdict='pass', number=1, attempt=1, name='tests'):
+        item = self.get(key)
+        return self.do(work.record_check, key, name, commit_oid=item.head_oid, base_oid=item.base_oid,
+                       scope_hash=item.scope_hash, verdict=verdict, source=(900 + number, number, attempt))
+
+    def ready_to_merge(self, **values):
+        key = self.built(self.approved(**values))
+        self.github(key)
+        self.judge(key, 'review')
+        self.judge(key, 'security')
+        return key
+
+    def may_merge(self, key):
+        return work.may_merge(self.get(key), self.snapshot().checks)
+
+    def edit(self, number, text, closed=False):
+        return self.do(work.observe_issue, REPO, number, title=f'Title {number}', body=text, closed=closed)
+
+    def ask(self, key, *actions, **values):
+        return self.do(work.ask, key, question(*actions, **values), version=self.get(key).version)
+
+    def moves(self, key):
+        return self.sql('SELECT from_state,to_state FROM moves WHERE work_id=? ORDER BY sequence', key)
+
+    # From issue to merge
+
+    def test_one_work_from_issue_to_merge(self):
+        key = self.ready_to_merge()
+        self.assertTrue(self.may_merge(key))
+        self.do(work.intend, key, key='merge:1', kind='merge', payload=dict(head_oid=oid('a'), base_oid=oid('b')))
+        self.do(work.merged, key, head_oid=oid('a'))
+        self.assertEqual((self.get(key).state, self.get(key).outcome, self.get(key).minutes_used), ('finished', 'merged', 15))
+        self.assertEqual(self.moves(key), [(None, 'planned'), ('planned', 'building'), ('building', 'checking'),
+                                           ('checking', 'finished')])
+        self.assertEqual([run.template for run in self.snapshot().runs], ['security', 'reviewer', 'builder'])
+        self.propose(1)  # The issue is free again.
+
+    # Approval
+
+    def test_only_a_person_with_write_access_approves(self):
+        key = self.propose()
+        label = self.label(key)
+        for wrong in (dict(person_type='Bot'), dict(permission='read'), dict(person='')):
+            self.refused('not_a_person', work.approve, key, **{**label, **wrong})
+        self.refused('edited_after_ready', work.approve, key, **{**label, 'edited_at': 20})
+        self.refused('stale', work.approve, key, **{**label, 'scope_hash': '0' * 64})
+        self.refused('not_approved', work.start_run, key, version=1, template=BUILDER, provider='one', model=None,
+                     input_oid=oid('0'), base_oid=oid('b'), container='c', slot='s')
+        self.do(work.approve, key, **label)
+        self.assertEqual(self.get(key).approval.source, 'ready')
+
+    def setup_plan(self, **changes):
+        binding = dict(intent_digest='a' * 64, repository={'id': REPO, 'name': 'owner/project'}, number=None,
+                       started_at=1, setup_id='setup-1', generation='g1')
+        issue = {'binding': binding, 'number': 1}
+        plan = {'binding': dict(binding, number=1), 'phase': 'pending', **changes}
+        self.sql('DELETE FROM configuration')
+        self.sql("INSERT OR REPLACE INTO setup_instances VALUES('live','g1','active','','','{}',1)")
+        for domain, value in (('installation_smoke_issue', issue), ('installation_smoke', plan)):
+            self.sql('INSERT INTO configuration VALUES(?,?,1,1,?,NULL,1)', domain, 'g1', _json(value))
+        return (1, setup_issue.TITLE, setup_issue.body(binding))
+
+    def test_setup_approves_only_its_own_exact_issue(self):
+        issue = self.setup_plan()
+        plain = dict(goal=setup_issue.TITLE, done_when=[], risk='low')
+        for changed in (dict(issues=[(1, issue[1], issue[2] + '!')]), dict(issues=[(2, *issue[1:])]),
+                        dict(issues=[issue, (3, 'More', '')]), dict(goal='Something else'), dict(done_when=['More']),
+                        dict(needs=['postgres']), dict(risk='high')):
+            key = self.do(work.propose, **{**dict(repository_id=REPO, issues=[issue], needs=[], base_branch='main'),
+                                           **plain, **changed})
+            self.refused('not_setup_issue', work.approve_setup, key)
+            self.do(work.drop, key, version=self.get(key).version, why='Next')
+        key = self.do(work.propose, repository_id=REPO, issues=[issue], needs=[], base_branch='main', **plain)
+        self.setup_plan(phase='complete')
+        self.refused('not_setup_issue', work.approve_setup, key)
+        self.setup_plan()
+        self.do(work.approve_setup, key)
+        self.assertEqual(self.get(key).approval.source, 'setup')
+        self.start(key)
+
+    # Planning
+
+    def test_two_works_never_hold_one_issue(self):
+        key = self.approved(1, 2)
+        self.refused('issue_taken', work.propose, repository_id=REPO, issues=[(2, 'T', 'B')], goal='G', done_when=[],
+                     risk='low', needs=[], base_branch='main')
+        other = self.propose(3)
+        self.illegal("UPDATE work_issues SET number=2 WHERE work_id=?", other)
+        self.assertEqual([issue.number for issue in self.get(key).issues], [1, 2])
+
+    def test_a_new_plan_regroups_only_what_nobody_approved(self):
+        first, second = self.propose(1), self.propose(2, 3)
+        self.assertEqual(self.propose(1, 2), first)
+        self.assertEqual([issue.number for issue in self.get(second).issues], [3])
+        self.assertEqual(self.propose(1, 2, 3), first)
+        self.assertEqual(self.get(second).outcome, 'dropped')
+
+    # Runs
+
+    def test_one_live_run_until_its_container_is_gone(self):
+        key = self.approved()
+        run = self.start(key)
+        with self.assertRaises(StoreError) as caught:
+            self.start(key)
+        self.assertEqual(caught.exception.code, 'run_live')
+        self.illegal("INSERT INTO runs SELECT 'x',repository_id,work_id,2,returns,template,template_hash,provider,model,"
+                     "input_oid,output_oid,base_oid,scope_hash,access_json,saw_json,'f2',minutes_reserved,log_ref,state,"
+                     'ending,result_json,fault,minutes,tokens_json,started_at,ended_at FROM runs')
+        self.illegal('UPDATE leases SET released_at=1')
+        self.end(run, 'failed', free=False, fault='provider')
+        with self.assertRaises(StoreError):
+            self.start(key)
+        self.do(work.release, run.id)
+        self.assertEqual(self.start(key).ordinal, 2)
+
+    def test_a_late_result_with_an_old_fence_changes_nothing(self):
+        key = self.approved()
+        run = self.start(key)
+        self.assertTrue(self.do(work.mark_running, run.id, fence=run.fence, container_id='real'))
+        self.end(run, 'stopped', output_oid=oid('8'))
+        second = self.start(key)
+        before = self.snapshot()
+        self.assertFalse(self.do(work.end_run, run.id, fence=run.fence, ending='done', minutes=9, result=DONE, output_oid=oid('7')))
+        self.assertFalse(self.do(work.end_run, second.id, fence=run.fence, ending='done', minutes=9, result=DONE, output_oid=oid('7')))
+        self.assertFalse(self.do(work.mark_running, run.id, fence=run.fence, container_id='late'))
+        self.assertEqual(self.snapshot(), before)
+        self.illegal("UPDATE runs SET output_oid='x' WHERE id=?", run.id)
+        self.illegal("UPDATE runs SET fence='x' WHERE id=?", second.id)
+
+    def test_limits_are_kept(self):
+        key = self.approved()
+        for _ in range(t.MAX_BUILDS):
+            self.end(self.start(key, counts='builds'), 'failed', minutes=70)
+        item = self.get(key)
+        self.refused('limit_reached', work.start_run, key, version=item.version, template=BUILDER, provider='one', model=None,
+                     input_oid=oid('0'), base_oid=oid('b'), container='c', slot='s', counts='builds')
+        last = self.start(key, counts='faults')
+        self.assertEqual(last.minutes_reserved, 30)
+        self.end(last, 'failed', minutes=30)
+        with self.assertRaises(StoreError) as caught:
+            self.start(key)
+        self.assertEqual(caught.exception.code, 'minutes_used_up')
+        self.ask(key, 'more_minutes', 'drop', value=300)
+        self.do(work.answer, key, ask_id=self.get(key).ask.id, answer_id='more_minutes', person='octo')
+        self.assertEqual(self.start(key).minutes_reserved, 60)
+        self.illegal('UPDATE works SET minutes_used=0')
+
+    def test_a_reviewer_judges_the_published_commit_and_never_its_own_provider(self):
+        key = self.built(self.approved())
+        for code, values in (('same_provider', dict(provider='one')), ('not_checking', dict(provider='two', input_oid=oid('9')))):
+            with self.assertRaises(StoreError) as caught:
+                self.start(key, REVIEWER, **values)
+            self.assertEqual(caught.exception.code, code)
+
+    def test_a_planner_runs_before_any_work_once_per_repository(self):
+        run = self.start(None, PLANNER, repository_id=REPO)
+        self.assertEqual((run.work_id, run.repository_id), (None, REPO))
+        with self.assertRaises(StoreError):
+            self.start(None, PLANNER, repository_id=REPO)
+        with self.assertRaises(StoreError):
+            self.start(None, BUILDER, repository_id=REPO)
+        self.illegal("UPDATE runs SET work_id=NULL,returns='change'")
+        self.illegal("INSERT INTO runs(id,repository_id,ordinal,returns,template,template_hash,provider,input_oid,base_oid,"
+                     "scope_hash,access_json,fence,minutes_reserved,state,started_at) "
+                     "VALUES('x',7,9,'change','b','h','p','i','b','','[]','f',1,'starting',1)")
+        self.end(run, result=replace(DONE, works=({'issues': [1]},)))
+        self.assertEqual(self.snapshot().runs[0].result.works, ({'issues': [1]},))
+        self.assertEqual(self.snapshot().works, ())
+        self.assertEqual(self.start(None, PLANNER, repository_id=REPO).ordinal, 2)
+
+    # Publishing
+
+    def test_publishing_needs_the_receipt_of_the_last_build(self):
+        key = self.approved()
+        run = self.start(key)
+        self.end(run, output_oid=oid('9'))
+        self.refused('not_published', work.published, key, **self.publish(key, oid('9')))
+        self.receipt(run, oid('a'))
+        self.refused('not_published', work.published, key, **self.publish(key, oid('c')))
+        self.refused('not_published', work.published, key, **self.publish(key, oid('9')))
+        self.do(work.published, key, **self.publish(key, oid('a')))
+        seen = self.snapshot().runs[0]
+        self.assertEqual((seen.output_oid, seen.published_oid), (oid('9'), oid('a')))
+
+    # Checks
+
+    def test_a_rerun_turns_a_pass_into_a_failure(self):
+        key = self.ready_to_merge()
+        self.assertTrue(self.github(key, 'pending', attempt=2))
+        self.assertFalse(self.may_merge(key))
+        self.assertTrue(self.github(key, 'changes', attempt=2))
+        self.assertFalse(self.may_merge(key))
+
+    def test_an_older_check_never_replaces_a_newer_one(self):
+        key = self.ready_to_merge()
+        self.assertTrue(self.github(key, 'changes', number=10))
+        for number, attempt, verdict in ((9, 5, 'pass'), (10, 1, 'pending'), (10, 1, 'pass')):
+            self.assertFalse(self.github(key, verdict, number=number, attempt=attempt))
+        self.assertFalse(self.may_merge(key))
+
+    def test_a_verdict_needs_the_run_that_gave_it(self):
+        key = self.built(self.approved())
+        item, builder = self.get(key), self.snapshot().runs[0]
+        exact = dict(commit_oid=item.head_oid, base_oid=item.base_oid, scope_hash=item.scope_hash, verdict='pass')
+        self.refused('invalid_check', work.record_check, key, 'review', **exact, source=(1,), run_id=builder.id)
+        self.refused('invalid_check', work.record_check, key, 'review', **exact, source=(1, 1, 1))
+        security = self.judge(key, 'security')
+        self.refused('invalid_check', work.record_check, key, 'review', **exact, source=(2,), run_id=security.id)
+
+    def test_merge_rule(self):
+        key = self.ready_to_merge()
+        item, checks = self.get(key), self.snapshot().checks
+        self.assertTrue(work.may_merge(item, checks))
+        for change in (dict(head_oid=oid('c')), dict(base_oid=oid('c')), dict(scope_hash='0' * 64), dict(approval=None),
+                       dict(problem='Broken'), dict(ask=question()), dict(state='building'), dict(needs=('mac',)),
+                       dict(issues=(replace(item.issues[0], latest_hash='new'),))):
+            self.assertFalse(work.may_merge(replace(item, **change), checks), change)
+        for index, check in enumerate(checks):
+            others = checks[:index] + checks[index + 1:]
+            self.assertFalse(work.may_merge(item, others))
+            for verdict in ('pending', 'changes', 'ask'):
+                self.assertFalse(work.may_merge(item, (*others, replace(check, verdict=verdict))))
+
+    def test_a_new_base_needs_new_checks(self):
+        key = self.ready_to_merge()
+        self.do(work.published, key, **{**self.publish(key, oid('a')), 'base_oid': oid('d')})
+        self.assertEqual(self.get(key).state, 'checking')
+        self.assertFalse(self.may_merge(key))
+
+    # Questions
+
+    def test_a_stale_answer_is_refused(self):
+        key = self.approved()
+        first = self.ask(key)
+        second = self.ask(key)
+        self.refused('question_stale', work.answer, key, ask_id=first, answer_id='resume', person='octo')
+        self.refused('answer_unknown', work.answer, key, ask_id=second, answer_id='other', person='octo')
+        self.refused('not_a_person', work.answer, key, ask_id=second, answer_id='resume', person='')
+        self.do(work.answer, key, ask_id=second, answer_id='resume', person='octo')
+        self.assertEqual(self.get(key).state, 'planned')
+        self.refused('question_stale', work.answer, key, ask_id=second, answer_id='resume', person='octo')
+
+    def test_a_yes_to_a_risk_counts_for_that_commit_only(self):
+        key = self.built(self.approved())
+        self.github(key)
+        self.judge(key, 'review')
+        with self.assertRaises(StoreError):
+            self.ask(key, 'accept_risk', 'drop')
+        self.judge(key, 'security', 'ask')
+        self.assertFalse(self.may_merge(key))
+        self.ask(key, 'accept_risk', 'drop')
+        self.do(work.answer, key, ask_id=self.get(key).ask.id, answer_id='accept_risk', person='octo')
+        self.assertTrue(self.may_merge(key))
+        self.judge(key, 'security', 'changes')  # A later Run still speaks louder.
+        self.assertFalse(self.may_merge(key))
+        with self.assertRaises(StoreError):
+            self.ask(key, 'accept_risk', 'drop')
+
+    def test_try_again_and_more_access(self):
+        key = self.approved()
+        self.end(self.start(key, counts='builds'), 'failed')
+        self.ask(key, 'retry', 'drop')
+        self.do(work.answer, key, ask_id=self.get(key).ask.id, answer_id='retry', person='octo')
+        self.assertEqual((self.get(key).builds_used, self.get(key).minutes_used), (0, 5))
+        old = self.get(key).scope_hash
+        self.ask(key, 'allow_access', 'drop', value=['mac'])
+        self.do(work.answer, key, ask_id=self.get(key).ask.id, answer_id='allow_access', person='octo')
+        item = self.get(key)
+        self.assertTrue(item.approved and item.scope_hash != old and 'mac' in item.required)
+
+    # Issues that change
+
+    def test_an_issue_changed_twice_is_asked_about_anew(self):
+        key = self.built(self.approved(1, 2))
+        self.edit(2, 'Second')
+        self.assertEqual(self.get(key).state, 'checking')
+        with self.assertRaises(StoreError) as caught:
+            self.start(key, REVIEWER, 'two')
+        self.assertEqual(caught.exception.code, 'issue_changed')
+        with self.assertRaises(StoreError):
+            self.ask(key)
+        first = self.ask(key, 'use_new_text', 'keep_text')
+        self.edit(2, 'Third')
+        self.assertFalse(work.question_current(self.get(key)))
+        for choice in ('use_new_text', 'keep_text'):
+            self.refused('question_stale', work.answer, key, ask_id=first, answer_id=choice, person='octo')
+        again = self.ask(key, 'use_new_text', 'keep_text')
+        self.do(work.answer, key, ask_id=again, answer_id='use_new_text', person='octo')
+        item = self.get(key)
+        self.assertEqual((item.state, item.issues[1].body, item.approval.source, item.approved),
+                         ('building', 'Third', 'board', True))
+        self.refused('not_published', work.published, key, **self.publish(key, oid('a')))
+
+    def test_keeping_the_approved_text_ignores_that_text_only(self):
+        key = self.ready_to_merge()
+        self.edit(1, 'Second')
+        self.assertFalse(self.may_merge(key))
+        self.do(work.answer, key, ask_id=self.ask(key, 'use_new_text', 'keep_text'), answer_id='keep_text', person='octo')
+        self.assertTrue(self.may_merge(key))
+        self.edit(1, 'Third')
+        self.assertFalse(self.may_merge(key))
+
+    def test_a_question_about_a_change_that_was_undone_goes_away(self):
+        key = self.approved()
+        self.edit(1, 'Second')
+        self.ask(key, 'use_new_text', 'keep_text')
+        self.edit(1, 'Body 1')
+        self.assertEqual((self.get(key).state, self.get(key).ask), ('planned', None))
+
+    def test_the_sentence_about_a_change_is_only_for_that_change(self):
+        key = self.approved()
+        self.end(self.start(key), 'stopped')
+        with self.assertRaises(StoreError):
+            self.start(key, PLANNER)
+        self.edit(1, 'Second')
+        run = self.start(key, PLANNER)
+        self.assertEqual((self.get(key).state, run.saw), ('building', work.changed_issues(self.get(key))))
+        self.end(run, result=replace(DONE, difference='It now asks for two.'))
+        self.assertEqual(work.difference(self.get(key), self.snapshot().runs), 'It now asks for two.')
+        self.ask(key, 'use_new_text', 'keep_text')
+        self.edit(1, 'Third')
+        self.assertEqual(work.difference(self.get(key), self.snapshot().runs), '')
+        self.start(key, PLANNER)  # Also while the old question waits.
+
+    def test_before_approval_the_new_text_is_the_text(self):
+        key = self.propose()
+        label = self.label(key)
+        self.edit(1, 'Second')
+        self.assertEqual((self.get(key).issues[0].body, self.get(key).issues[0].changed), ('Second', False))
+        self.refused('stale', work.approve, key, **label)
+
+    def test_closing_every_issue_drops_the_work_but_never_a_sent_merge(self):
+        key = self.approved(1, 2)
+        run = self.start(key)
+        self.edit(1, 'Body 1', closed=True)
+        self.assertEqual(self.get(key).state, 'building')
+        self.edit(2, 'Body 2', closed=True)
+        self.assertEqual((self.get(key).outcome, self.snapshot().runs[0].ending), ('dropped', 'stopped'))
+        self.assertFalse(self.end(run, output_oid=oid('9')))
+        key = self.ready_to_merge()
+        self.do(work.intend, key, key='merge:1', kind='merge', payload=dict(head_oid=oid('a'), base_oid=oid('b')))
+        self.sql("UPDATE effects SET status='uncertain'")
+        self.edit(1, 'Body 1', closed=True)
+        self.assertEqual(self.get(key).state, 'checking')
+        self.refused('merge_sent', work.drop, key, version=self.get(key).version, why='No')
+        self.do(work.merged, key, head_oid=oid('a'))
+        self.assertEqual(self.get(key).outcome, 'merged')
+
+    # Problems, effects and the schema's own rules
+
+    def test_a_problem_is_not_a_move(self):
+        keys = [self.approved(1), self.approved(2)]
+        self.end(self.start(keys[0], counts='faults'), 'failed', fault='forge')
+        before = self.moves(keys[0])
+        for key in keys:
+            self.do(work.set_problem, key, version=self.get(key).version, key='tool:x', text='A tool is missing.')
+            with self.assertRaises(StoreError):
+                self.start(key)
+        self.assertEqual(self.moves(keys[0]), before)
+        self.assertEqual(self.do(work.clear_problem, 'tool:x'), keys)
+        self.assertEqual((self.get(keys[0]).problem, self.get(keys[0]).faults_used), (None, 0))
+
+    def test_effects_are_intended_once_and_with_the_change(self):
+        key = self.built(self.approved())
+        payload = dict(head_oid=oid('a'), base_oid=oid('b'))
+        self.refused('may_not_merge', work.intend, key, key='merge:1', kind='merge', payload=payload)
+        first = self.do(work.intend, key, key='comment:1', kind='comment', payload={'body': 'Hi'})
+        self.assertEqual(self.do(work.intend, key, key='comment:1', kind='comment', payload={'body': 'Hi'}), first)
+        self.refused('effect_changed', work.intend, key, key='comment:1', kind='comment', payload={'body': 'Ho'})
+        with self.assertRaises(RuntimeError), self.store.write() as db:
+            work.intend(db, key, key='comment:2', kind='comment', payload={}, now=1)
+            work.drop(db, key, version=self.get(key).version, why='No', now=1)
+            raise RuntimeError
+        self.assertEqual((self.get(key).state, self.sql('SELECT COUNT(*) FROM effects')), ('checking', [(1,)]))
+        self.do(work.intend, key, key='commit:1', kind='commit', payload={})
+        self.sql("UPDATE effects SET status='uncertain' WHERE key='commit:1'")
+        self.illegal("UPDATE effects SET status='sent' WHERE key='commit:1'")
+
+    def test_the_schema_refuses_what_the_contract_forbids(self):
+        key = self.propose()
+        self.illegal("UPDATE works SET state='building'")  # Nobody approved it.
+        self.do(work.approve, key, **self.label(key))
+        self.illegal("UPDATE works SET state='checking'")
+        self.illegal("UPDATE works SET state='waiting',back_to='planned'")
+        self.illegal("UPDATE works SET ask_json='{}'")
+        self.illegal("UPDATE works SET state='finished'")
+        self.illegal("UPDATE works SET state='finished',outcome='merged'")
+        self.illegal('DELETE FROM moves')
+        self.illegal("UPDATE moves SET why='other'")
+        self.do(work.drop, key, version=self.get(key).version, why='No')
+        self.illegal("UPDATE works SET state='planned',outcome=NULL")
+        self.refused('finished', work.drop, key, version=self.get(key).version, why='No')
+
+    def test_a_stale_version_is_refused(self):
+        key = self.approved()
+        version = self.get(key).version
+        self.edit(1, 'Second')
+        self.refused('stale', work.drop, key, version=version, why='No')
+
+    def test_a_work_can_start_as_the_review_of_a_foreign_pull_request(self):
+        self.sql("INSERT INTO works(id,repository_id,goal,risk,state,scope_hash,base_branch,pull_number,head_oid,base_oid,"
+                 "position,created_at,moved_at,moved_why) VALUES('w',7,'Review it','normal','checking',?,'main',9,?,?,1,1,1,"
+                 "'Opened')", 'e' * 64, oid('a'), oid('b'))
+        self.github('w')
+        self.judge('w', 'review')
+        self.judge('w', 'security')
+        self.assertFalse(self.may_merge('w'))
+        self.ask('w')
+        self.do(work.answer, 'w', ask_id=self.get('w').ask.id, answer_id='resume', person='octo')
+        self.assertEqual(self.get('w').state, 'checking')
+
+
+if __name__ == '__main__':
+    unittest.main()
