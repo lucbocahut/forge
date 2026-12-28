@@ -7,6 +7,7 @@ from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path
+import time
 
 from ..store import db as storage
 from ..store.canonical import _json
@@ -87,6 +88,7 @@ def _copy(source, directory, new):
                     values['settings_json'] = _json({**json.loads(values['settings_json']), '_probe_execution_ids': []})
                 target.execute(f"INSERT INTO {table}({','.join(values)}) VALUES({','.join('?' * len(values))})",
                                tuple(values.values()))
+        target.execute('INSERT INTO ready_after SELECT id,? FROM repositories WHERE enabled=0', (time.time(),))
     # Only sign-in records the digest of its file; another file must at least be there.
     secrets = {row[0]: None for row in source.execute(
         'SELECT credential_ref FROM configuration WHERE active=1 AND credential_ref IS NOT NULL')}

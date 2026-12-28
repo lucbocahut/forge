@@ -243,7 +243,9 @@ class Settings:
             Configuration(self.database, clock=self.clock).replace_in(
                 db, self.domain, config, expected_revision=expected_revision)
             if self.scope == 'live':
-                db.execute('UPDATE repositories SET enabled=0')
+                # Only a real change counts as switching off.
+                db.execute('UPDATE repositories SET enabled=0 WHERE enabled=1 AND id NOT IN (SELECT value FROM json_each(?))',
+                           (json.dumps([repo['id'] for repo in config['repositories'] if repo['enabled']]),))
                 for repo in config['repositories']:
                     db.execute('INSERT INTO repositories(id,full_name,enabled) VALUES(?,?,?) '
                                'ON CONFLICT(id) DO UPDATE SET full_name=excluded.full_name,enabled=excluded.enabled',

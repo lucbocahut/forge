@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -303,6 +304,29 @@ class SwitchTests(unittest.TestCase):
         switch.switch_back(self.host)
         self.assertEqual((self.host.running, self.host.docker), ([], self.foreign))
         self.assert_old()
+
+    def sign_in(self):
+        """An operator session and a client connection in the store in use."""
+        with runtime.required(self.root).write() as db:
+            db.execute("INSERT INTO operator_sessions(id,operator_id,token_hash,authorization_epoch,created_at,expires_at) VALUES('s','42','s',1,1,4102444800)")
+            db.execute("INSERT INTO client_connections(id,operator_id,token_hash,client_name,authorization_epoch,scopes_json,created_at,expires_at) "
+                       "VALUES('c','42','c','laptop',1,'[]',1,4102444800)")
+
+    def test_the_way_back_signs_everyone_out_and_changes_nothing_else(self):
+        self.sign_in()
+        before, files = rehearse_switch.contents(self.root), rehearse_switch.checksums(self.root)
+        self.assertEqual(rehearse_switch.signed_in(self.root), 2)
+        self.switch()
+        self.assertEqual(rehearse_switch.checksums(self.root), files)
+        with patch.object(switch, 'sign_out', side_effect=sqlite3.OperationalError('disk I/O error')):
+            self.refused('still_signed_in', switch.switch_back, self.host)
+        self.assertEqual(runtime.required(self.root).root, self.old.root)  # The way back itself stays.
+        self.assertEqual((self.host.running, rehearse_switch.signed_in(self.root)), ([], 2))
+        switch.switch_back(self.host)
+        self.assertEqual(rehearse_switch.signed_in(self.root), 0)
+        self.assertEqual(rehearse_switch.contents(self.root), before)
+        after = rehearse_switch.checksums(self.root)
+        self.assertEqual({name for name in files if after[name] != files[name]}, {'sqlite/state/forge.sqlite3'})
 
     def test_a_damaged_old_store_stops_the_way_back(self):
         self.switch()

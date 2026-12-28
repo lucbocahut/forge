@@ -28,6 +28,7 @@ BUILD_ANSWERS = ('retry', 'use_new_text', 'keep_text')            # Another buil
 GO_ON_ANSWERS = BUILD_ANSWERS + ('more_minutes', 'allow_access')  # Go on after a Run that was stopped.
 RETIRE_SECONDS = 600                                              # Longer than any request of ours can live.
 LAPSED = 'The group changed. Set ready again to go on.'
+_BEGUN = "EXISTS (SELECT 1 FROM publication_steps WHERE intent_id=publication_intents.id AND status!='prepared')"
 FORGE = 'forge'                                                   # Who decided, when no person did.
 UNBLOCK_ANSWERS = ('resume', 'allow_access')                      # What a blocked Run asks for.
 
@@ -273,6 +274,8 @@ def approve(db, work_id, *, scope_hash, actor, labeled_at, edited_at, now, paren
     _require(work.scope_hash == scope_hash, 'stale', 'The approval is for another scope')
     ready_at = db.execute('SELECT ready_at FROM works WHERE id=?', (work_id,)).fetchone()[0]
     _require(not work.lapsed or labeled_at > ready_at, 'edited_after_ready', 'The group changed after `ready`')
+    off = db.execute('SELECT at FROM ready_after WHERE repository_id=?', (work.repository_id,)).fetchone()
+    _require(off is None or labeled_at > off[0], 'edited_after_ready', 'The repository was switched on after `ready`')
     if parent or members:
         _require(parent and parent not in members and len(set(members)) == len(members)
                  and {issue.number for issue in work.issues} <= set(members), 'invalid_group', 'This is not the group of this Work')
@@ -837,6 +840,26 @@ def _finish(db, work, outcome, why, now, **fields):
                 minutes=min(run['minutes_reserved'], max(0, now - run['started_at']) / 60))
     _move(db, work, 'finished', why, now, outcome=outcome, ask_json=None, back_to=None, problem=None, problem_key=None,
           **fields)
+
+
+def reset(db, *, now):
+    """Forge was reset: nothing that was approved, asked or intended goes on. The caller has settled whatever was sent."""
+    for row in db.execute("SELECT id FROM works WHERE state!='finished'").fetchall():
+        _finish(db, get(db, row[0]), 'dropped', 'Forge was reset.', now)
+    cancel_unsent(db, now=now)
+
+
+def cancel_unsent(db, *, now):
+    """What never left for GitHub never will."""
+    db.execute("UPDATE effects SET status='refused',updated_at=? WHERE status='intended'", (now,))
+    db.execute("UPDATE publication_intents SET status='superseded',version=version+1,updated_at=? "
+               f"WHERE status='pending' AND NOT {_BEGUN}", (now,))
+
+
+def unsettled(db):
+    """Whether something may have reached GitHub and no answer is saved yet."""
+    return db.execute("SELECT 1 FROM effects WHERE status IN ('sent','uncertain') UNION ALL SELECT 1 FROM publication_intents "
+                      f"WHERE status IN ('working','uncertain') OR status='pending' AND {_BEGUN} LIMIT 1").fetchone() is not None
 
 
 def _merge_target(work):

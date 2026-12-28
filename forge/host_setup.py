@@ -141,7 +141,7 @@ def switch_back(root):
     from .core.switch import switch_back as back
     from .store.migration.host import Host
     back(Host(root, SOURCE))
-    print('The old store is in use again and Forge is stopped. Check out the version from before the switch, '
+    print('The old store is in use again, everyone is signed out and Forge is stopped. Check out the version from before the switch, '
           'then run bin/forge update --no-pull. The new store stays in ' + str(root / 'sqlite-v2') + '.')
 
 

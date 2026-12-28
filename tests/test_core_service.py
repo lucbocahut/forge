@@ -1,4 +1,5 @@
 """After the switch nothing touches the old store, and the service runs only the new core."""
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -10,11 +11,15 @@ import unittest
 from unittest.mock import MagicMock, Mock, patch
 
 from forge.core import importer, screens
+from forge.core.github_effects import Paused
+from forge.core.supervisor import Supervisor
 from forge.onboarding import Onboarding
 from forge.operator_auth import SESSION_COOKIE, digest
 from forge.settings import Settings
 from forge.setup_service import Service, service
 from forge.store import runtime
+from forge.store.db import StoreError
+from tests.core_fixture import REPO, CoreCase
 from tests.test_core_switch import SOURCE, installation
 from tests import test_settings_http
 from tests.test_dashboard import dashboard
@@ -133,6 +138,57 @@ class SwitchedTests(unittest.TestCase):
         self.assertEqual(setup.read()['phase'], 'setup')
         self.assertEqual(running.core.engine.mode(), 'paused')
 
+    def test_only_switching_off_and_on_again_makes_a_label_old(self):
+        settings, store = Settings(self.root), runtime.required(self.root)
+
+        def save(enabled):
+            config = settings.load()
+            config['repositories'][0]['enabled'] = enabled
+            settings.save_config(config)
+            with store.read_snapshot() as db:
+                return [row[0] for row in db.execute('SELECT at FROM ready_after')]
+        self.assertEqual(save(True), [])
+        off, on = save(False), save(True)
+        self.assertLess(off, on)
+        self.assertEqual(save(True), on)
+
+    def test_a_reset_takes_every_authority_away_in_one_transaction(self):
+        from forge.core import work as works
+        from forge.core.people import Actor
+        from forge.core.types import Answer, Question
+        repository = Settings(self.root).load()['repositories'][0]['id']
+        store, now = runtime.required(self.root), time.time()
+        writer = Actor('octo', 'github', 'User', 'write')
+
+        def make(db, number, labeled_at):
+            key = works.propose(db, repository_id=repository, issues=[(number, 'Title', 'Body')], goal='Title', done_when=(), risk='low',
+                                needs=(), base_branch='main', now=now)
+            works.approve(db, key, scope_hash=works.get(db, key).scope_hash, actor=writer, labeled_at=labeled_at, edited_at=None, now=now)
+            return key
+        with store.write() as db:
+            asking, going = make(db, 1, now - 5), make(db, 2, now - 5)
+            works.ask(db, asking, Question('want', 'About', 'Which?', (Answer('a', 'One', 'Then.', 'resume'), Answer('b', 'Drop', 'Gone.', 'drop')),
+                                           'It waits.'), version=works.get(db, asking).version, now=now)
+            works.show_status(db, going, body='Text', now=now)
+        running = service(self.root)
+        running.runner_class, running.github_class = Mock(), Mock()
+        setup = Onboarding(self.root)
+        setup.queue('reset', setup.revision(setup.read()), generation=setup.read()['generation'])
+        with patch('forge.core.engine.Engine.tick'):
+            running.tick()
+        self.assertEqual(setup.read()['phase'], 'setup')
+        with store.read_snapshot() as db:
+            self.assertEqual([tuple(row) for row in db.execute('SELECT state,outcome,moved_why FROM works')],
+                             [('finished', 'dropped', 'Forge was reset.')] * 2)
+            self.assertEqual(db.execute('SELECT count(*) FROM works WHERE ask_json IS NOT NULL').fetchone()[0], 0)
+            self.assertEqual([row[0] for row in db.execute('SELECT status FROM effects')], ['refused'])
+        with store.write() as db:
+            db.execute('UPDATE repositories SET enabled=1 WHERE id=?', (repository,))
+        with self.assertRaisesRegex(StoreError, 'switched on'), store.write() as db:
+            make(db, 3, now - 5)
+        with store.write() as db:
+            make(db, 3, time.time() + 5)
+
     def test_the_real_service_loads_no_old_controller(self):
         old = ('forge.factory.old_service', 'forge.factory.sqlite_runtime', 'forge.factory.sqlite_supervisor',
                'forge.factory.discussions', 'forge.store.transitions', 'forge.deployments')
@@ -142,6 +198,52 @@ class SwitchedTests(unittest.TestCase):
                   'running.core._build(); print([m for m in sys.argv[2:] if m in sys.modules])')
         found = subprocess.run([sys.executable, '-c', script, str(self.root), *old], cwd=SOURCE, capture_output=True, text=True, timeout=60)
         self.assertEqual((found.returncode, found.stdout.strip()), (0, '[]'), found.stderr)
+
+
+class RetireTests(CoreCase):
+    """With the real engine, publisher and a GitHub in memory."""
+
+    def setUp(self):
+        super().setUp()
+        self.supervisor = Supervisor.__new__(Supervisor)
+        self.supervisor.store, self.supervisor.clock, self.supervisor.engine = self.store, self.clock, self.engine
+        self.supervisor._build = lambda: self.engine
+
+    def test_it_waits_for_every_publication_that_is_not_settled(self):
+        run = self.built()
+        self.hub.lose.add('ref')
+        while self.hub.lose:
+            self.effects.publish(run.id, dict(pr_title='Add alerts', commit_message='Add alerts', pr_body='Alerts work.'))
+            self.now += 31
+        for status in ('pending', 'working', 'uncertain'):
+            with self.subTest(status), patch.object(self.engine, 'tick'):
+                self.sql('UPDATE publication_intents SET status=?', status)
+                self.assertEqual(self.supervisor.retire(), 'effects')
+        for _ in range(20):
+            if self.supervisor.retire() is None:
+                break
+            self.now += 31
+        self.assertIsNone(self.supervisor.retire())
+        self.assertEqual((self.engine.mode(), self.work().state, self.hub.count('refs/heads/')), ('paused', 'checking', 1))
+
+    def test_what_was_never_sent_is_cancelled(self):
+        run = self.built()
+        with patch.object(self.effects.publications, 'claim_step', side_effect=Paused), contextlib.suppress(Paused):
+            self.effects.publish(run.id, dict(pr_title='Add alerts', commit_message='Add alerts', pr_body='Alerts work.'))
+        self.assertEqual(self.sql('SELECT status FROM publication_intents'), [('pending',)])
+        self.assertIsNone(self.supervisor.retire())
+        self.assertEqual((self.sql('SELECT status FROM publication_intents'), self.hub.writes), ([('superseded',)], []))
+
+    def test_a_label_from_before_the_switch_on_starts_nothing(self):
+        self.approve()
+        self.hub.issue_row(2)
+        for enabled in (0, 1):
+            self.sql('UPDATE repositories SET enabled=? WHERE id=?', enabled, REPO)
+        self.engine.tick()
+        self.assertEqual((len(self.snapshot().works), self.work().approved, self.engine.errors), (1, True, {}))
+        self.hub.issue_row(2, at='2090-01-02T00:00:00Z')
+        self.engine.tick()
+        self.assertEqual([w.approved for w in self.snapshot().works], [True, True])
 
 
 if __name__ == '__main__':

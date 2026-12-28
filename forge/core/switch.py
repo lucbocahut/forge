@@ -1,6 +1,7 @@
 """Switch an installation from the old store to the new one, and back.
 
-The old store, its marker and its secrets are only read. One rename selects the
+The old store, its marker and its secrets are only read, until the way back ends
+the sign-ins in it. One rename selects the
 new store. Until then the old version starts as if nothing had happened, and
 after a kill at any point the same command finishes what it began.
 """
@@ -13,6 +14,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import time
 
 from ..factory.control import controller_lock
 from ..harnesses.accounts import owner
@@ -21,7 +23,7 @@ from ..store.db import StoreError
 from ..store.migration.snapshot import MigrationError, operation_lock
 from ..store.migration.upgrade import Upgrade
 from ..store.runtime import selection
-from .importer import import_locked, read_old
+from .importer import import_locked, old_store, read_old
 from .store import DIRECTORY, MARKER as NEW, dated, deselect, set_aside
 
 MARKER, SECRET = 'state/storage', 'state/ui-upstream.secret'
@@ -65,7 +67,7 @@ def switch_back(host):
 
     The new store is not opened, because it may be the reason to go back, and it
     stays on disk. All of it also happens when its marker is gone already, since
-    workers may still run. The services stay stopped until the old version is checked out.
+    workers may still run. In the end everyone is signed out. The services stay stopped until the old version is checked out.
     """
     root = host.root
     with _alone(root):
@@ -76,6 +78,19 @@ def switch_back(host):
             check_old(root)
             if os.path.lexists(root / 'state' / NEW):
                 deselect(root)
+            try:
+                sign_out(root)
+            except (OSError, sqlite3.Error, StoreError) as error:
+                raise StoreError('still_signed_in', 'The old store is in use again, but its earlier sign-ins could not be ended. '
+                                                    'Run the same command again before you start the old version') from error
+
+
+def sign_out(root):
+    """The only write to the old store: whoever was signed out since the switch must not be signed in again."""
+    now = time.time()
+    with old_store(root)[0].write() as db:
+        db.execute('UPDATE operator_sessions SET revoked_at=? WHERE revoked_at IS NULL', (now,))
+        db.execute("UPDATE client_connections SET revoked_at=?,revocation_reason='way_back' WHERE revoked_at IS NULL", (now,))
 
 
 @contextmanager
