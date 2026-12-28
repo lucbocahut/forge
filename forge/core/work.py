@@ -92,7 +92,7 @@ def _result(value):
 
 def _run(row):
     code, network, services = json.loads(row['access_json'])
-    return t.Run(**_plain(row, 'log_ref', 'returns', 'stopping'), access=(code, network, tuple(services)),
+    return t.Run(**_plain(row, 'log_ref', 'stopping'), access=(code, network, tuple(services)),
                  saw=tuple(map(tuple, json.loads(row['saw_json']))),
                  result=_result(json.loads(row['result_json'])) if row['result_json'] else None)
 
@@ -110,7 +110,10 @@ def _work(db, row):
                       'FROM work_issues WHERE work_id=? ORDER BY number', (row['id'],))),
                   done_when=tuple(json.loads(row['done_when_json'])),
                   approval=t.Approval(**json.loads(row['approval_json'])) if row['approval_json'] else None,
-                  ask=_question(json.loads(row['ask_json'])) if row['ask_json'] else None)
+                  ask=_question(json.loads(row['ask_json'])) if row['ask_json'] else None,
+                  decisions=tuple(t.Decision(*item) for item in db.execute(
+                      'SELECT subject,kind,question,answer,action,actor,at FROM decisions WHERE work_id=? ORDER BY sequence',
+                      (row['id'],))))
 
 
 _WORKS = 'SELECT w.*, r.full_name AS repository FROM works w JOIN repositories r ON r.id=w.repository_id '
@@ -470,7 +473,7 @@ def ask(db, work_id, question, *, version, now):
     texts = tuple((issue.number, issue.latest_title, issue.latest_body, issue.latest_hash)
                   for issue in work.issues if issue.changed)
     actions = [item.do for item in question.answers]
-    _require(question.question and len(actions) in (2, 3) and len({item.id for item in question.answers}) == len(actions)
+    _require(question.question and question.subject and len(actions) in (2, 3) and len({item.id for item in question.answers}) == len(actions)
              and set(actions) <= set(t.ANSWER_ACTIONS), 'invalid_question', 'A question needs two or three known answers')
     _require(bool(texts) == bool({'use_new_text', 'keep_text'} & set(actions)), 'issue_changed',
              'A changed issue is asked about first, and only then')
@@ -506,6 +509,8 @@ def answer(db, work_id, *, ask_id, answer_id, actor, now):
     chosen = next((item for item in work.ask.answers if item.id == answer_id), None)
     _require(chosen, 'answer_unknown', 'This is not one of the answers')
     why, to, fields = f'{actor.login} answered: {chosen.label}', work.back_to, {}
+    db.execute('INSERT INTO decisions(question_id,work_id,subject,kind,question,answer,action,actor,at) VALUES(?,?,?,?,?,?,?,?,?)',
+               (ask_id, work_id, work.ask.subject, work.ask.kind, work.ask.question, chosen.label, chosen.do, actor.login, now))
     if chosen.do == 'drop':
         _finish(db, work, 'dropped', why, now)
         return chosen

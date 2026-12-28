@@ -410,6 +410,46 @@ class WorkTests(unittest.TestCase):
         item = self.get(key)
         self.assertTrue(item.approved and item.scope_hash != old and 'mac' in item.required)
 
+    def test_every_answer_is_kept_once_as_a_decision(self):
+        key, other = self.approved(1), self.approved(2)
+        self.ask(key)
+        about = replace(question(), question='Which colour?', subject='run:r1')
+        shown = self.do(work.ask, key, about, version=self.get(key).version)  # Replaces the first: that one was never answered.
+        self.assertEqual((self.get(key).ask.subject, self.get(key).decisions), ('run:r1', ()))
+        self.do(work.answer, key, ask_id=shown, answer_id='resume', actor=OPERATOR)
+        first = t.Decision('run:r1', 'want', 'Which colour?', 'resume', 'resume', 'octo', self.clock)
+        self.refused('question_stale', work.answer, key, ask_id=shown, answer_id='drop', actor=OPERATOR)
+        self.do(work.answer, key, ask_id=self.ask(key, 'retry', 'drop'), answer_id='drop', actor=OPERATOR)
+        last = t.Decision('work', 'want', 'Which one?', 'drop', 'drop', 'octo', self.clock)
+        self.assertEqual({item.id: item.decisions for item in self.snapshot().works}, {key: (first, last), other: ()})
+        self.illegal('DELETE FROM decisions')
+        self.illegal("UPDATE decisions SET answer='other'")
+        self.illegal("INSERT INTO decisions(question_id,work_id,subject,kind,question,answer,action,actor,at) "
+                     "SELECT question_id,work_id,subject,kind,question,answer,action,actor,at FROM decisions LIMIT 1")
+
+    def test_a_question_closed_without_an_answer_is_no_decision(self):
+        key = self.approved()
+        self.edit(1, 'Second')
+        self.ask(key, 'use_new_text', 'keep_text')
+        self.edit(1, 'Body 1')
+        self.assertEqual((self.get(key).state, self.get(key).decisions), ('planned', ()))
+        self.ask(key)
+        self.do(work.drop, key, version=self.get(key).version, why='No')
+        self.assertEqual(self.get(key).decisions, ())
+
+    def test_an_answer_and_its_decision_are_saved_together(self):
+        key = self.approved()
+        shown = self.ask(key)
+        with self.assertRaises(RuntimeError), self.store.write() as db:
+            work.answer(db, key, ask_id=shown, answer_id='resume', actor=OPERATOR, now=1)
+            raise RuntimeError
+        self.assertEqual((self.get(key).state, self.get(key).decisions), ('waiting', ()))
+
+    def test_a_run_says_what_it_returns(self):
+        key = self.built(self.approved())
+        self.start(key, SECURITY, 'two')
+        self.assertEqual([run.returns for run in self.snapshot().runs], ['security', 'change'])
+
     def test_an_answer_never_makes_an_approval(self):
         key = self.propose()
         for do, value in (('allow_access', ['mac']), ('more_minutes', 300)):
