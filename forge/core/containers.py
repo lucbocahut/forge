@@ -41,10 +41,9 @@ def exclusive(path):
 
 def _row(db, run_id):
     return db.execute(
-        'SELECT r.*, l.container, l.container_id, l.slot, l.released_at, p.full_name, '
-        'w.state AS work_state, w.scope_hash AS work_scope FROM runs r JOIN leases l ON l.run_id = r.id '
-        'JOIN repositories p ON p.id = r.repository_id LEFT JOIN works w ON w.id = r.work_id '
-        'WHERE r.id = ?', (run_id,)).fetchone()
+        'SELECT r.*, l.container, l.container_id, l.slot, l.released_at, p.full_name, p.enabled '
+        'FROM runs r JOIN leases l ON l.run_id = r.id '
+        'JOIN repositories p ON p.id = r.repository_id WHERE r.id = ?', (run_id,)).fetchone()
 
 
 def _deadline(row):
@@ -59,15 +58,28 @@ def _manifest(row):
 
 
 def authority_in(db, run_id, now):
-    """The Run that may use its container, the mirror and its login right now, or `session_revoked`."""
+    """The Run that may start, get its login and use the mirror right now, or `session_revoked`.
+
+    What let it start must still hold: this is the one place that says so.
+    """
     row = _row(db, run_id)
     if (row is None or row['state'] == 'ended' or row['stopping'] or row['released_at'] is not None or _deadline(row) <= now
-            or row['work_id'] is not None and (
-                row['work_state'] == 'finished' or row['work_state'] == 'waiting' and row['returns'] != 'plan'
-                or row['scope_hash'] != row['work_scope'])):
+            or not row['enabled'] or row['work_id'] is not None and not _still_wanted(works.get(db, row['work_id']), row)):
         raise MirrorError('session_revoked')
     return dict(domain='run', job_id=run_id, execution_fence=row['fence'], deadline=_deadline(row),
                 manifest=_manifest(row), repo_id=row['repository_id'], repo=row['full_name'])
+
+
+def _still_wanted(work, row):
+    kind, exact = row['returns'], (row['input_oid'], row['base_oid']) == (work.head_oid, work.base_oid)
+    if work.state == 'finished' or work.problem or work.scope_hash != row['scope_hash']:
+        return False
+    if kind == 'plan' or works.changed_issues(work):  # Only a planner runs while a request is changed, and only then.
+        return kind == 'plan' and bool(works.changed_issues(work))
+    if kind == 'change':
+        return work.approved and work.state == 'building'
+    # A pull request from outside is judged without an approval. It has no issues.
+    return (work.approved or not work.issues) and work.state == 'checking' and exact
 
 
 # What a worker left behind, kept as private files that are named by their content.
@@ -194,14 +206,14 @@ class Containers:
         """The Run in the words of the kept runner. Fenced means: its end is saved."""
         with self.store.read_snapshot() as db:
             row = _row(db, run_id)
-        code, network, _ = json.loads(row['access_json'])
+        code, network, services = json.loads(row['access_json'])
         return dict(id=run_id, container=row['container'], container_id=row['container_id'], slot=row['slot'],
                     state=row['state'], fenced=row['state'] == 'ended', stopping=bool(row['stopping']), released=row['released_at'] is not None,
-                    execution_fence=row['fence'], deadline=_deadline(row), minutes=row['minutes_reserved'],
+                    execution_fence=row['fence'], started_at=row['started_at'], deadline=_deadline(row), minutes=row['minutes_reserved'],
                     repo=row['full_name'], repo_id=row['repository_id'], base_oid=row['base_oid'],
                     provider=row['provider'], model=row['model'], manifest=_manifest(row),
                     role='build' if code == 'write' else 'read',  # Only a build has anything but its form collected.
-                    work_id=row['work_id'], network=network)
+                    work_id=row['work_id'], network=network, services=services)
 
     def held(self):
         """Every Run whose container is not proven gone, oldest first. This is also the restart recovery."""
@@ -223,11 +235,12 @@ class Containers:
         """Whether this host has memory for one more worker. Asked before a Run is saved, whose time then runs."""
         return self.runner(provider, model).capacity()['allowed'] is True
 
-    def _may_launch(self, job):
+    def _permitted(self, db, job):
         """Read again each time: an answer, a stop or a new scope may have come in between."""
+        if not self.allowed():
+            raise RunnerCapacity({'allowed': False, 'reason': 'paused'})  # Wait, as for a full host.
         try:
-            with self.store.read_snapshot() as db:
-                return authority_in(db, job['id'], self.clock())['execution_fence'] == job['execution_fence']
+            return authority_in(db, job['id'], self.clock())['execution_fence'] == job['execution_fence']
         except MirrorError:
             return False
 
@@ -241,7 +254,7 @@ class Containers:
             template, launch = self.captures.begun(run_id)
             if job['stopping']:
                 stop = 'Its request changed.'
-            if job['state'] == 'starting' and not stop and self.clock() < job['deadline']:
+            if not job['fenced'] and not stop and self.clock() < job['deadline']:
                 try:
                     if not self._launch(runner, job, launch):
                         stop = 'Its work changed before it started.'
@@ -258,63 +271,73 @@ class Containers:
             return 'released'
 
     def _launch(self, runner, job, launch):
-        """False when permission is gone. The container is found by its name, however far a lost launch got."""
-        def allowed():
-            if not self.allowed():
-                raise RunnerCapacity({'allowed': False, 'reason': 'paused'})  # Wait, as for a full host.
-            return self._may_launch(job)
-
+        """False when permission is gone. Only a Run that never came near a start gets a container made."""
         job = {**job, 'note': {**launch, 'deadline': job['deadline'],
                                'input_manifest': {'base_oid': job['base_oid']}}}
+
+        def permitted():
+            with self.store.read_snapshot() as db:
+                return self._permitted(db, job)
         current = runner.inspect(job)
-        if (current is None or current['status'] == 'created') and not allowed():
-            return False
-        if current is None:
+        if current is None and job['state'] == 'starting':
+            if not permitted():
+                return False
             runner.create(job)
             current = runner.inspect(job)
-        if current and current['status'] == 'created':
-            if not allowed():
+        if current is None or current['status'] != 'created':
+            return True  # It runs, or it ran and is gone: `_finish` knows.
+        if not permitted():
+            return False
+        given = self._source(runner, job)['notes']['environment']['services']
+        if sorted(given) != sorted(job['services']) or not set(given) <= set(current['services']):
+            raise RunnerPreparationError('services_differ')
+        runner.prepare(job)  # Hands over the login.
+        with self.store.write() as db:  # Saved before Docker hears of it: from here on it may have started.
+            if not self._permitted(db, job) or not works.mark_running(
+                    db, job['id'], fence=job['execution_fence'], container_id=current['id']):
                 return False
-            runner.prepare(job)  # Hands over the login.
-            if not allowed():
-                return False
-            runner.start(job)
-            current = runner.inspect(job)
-        if current and current['status'] != 'created':
-            with self.store.write() as db:
-                works.mark_running(db, job['id'], fence=job['execution_fence'], container_id=current['id'])
+        runner.start(job)
         return True
+
+    def _source(self, runner, job):
+        """The frozen inputs this Run started with, also put on the job, when they are still this Run's own."""
+        fence = job['execution_fence']  # As read in this pass. An edit gave a stopping Run a new one.
+        record = runner.source_record(job)
+        if (record is None or record['source_input']['manifest_digest'] != digest(job['manifest'])
+                or record['execution_fence'] != fence and not job['stopping']):
+            raise RunnerError('This worker started with other inputs than its Run has')
+        return record
 
     def _finish(self, runner, job, template, stop, fault):
         """Save how it ended, once it did. The container is still there when this returns."""
         current = runner.inspect(job)
-        now = self.clock()
+        now, fence = self.clock(), job['execution_fence']
         exited = current is not None and current['status'] in ('exited', 'dead')
-        lost = current is None and job['state'] == 'running'
-        late = now >= job['deadline'] and not exited
-        if fault and current and current['status'] != 'created':
+        never = current['status'] == 'created' if current else job['state'] == 'starting'
+        lost = current is None and not never
+        ended = exited and current['finished_at'] or now
+        late = ended >= job['deadline']
+        if fault and not never:
             raise RunnerError('A worker that started is never read as one that could not start')
         if not (exited or lost or late or stop or fault):
             return False
-        fence = job['execution_fence']  # As read in this pass. The source record puts back the one it started with.
-        runner.source_record(job)  # Adds the frozen source that an export must match.
+        if current and not never:
+            self._source(runner, job)
         capture = runner.capture(job)
         if fault:
             ending = ('failed', None, fault, None)
         else:
-            # A worker that never started did not use up its time: Forge could not start it.
-            never = current is None or current['status'] == 'created'
             with self.store.read_snapshot() as db:
                 work = works.get(db, job['work_id']) if job['work_id'] else None
-            ending = judge(job, template, capture, work, job['stopping'], bool(stop), late and not never)
+            # A worker that never started did not use up its time: Forge could not start it.
+            ending = judge(job, template, capture, work, job['stopping'], bool(stop) or lost, late and not never)
         ending, result, fault, output = ending
-        # A worker that only reads hands over its form and nothing else.
-        bundle = capture.pop('worktree_bundle', None) if output else None
-        capture.pop('worktree_bundle', None)
-        ref = self.captures.save(job['id'], {**capture, 'stopped': stop}, bundle)
-        started = (current or {}).get('started_at')
-        ended = (current or {}).get('finished_at') if exited else None
-        minutes = min(job['minutes'], max(0, ((ended or now) - started) / 60)) if started else 0
+        bundle = capture.pop('worktree_bundle', None)
+        kept = capture if job['role'] == 'build' else self._facts(job, capture, result)
+        ref = self.captures.save(job['id'], {**kept, 'stopped': stop}, bundle if output else None)
+        # Without Docker's word on when it started, it counts from when its time was reserved.
+        started = (current or {}).get('started_at') or job['started_at']
+        minutes = 0 if never else min(job['minutes'], max(0, (ended - started) / 60))
         with self.store.write() as db:
             if not works.end_run(db, job['id'], fence=fence, ending=ending, result=result, fault=fault,
                                  output_oid=output, minutes=minutes, log_ref=ref, now=now):
@@ -323,6 +346,15 @@ class Containers:
                 self._rest(db, runner, job, capture, now)
             self.settle(db, job['id'], now)
         return True
+
+    def _facts(self, job, capture, result):
+        """All that is kept of a worker that only reads: its checked form, and what Docker and the harness say."""
+        execution, raw = capture.get('execution') or {}, capture.get('result')
+        return dict(result=asdict(result) if result else None, facts=dict(
+            {key: execution.get(key) for key in ('started_at', 'finished_at', 'exit_code', 'oom_killed')},
+            harness_status=(capture.get('execution_envelope') or {}).get('harness_status'),
+            provider=job['provider'], model=job['model'],
+            result_bytes=0 if raw is None else len(json.dumps(raw)), log_bytes=len(capture['logs'].encode())))
 
     def _rest(self, db, runner, job, capture, now):
         """Leave a provider that failed alone for a while."""

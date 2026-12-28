@@ -296,6 +296,7 @@ class ContainerRunner:
                     'exit_code': value['State']['ExitCode'], 'running': value['State']['Running'],
                     'oom_killed': value['State'].get('OOMKilled', False),
                     'image_id': value.get('Image'),
+                    'services': [s for s in value['Config']['Labels'].get('org.forge.services', '').split(',') if s],
                     'startup_protocol': value['Config']['Labels'].get('org.forge.startup-protocol'),
                     'exit_protocol': value['Config']['Labels'].get('org.forge.exit-protocol'),
                     'started_at': engine_time(value['State'].get('StartedAt')),
