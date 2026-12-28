@@ -27,6 +27,7 @@ from .containers import exclusive
 PERMIT_SECONDS = 60      # How old the last look at GitHub may be when a merge is sent.
 RETRY_SECONDS, RETRY_CAP = 30, 900
 MAX_REFUSALS = 3
+STATUS_SECONDS = 24 * 60 * 60  # How long a finished Work is still shown on GitHub.
 COMMENT_SECONDS = 300    # Longer than any request can live: only then is a comment that is not listed not there.
 RETIRE_SECONDS = works.RETIRE_SECONDS
 MAX_LOST = 3             # Merges of one head that never arrived, before it is Forge's to look at.
@@ -55,6 +56,14 @@ def admit(db, begun=False):
     mode = mode_in(db)
     if mode == 'paused' or mode == 'draining' and not begun:
         raise Paused(mode)
+
+
+def begun(db, now):
+    """Whether a draining Forge will still send something: a check or a comment that was intended and is not confirmed."""
+    waiting = db.execute("SELECT DISTINCT e.work_id FROM effects e JOIN works w ON w.id=e.work_id JOIN repositories r ON r.id=w.repository_id "
+                         "WHERE e.kind IN ('comment','check') AND e.status IN ('intended','sent','uncertain') AND r.enabled=1 "
+                         "AND (w.state!='finished' OR w.moved_at>=?)", (now - STATUS_SECONDS,)).fetchall()
+    return any(not work.pull_number or owned(db, work) for work in (works.get(db, row[0]) for row in waiting))
 
 
 def owned(db, work):
@@ -193,6 +202,7 @@ class Builds:
 class GitHubEffects:
     def __init__(self, store, github, sources, captures, *, signing_capability, clock=time.time, reliability=None):
         self.store, self.github, self.clock = store, github, clock
+        self.automatic = lambda repository_id: False  # The engine says where Forge merges without a person.
         self.publications = Publications(store, clock=clock, reliability=reliability)
         self.runtime = PublicationRuntime(
             store, github, sources, jobs=Builds(store, captures, github), signing_capability=signing_capability,
@@ -325,7 +335,13 @@ class GitHubEffects:
             claimed = works.claim_status(db, work.id, found=mine and mine['id'], now=self.clock())
             if claimed is None:
                 return
-            revision, text, known = claimed
+        # Saving that took time. What anyone can read now gets the text for everyone.
+        if claimed[1] != render(True) and self._public(item):
+            with self.store.write() as db:  # The first text never left.
+                works.show_status(db, work.id, body=render(True), now=self.clock())
+                claimed = works.claim_status(db, work.id, found=claimed[2], now=self.clock())
+        revision, text, known = claimed
+        with self.store.read_snapshot() as db:
             effect_id = db.execute('SELECT id FROM effects WHERE key=?', (f'status:{work.id}:{revision}',)).fetchone()[0]
         body = text + '\n\n' + marker
         with self._unclear(effect_id):
@@ -419,6 +435,7 @@ class GitHubEffects:
                 return state
             key = f'merge:{work.id}:{work.head_oid}:{work.base_oid}:{work.scope_hash[:12]}'
             with self.store.write() as db:
+                admit(db)
                 if not works.may_merge(work, checks):
                     return 'changed'
                 lost = db.execute("SELECT count(*) FROM effects WHERE work_id=? AND kind='merge' AND proof_json IS NOT NULL "
@@ -490,9 +507,11 @@ class GitHubEffects:
             now = self.clock()  # Waiting for this transaction may have taken long.
             row = db.execute('SELECT e.*,w.repository_id FROM effects e JOIN works w ON w.id=e.work_id WHERE e.id=?', (effect_id,)).fetchone()
             payload = json.loads(row['payload_json'])
+            enabled = db.execute('SELECT 1 FROM repositories WHERE id=? AND enabled=1', (row['repository_id'],)).fetchone()
             other = db.execute("SELECT 1 FROM effects e JOIN works w ON w.id=e.work_id WHERE w.repository_id=? "
                                "AND e.kind='merge' AND e.status IN ('sent','uncertain')", (row['repository_id'],)).fetchone()
-            if (other or not now - PERMIT_SECONDS < permit['at'] <= now
+            # Nobody can save other settings while this transaction is open.
+            if (not enabled or not self.automatic(row['repository_id']) or other or not now - PERMIT_SECONDS < permit['at'] <= now
                     or (permit['head'], permit['base']) != (payload['head_oid'], payload['base_oid'])):
                 return None
             try:

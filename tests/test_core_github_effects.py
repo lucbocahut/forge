@@ -212,6 +212,21 @@ class AnnounceTests(CoreCase):
             self.assertTrue(self.hub.comments[0]['body'].startswith('For everyone'))
         self.assertNotIn('SECRET', str(self.hub.writes))
 
+    def test_a_repository_that_becomes_public_during_the_claim_gets_the_public_text(self):
+        self.approve()
+        texts = {True: 'For everyone', False: 'SECRET'}
+        self.announce(texts[False])
+        real = works.claim_status
+
+        def claim(*args, **values):
+            self.hub.private = False
+            return real(*args, **values)
+        with mock.patch.object(works, 'claim_status', claim):
+            self.effects.flush(self.work().id, texts.get)
+        self.assertTrue(self.hub.comments[0]['body'].startswith('For everyone'))
+        self.assertNotIn('SECRET', str(self.hub.writes))
+        self.assertEqual(self.sql("SELECT status FROM effects WHERE kind='comment' ORDER BY rowid"), [('refused',), ('confirmed',)])
+
     def test_nothing_is_written_about_a_pull_request_forge_did_not_open(self):
         self.published()
         self.judge('reviewer')

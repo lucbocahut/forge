@@ -324,7 +324,7 @@ class CoreCase(unittest.TestCase):
         run_git([*self.git, 'update-ref', 'refs/heads/main', self.base])
         run_git([*self.git, 'symbolic-ref', 'HEAD', 'refs/heads/main'])
         (cache.path(REPO) / 'forge-refreshed').touch()
-        self.config = {**factory_config.DEFAULT, 'image': IMAGE, 'merge_enabled': True, 'engine_socket': str(self.root / 'docker.sock'),
+        self.config = {**factory_config.DEFAULT, 'image': IMAGE, 'enabled': True, 'merge_enabled': True, 'engine_socket': str(self.root / 'docker.sock'),
                        'seccomp_profile_env': None, 'provider_environment': ['OPENAI_API_KEY'],
                        'repository_merge_policies': {str(REPO): 'auto'}}
         self.docker, self.hub = Docker(), Hub(self.git, self.base, self.config)
