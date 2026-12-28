@@ -38,7 +38,8 @@ Tables and diagrams scroll within their own regions on narrow screens.
 
 ```
 npm install
-npm run dev
+npm run dev          # against a running Forge API
+npm run dev:sample   # against made-up data; exists only in this source tree
 ```
 
 ## Unit tests

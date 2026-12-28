@@ -83,24 +83,4 @@ export default async function (page, { base, scenario, requests }) {
   await waitForText(page, 'Recommended deployments: read')
   const controller = page.locator('#connections [data-key="controller"]')
   assert.equal((await controller.locator('[data-badge]').innerText()).trim(), 'Connected')
-
-  // Activity: each Recently completed card carries its deployment verdict in
-  // a word, and only for a tracked repository.
-  await page.goto(base + '/')
-  await page.locator('#completed [data-key="2:606"] [data-fact="deployment"]').waitFor({ timeout: 10000 })
-  const verdicts = await page.locator('#completed .issue-card').evaluateAll(cards => Object.fromEntries(
-    cards.map(card => [card.dataset.key, card.querySelector('[data-fact="deployment"]')?.textContent.trim() ?? ''])))
-  assert.deepEqual(verdicts, { '2:606': 'deployed', '2:607': 'waiting for deploy', '2:608': 'deploy failed' })
-
-  // Issue page: one Deployment line, in the words of the verdict.
-  await page.goto(base + '/issues/2%3A606')
-  await waitForText(page, 'Normalize webhook signature verification')
-  const line = (await page.locator('#issue-deployment').innerText()).trim()
-  assert.ok(line.startsWith('This change was deployed') && line.includes('according to the live site.'), line)
-  assert.equal(line.includes('abc1234'), false, 'no commit hash in the sentence')
-  // A merged issue: the cube is done, every stage earned, nothing left to do.
-  assert.equal(await page.locator('#issue-workbench').getAttribute('aria-label'), 'Cube for #606, Merged stage, merged')
-  assert.deepEqual(await page.locator('#issue-stages li').evaluateAll(items => items.map(item => item.dataset.state)),
-    ['done', 'done', 'done', 'done', 'done'])
-  assert.equal((await page.locator('#issue-nothing-needed').innerText()).trim(), 'Done. Nothing left to do.')
 }

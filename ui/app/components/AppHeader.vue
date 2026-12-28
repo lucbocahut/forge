@@ -14,7 +14,7 @@ const accountItems = computed<DropdownMenuItem[][]>(() => [
   [{ label: 'Sign out', icon: 'i-lucide-log-out', onSelect: signOut }],
 ])
 // The setup state the phase middleware already read on this navigation.
-// While Forge is not started, Activity and Settings · General redirect to
+// While Forge is not started, the board and Settings · General redirect to
 // guided setup, so the nav offers Setup and GitHub access instead (#73).
 const onboarding = useResources().entry<OnboardingView | { ok: false }>('/api/onboarding')
 const settingUp = computed(() => {
@@ -24,8 +24,7 @@ const settingUp = computed(() => {
 const links = computed(() => [
   settingUp.value
     ? { to: '/onboarding', label: 'Setup', current: (path: string) => path === '/onboarding' }
-    : { to: '/', label: 'Activity', current: (path: string) => path === '/' },
-  { to: '/issues', label: 'Issues', current: (path: string) => path === '/issues' || path.startsWith('/issues/') },
+    : { to: '/', label: 'Board', current: (path: string) => path === '/' },
   { to: settingUp.value ? '/settings/github' : '/settings', label: 'Settings', current: (path: string) => path === '/settings' || path.startsWith('/settings/') },
 ])
 </script>
@@ -38,7 +37,6 @@ const links = computed(() => [
       </span>
     </NuxtLink>
     <div class="flex flex-wrap items-center gap-x-5 gap-y-2">
-      <ActivityPill />
       <AccountsPill />
       <nav aria-label="Main navigation" class="flex items-center gap-4 text-sm sm:gap-5">
         <NuxtLink

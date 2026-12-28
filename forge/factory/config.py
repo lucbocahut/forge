@@ -196,18 +196,18 @@ def _validate(value, installed):
     return config
 
 
-def load(root, *, scope=None, host_default=False):
+def load(root, *, scope=None, host_default=False, database=None):
     from ..configuration_authority import ConfigurationAuthority
-    row = ConfigurationAuthority(root, scope=scope).runtime(host_default=host_default)
+    row = ConfigurationAuthority(root, scope=scope, database=database).runtime(host_default=host_default)
     return validate(row['settings'] if row else {})
 
 
-def save(root, config, *, revision=None, scope=None, storage_revision=None):
+def save(root, config, *, revision=None, scope=None, storage_revision=None, database=None):
     from ..settings import digest
     from ..configuration_authority import ConfigurationAuthority
     from ..store.configuration import ConfigurationConflict
     config = validate(config)
-    authority = ConfigurationAuthority(root, scope=scope)
+    authority = ConfigurationAuthority(root, scope=scope, database=database)
     domain = authority.domain('runtime.json')
     previous = authority.snapshot(domain)
     current = validate(previous['settings'] if previous else {})

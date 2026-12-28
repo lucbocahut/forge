@@ -18,6 +18,26 @@ const ORIGIN = `http://${HOST}:${PORT}`
 // Stands in for Python's secrets.token_urlsafe(32) on the GitHub callback:
 // 43 url-safe characters, inside the [A-Za-z0-9_-]{32,128} range the
 // contracts (§1, cookie forge_setup) call valid.
+const RUNTIME_FIELDS = ['ok', 'reason', 'active', 'runtime', 'runtime_revision', 'coding_accounts', 'observation', 'operator', 'actions', 'deployments']
+const now = () => Math.floor(Date.now() / 1000)
+// The sample board's times are written around 1790000000; show them around now.
+function sampleBoard() {
+  const shift = now() - 1790000000
+  return JSON.parse(JSON.stringify(readFixtureFile('default', 'board')), (key, value) =>
+    ['started_at', 'ended_at', 'moved_at'].includes(key) && value ? value + shift : value)
+}
+// Answering moves the Work on, as the real store does.
+function answerWork(id, { ask_id, answer_id } = {}) {
+  savedBoard ??= sampleBoard()
+  const work = savedBoard.works.find(item => item.id === id)
+  if (work?.ask?.id !== ask_id || !work.ask.answers.some(answer => answer.id === answer_id)) return false
+  const dropped = answer_id === 'drop'
+  Object.assign(work, { ask: null, state: dropped ? 'finished' : 'building', outcome: dropped ? 'dropped' : null, moved_at: now(),
+    issues: work.issues.map(issue => ({ ...issue, changed: false })) })
+  savedBoard.version += 1
+  return true
+}
+
 const CALLBACK_COOKIE = 'synthetic-cookie-Kf3n0pQ7rLxW9sVbZt2yHdE'
 
 let scenario = 'default'
@@ -26,6 +46,7 @@ let requests = []
 // Like the real server, a saved runtime is what later factory reads return.
 let savedSettings = null
 let savedFactory = null
+let savedBoard = null
 let savedSteward = null
 let savedRepositoryView = null
 let savedIssue = null
@@ -308,6 +329,7 @@ const server = http.createServer(async (req, res) => {
     requests = []
     savedSettings = null
     savedFactory = null
+    savedBoard = null
     savedSteward = null
     savedRepositoryView = null
     savedIssue = null
@@ -343,6 +365,13 @@ const server = http.createServer(async (req, res) => {
     record(req, pathname, query, body)
     connectedAgents.find(c => c.id === body.id).status = 'revoked'
     return send(res, 200, withToken({ revoked: true }))
+  }
+  // A new question replaces the open one, as after another change on GitHub.
+  if (pathname === '/__ask') {
+    const work = (savedBoard ??= sampleBoard()).works.find(item => item.ask)
+    work.ask = { ...work.ask, id: body.id }
+    savedBoard.version += 1
+    return send(res, 200, { ok: true })
   }
   if (pathname === '/api/auth/session') {
     record(req, pathname, query, body)
@@ -452,6 +481,8 @@ const server = http.createServer(async (req, res) => {
     let fixture = base === 'pull-requests' && !query.repo_id && !query.number ? resolveGetFixture('pull-request-list', query)
       : base === 'settings' && savedSettings ? savedSettings
       : base === 'factory' && savedFactory ? savedFactory
+      : base === 'board' ? (savedBoard ??= sampleBoard())
+      : base === 'runtime' ? savedFactory || resolveGetFixture('factory', { section: 'board' })
       : base === 'issues' && query.issue && savedIssue?.issue.key === query.issue ? savedIssue
       : base === 'issues' && !query.issue && savedIssueList ? savedIssueList
       : base === 'repositories-steward' && savedSteward ? savedSteward
@@ -465,10 +496,11 @@ const server = http.createServer(async (req, res) => {
         factory_issue: (scoped?.issues || []).find(issue => issue.key === fixture.issue.key) || null,
         deployments: scoped?.deployments || {} }
     }
-    if (base === 'factory' && codingAccounts && fixture.ok !== false) fixture = { ...fixture, coding_accounts: codingAccounts }
+    if (['factory', 'runtime'].includes(base) && codingAccounts && fixture.ok !== false) fixture = { ...fixture, coding_accounts: codingAccounts }
     if (base === 'factory' && query.section === 'completed' && query.limit && fixture.ok !== false) {
       return send(res, 200, withToken(completedPage(fixture, query)))
     }
+    if (base === 'runtime') fixture = Object.fromEntries(Object.entries(fixture).filter(([key]) => RUNTIME_FIELDS.includes(key)))
     return send(res, 200, withToken(fixture))
   }
 
@@ -478,6 +510,9 @@ const server = http.createServer(async (req, res) => {
       && req.headers.origin === ORIGIN
       && req.headers['sec-fetch-site'] === 'same-origin'
     if (!guarded) return send(res, 403, { ok: false, reason: 'Action rejected by mock' })
+    const answered = pathname.match(/^\/api\/works\/([^/]+)\/answer$/)
+    if (answered) return answerWork(answered[1], body) ? send(res, 200, { ok: true })
+      : send(res, 409, { ok: false, reason: 'This question changed or was already answered.' })
     const fixture = resolvePostFixture(base, query)
     if (['repositories-merge-policy', 'repositories-review-scope'].includes(base) && fixture === undefined) {
       savedRepositoryView ??= resolveGetFixture('repositories', { repo_id: String(body.repo_id) })

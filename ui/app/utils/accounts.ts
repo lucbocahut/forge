@@ -1,4 +1,4 @@
-// Coding-account health, as `/api/factory` reports it in `coding_accounts`
+// Coding-account health, as `/api/runtime` reports it in `coding_accounts`
 // (forge/factory/accounts.py). Pure: the global alert bar, the header chip,
 // the factory strip and Settings · Coding accounts all word an account the
 // same way from here.
