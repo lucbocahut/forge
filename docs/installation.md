@@ -239,6 +239,24 @@ status API, which listens only on `127.0.0.1:8788`. Update keeps the `--bind`
 address you chose at setup; pass `--bind` to `bin/forge update` to change it. See
 [the operator UI deployment notes](ui-deployment.md).
 
+### Move to the new store
+
+Turn Forge off in Settings and wait until no worker is left. Then run:
+
+```sh
+bin/forge update --switch-store
+```
+
+After an ordinary update this stops the services, saves a private backup with a
+checksum of every file in `backups/`, copies settings, accounts and sign-in to a new
+store, selects it and starts the services. The old store is never changed. If any
+step fails before the new store is selected, the services start on the old one and
+the command can be run again.
+
+To go back, run `bin/forge update --switch-back`, check out the version from before,
+and run `bin/forge update --no-pull`. The new store stays on disk, unused.
+`tools/rehearse_switch.py` rehearses both on a restored copy.
+
 ## Resume or reconnect
 
 The default private runtime is `~/.local/share/forge`. Use `--root` consistently

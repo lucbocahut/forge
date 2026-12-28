@@ -150,7 +150,7 @@ class BoardHTTPTest(unittest.TestCase):
             return self.ask(db)
 
     def ask(self, db):
-        return operations.ask(db, self.key, replace(QUESTION, answers=(
+        return operations.ask(db, self.key, replace(QUESTION, issue_texts=(), answers=(
             Answer('new', 'Yes', 'Work goes on.', 'resume'), Answer('drop', 'Drop this work', 'Nothing is built.', 'drop'))),
             version=operations.get(db, self.key).version, now=2)
 

@@ -1,13 +1,8 @@
 """The switch to the new store, the way back, and what happens when either is interrupted."""
 import contextlib
 import io
-import json
-import os
 from pathlib import Path
-import subprocess
-import sys
 import tempfile
-import threading
 import unittest
 from unittest.mock import patch
 
@@ -177,6 +172,30 @@ class SwitchTests(unittest.TestCase):
     def test_the_rehearsal_refuses_the_live_directory(self):
         with self.assertRaisesRegex(SystemExit, 'Give a copy'):
             rehearse_switch.rehearse(self.root)
+        self.assertEqual(rehearse_switch.checksums(self.root), self.before)
+
+    def test_the_host_commands(self):
+        from forge import host_setup, host_update
+        host_update.Record(self.root).save(bind='127.0.0.1')
+        self.before = rehearse_switch.checksums(self.root)
+
+        def run(*arguments):
+            with patch('sys.argv', ['forge', 'update', '--no-pull', '--root', str(self.root), *arguments]), \
+                    patch.object(host_setup, 'update') as update, patch.object(host_setup, 'preflight'), \
+                    patch('forge.store.migration.host.Host', return_value=self.host), \
+                    patch.object(host_update, 'reconcile_services', side_effect=lambda root, bind: self.host.start()), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(host_setup.main(), 0)
+            return update.called
+
+        self.assertTrue(run())
+        self.assertFalse(runtime.required(self.root).core)
+        for _ in range(2):  # Repeating it changes nothing.
+            self.assertTrue(run('--switch-store'))
+            self.assertEqual(self.host.running, ['started on sqlite-v2'])
+        self.assertFalse(run('--switch-back'))
+        self.assertEqual(self.host.running, [])
+        self.assertFalse(runtime.required(self.root).core)
         self.assertEqual(rehearse_switch.checksums(self.root), self.before)
 
     def test_a_changed_backup_is_refused(self):
