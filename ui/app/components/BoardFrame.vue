@@ -19,7 +19,7 @@ const line = computed(() => {
   if (props.work.why) return props.work.why
   if (props.work.run) return runName(props.work.run)
   if (props.work.state !== 'planned') return ''
-  return [props.work.approved && APPROVED[props.work.approved], props.work.needs.length && `Needs ${props.work.needs.join(', ')}`].filter(Boolean).join(' · ')
+  return [props.work.approved && APPROVED[props.work.approved], props.work.needs.includes('mac') && 'Builds on the Mac'].filter(Boolean).join(' · ')
 })
 const inside = computed(() => !!props.work.problem || !!props.work.runs.length || !!props.work.pull_url)
 const ICONS: Record<Verdict, { icon: string; color: string }> = {

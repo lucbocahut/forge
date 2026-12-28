@@ -56,7 +56,7 @@ describe('one Work', () => {
 describe('what a Work is about', () => {
   const work = (changes: object) => ({ ...sample().works.find(work => work.id === 'w-1')!, ...changes })
   it('says what a planned Work needs', async () => {
-    expect((await frame('w-90', { work: work({ needs: ['mac'], approved: null }) })).text()).toContain('Needs mac')
+    expect((await frame('w-90', { work: work({ needs: ['mac'], approved: null }) })).text()).toContain('Builds on the Mac')
   })
   it('shows the goal without issues, or when the title does not say it', async () => {
     expect((await frame('w-1', { work: work({ issues: [] }) })).get('h3').text()).toBe('Say hello on the first page')
