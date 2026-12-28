@@ -287,13 +287,45 @@ class PlannerTests(unittest.TestCase):
         self.change(1, labels=('hold',))
         self.refresh()
         self.assertEqual(self.groups(), [[2]])
+        kept = self.only(2)
         self.change(2, labels=('hold',))
         self.refresh()
-        self.assertEqual((self.groups(), self.effects()), ([], []))  # The parent stays open.
-        del self.open[100]
+        item = self.only(2)
+        self.assertEqual((item.id, item.state, item.why, self.effects()), (kept.id, 'planned', 'All its issues are on hold.', []))
+        self.refresh()
+        self.assertEqual(self.only(2), item)  # Said once.
         self.change(1, labels=())
         self.refresh()
+        self.assertEqual((self.only(1).id, self.only(1).why, self.only(1).goal), (kept.id, None, self.open[100].title))
+        self.change(2, labels=())
+        self.refresh()
+        self.assertEqual((self.groups(), self.only(1, 2).id), ([[1, 2]], kept.id))
+
+    def test_ready_starts_nothing_once_the_creation_of_a_group_was_sent(self):
+        self.show(issue(1), issue(2))
+        self.plan(planned(1, 2))
+        self.do(planner.claim, self.effects()[0], public=False)
+        del self.open[2]
+        self.refresh()
         self.assertEqual(self.groups(), [[1]])
+        self.assertIsNone(self.alone(1))
+        self.assertIn('Issue #1 is part of this group.', self.only(1).why)
+        self.do(planner.created, self.only(1).id, 100)  # Its links are not made yet.
+        self.assertIsNone(self.alone(1))
+
+    def test_two_issues_with_the_marker_are_not_adopted(self):
+        self.show(issue(1), issue(2))
+        self.plan(planned(1, 2))
+        body = self.do(planner.claim, self.effects()[0], public=False)['body']
+        self.show(*(Open(number, 'Either', body, 0, by_forge=True, created_at=self.clock) for number in (100, 101)))
+        self.refresh()
+        self.assertIsNone(self.only(1, 2).problem)
+        self.clock += planner.UNSURE_SECONDS
+        self.refresh()
+        self.assertTrue(self.only(1, 2).problem)
+        del self.open[101]
+        self.refresh()
+        self.assertIsNone(self.only(1, 2).problem)
 
     # Groups on GitHub
 

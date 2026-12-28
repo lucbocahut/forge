@@ -23,7 +23,7 @@ CHECKS_MORE = {'mac'}        # The needs that a plan may name. Wider access is a
 DONE_WHEN = '**Done when**'
 READY = 'ready'
 PLAN_AGAIN = 'To be planned again'
-ON_HOLD = 'To be planned again after the hold'
+ON_HOLD = 'All its issues are on hold.'
 
 Group = namedtuple('Group', 'number sent_at settled')
 
@@ -75,8 +75,8 @@ def _waiting(db, repository_id, issues, hold):
     """What is allowed and in no Work. An issue that was in one before counts only with a new text."""
     held = {i.number for w in _open_works(db, repository_id) for i in w.issues}
     before = {tuple(row) for row in db.execute(
-        'SELECT i.number,i.latest_hash FROM work_issues i JOIN works w ON w.id=i.work_id WHERE i.repository_id=? AND w.moved_why NOT IN (?,?)',
-        (repository_id, PLAN_AGAIN, ON_HOLD))}
+        'SELECT i.number,i.latest_hash FROM work_issues i JOIN works w ON w.id=i.work_id WHERE i.repository_id=? AND w.moved_why!=?',
+        (repository_id, PLAN_AGAIN))}
     held |= {g.number for g in _groups(db, repository_id).values()}
     return [i for n, i in sorted(_allowed(db, repository_id, issues, hold).items())
             if n not in held and not i.has_below and _texts([i])[0] not in before]
@@ -130,7 +130,8 @@ def alone(db, repository_id, number, *, issues, base_branch, now, hold=('hold',)
     if issue is None or issue.has_below:
         return None
     held = next((w for w in _open_works(db, repository_id) if number in {i.number for i in w.issues}), None)
-    if issue.parent in {i.number for i in issues} or held and len(held.issues) > 1:
+    group = held and _groups(db, repository_id).get(held.id)
+    if issue.parent in {i.number for i in issues} or held and len(held.issues) > 1 or group and group.sent_at:
         if held:
             works.say(db, held, f'Issue #{number} is part of this group. Set ready on the group, or take the issue out of it.')
         return None
@@ -187,10 +188,10 @@ def _observe_sent(db, repository_id, issues, read_at, now):
         if group.number or not group.sent_at:
             continue
         # GitHub tells whole seconds. An older issue with this marker is someone's copy.
-        found = next((i for i in issues if i.by_forge and i.created_at >= int(group.sent_at) and f'<!-- forge-group {key} ' in i.body), None)
+        found = [i for i in issues if i.by_forge and i.created_at >= int(group.sent_at) and f'<!-- forge-group {key} ' in i.body]
         work = works.get(db, key)
-        if found:
-            created(db, key, found.number, now=now)
+        if len(found) == 1:
+            created(db, key, found[0].number, now=now)
         elif work.state != 'finished' and not work.problem and now - group.sent_at >= UNSURE_SECONDS:
             works.set_problem(db, key, version=work.version, key='group:' + key, text='The group could not be created on GitHub.')
 
@@ -212,9 +213,11 @@ def _follow(db, repository_id, issues, read_at, base_branch, now, hold):
             parent = shown.get(group.number)
             members = [i for i in allowed.values() if parent and i.parent == parent.number]
             fields = dict(goal=parent.title, done_when=_done_when(parent.body)) if parent else {}
+        if not members and parent and any(i.parent == parent.number for i in issues):
+            works.say(db, work, ON_HOLD)
+            continue
         if not members:
-            held = parent and any(i.parent == parent.number for i in issues)
-            works.drop(db, work_id, version=work.version, why=ON_HOLD if held else PLAN_AGAIN, now=now)
+            works.drop(db, work_id, version=work.version, why=PLAN_AGAIN, now=now)
             continue
         _refill(db, work, members, base_branch, now, **fields)
         if work.why and not any(f'#{i.number} ' in work.why and READY in i.labels for i in members):
@@ -294,8 +297,7 @@ def _intend(db, repository_id, public, now):
         if work.repository_id != repository_id:
             continue
         key, wanted = 'group:' + work.id, {}
-        if work.state == 'finished' and work.id in groups and groups[work.id].number and not db.execute(
-                'SELECT 1 FROM works WHERE id=? AND moved_why=?', (work.id, ON_HOLD)).fetchone():
+        if work.state == 'finished' and work.id in groups and groups[work.id].number:
             wanted = {key + ':close': dict(do='close')}
         elif _loose(work) and len(work.issues) > 1 and work.id not in groups:
             wanted = {key: dict(do='create', public=public), **{f'{key}:{i.number}': dict(do='link', issue=i.number) for i in work.issues}}
