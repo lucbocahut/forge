@@ -334,6 +334,10 @@ def _counts(db, work, template, input_oid, base_oid, conflict):
     failing = {row[0] for row in db.execute(
         "SELECT name FROM checks WHERE work_id=? AND verdict='changes' AND commit_oid=? AND base_oid=? AND scope_hash=?",
         (work.id, work.head_oid, work.base_oid, work.scope_hash))}
+    refused = next((d.do for d in reversed(work.decisions) if d.subject == f'check:security:{work.head_oid}'), None) == 'retry'
+    if refused and db.execute("SELECT 1 FROM checks WHERE work_id=? AND name='security' AND verdict='ask' AND commit_oid=? "
+                              'AND base_oid=? AND scope_hash=?', (work.id, work.head_oid, work.base_oid, work.scope_hash)).fetchone():
+        failing.add('security')  # A person's no to a risk stands when the base moves.
     _require(said in BUILD_ANSWERS or work.state == 'checking' and (failing or conflict), 'nothing_to_build',
              'No check, conflict or answer asks for another build')
     return 'mac' if failing == {'mac'} else 'builds'
@@ -683,8 +687,8 @@ def clear_problem(db, key, *, note=None, now=None):
     for work_id in held:
         work, run, words = get(db, work_id), None, note or 'Go on with your own judgment'
         if asked in ('asks', 'repeats'):
-            run = db.execute('SELECT id,ending FROM runs WHERE work_id=? AND template=? ORDER BY ordinal DESC LIMIT 1',
-                             (work_id, name)).fetchone()
+            run = db.execute('SELECT id,ending FROM runs WHERE work_id=? AND template=? AND scope_hash=? '
+                             'ORDER BY ordinal DESC LIMIT 1', (work_id, name, work.scope_hash)).fetchone()
             runs = _runs_of(db, work_id)
             lacked = {bare(m.name) for r in runs if run and r.id == run['id'] and r.result for m in r.result.missing}
             if refused := sorted(lacked & refused_access(work, runs)):
