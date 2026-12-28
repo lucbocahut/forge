@@ -228,6 +228,8 @@ class Hub(GitHub):
             return {'id': 5, 'app': {'id': 15368}, 'head_sha': self.actions[-1]['head_sha']}
         if plain.startswith('/actions/workflows/'):
             return {'id': 77}
+        if plain.startswith('/contents/'):
+            return {'sha': 'd' * 40}
         if plain == '/actions/runs':
             return {'workflow_runs': [r for r in self.actions if r['head_sha'] in path]}
         if plain.startswith('/actions/runs/'):

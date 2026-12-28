@@ -2,7 +2,9 @@
 import unittest
 from unittest import mock
 
-from forge.core import status, types as t, work as works
+from forge.core import recovery, status, types as t, work as works
+from forge.core.forms import RISK_AREAS
+from forge.core.people import Actor
 from tests.core_fixture import NAME, REPO, CoreCase
 
 ASK = t.Question('want', 'About this.', 'Which one?', (t.Answer('a', 'One', 'Then.', 'resume'), t.Answer('b', 'Drop', 'Gone.', 'drop')), 'It waits.')
@@ -40,7 +42,6 @@ class LoopTests(EngineCase):
             self.assertEqual((self.last().template, self.last().provider), (name, 'claude'))
             payload = dict(verdict='pass', findings=[])
             if name == 'security':
-                from forge.core.forms import RISK_AREAS
                 payload.update(risks=dict.fromkeys(RISK_AREAS, False), concern=None)
             self.finish(self.last(), self.templates[name].returns, payload)
             self.next = t.WaitNext('')
@@ -211,20 +212,21 @@ class StepTests(EngineCase):
         self.assertTrue(self.work().problem_key.startswith('missing:'))
         self.assertEqual(self.snapshot().runs, ())
 
-    def test_grok_is_an_unavailable_provider_and_not_a_problem(self):
-        self.pool = [dict(provider='grok', model=None)]
+    def test_grok_is_an_unavailable_provider(self):
+        self.pool = [dict(provider='grok', model=None), dict(provider='claude', model=None)]
         self.hub.issue_row(1)
         seen = []
-        self.next = lambda work, runs, checks, available: seen.append(available.providers) or t.RunNext('builder')
+        self.next = lambda work, runs, checks, available: seen.append(available.providers) or t.RunNext('builder', avoid_provider='claude')
         self.tick()
-        self.assertEqual((seen, self.work().problem, self.snapshot().runs), ([()], None, ()))
+        self.assertEqual((seen, self.work().problem, self.last().provider), ([('claude',)], None, 'claude'))
 
-    def test_a_check_waits_when_only_the_builders_provider_is_free(self):
+    def test_the_builders_provider_never_judges_its_own_work(self):
         self.upto_published()
         self.pool = [dict(provider='codex', model=None)]
+        self.config['provider_pool'] = [dict(provider='codex')]
         self.next = t.RunNext('reviewer', avoid_provider='codex')
         self.tick()
-        self.assertEqual((len(self.snapshot().runs), self.work().problem), (1, None))
+        self.assertEqual((len(self.snapshot().runs), self.work().problem_key), (1, 'provider:none'))
 
     def test_a_full_host_saves_no_run(self):
         self.room = False
@@ -258,20 +260,106 @@ class StepTests(EngineCase):
                 self.tick()
                 self.assertFalse(any(c.verdict == 'pass' for c in self.snapshot().checks))
 
-    def test_a_conflict_and_a_moved_base_reach_the_builder(self):
+    def conflict(self):
         self.upto_published()
         self.ran()
         self.tick()
-        old, moved = self.work().base_oid, self.commit(self.base, 'other')
+        moved = self.commit(self.base, 'other')
         self.hub.refs['main'], self.hub.mergeable = moved, False
-        self.tick()
-        self.assertEqual((self.work().base_oid, moved != old), (moved, True))
-        newest = max(self.snapshot().checks, key=lambda c: c.at)
-        self.assertEqual((newest.base_oid, newest.verdict), (moved, 'changes'))
-        self.next = t.RunNext('builder', findings=newest.findings)
+        self.next = t.WaitNext('the tests check')
+        return moved
+
+    def test_a_conflict_goes_to_the_builder_with_the_new_base(self):
+        moved = self.conflict()
         self.tick()
         _, launch = self.containers.captures.begun(self.last().id)
-        self.assertEqual((self.last().base_oid, launch['prompt'].count('Merge commit')), (moved, 1))
+        self.assertEqual((self.last().template, self.last().base_oid, self.work().state), ('builder', moved, 'building'))
+        self.assertEqual(launch['prompt'].count('Merge commit ' + moved), 1)
+
+    def test_a_conflict_with_no_tries_left_asks_about_the_goal(self):
+        self.conflict()
+        self.sql('UPDATE works SET builds_used=?', t.MAX_BUILDS)
+        self.tick()
+        self.assertEqual((self.work().state, len(self.snapshot().runs)), ('waiting', 1))
+
+    def test_a_moved_base_makes_old_checks_count_no_more(self):
+        self.upto_published()
+        self.ran()
+        self.tick()
+        moved = self.commit(self.base, 'other')
+        self.hub.refs['main'] = moved
+        self.hub.actions = []
+        self.tick()
+        self.assertEqual(self.work().base_oid, moved)
+        self.assertFalse(any(c.base_oid == moved for c in self.snapshot().checks))
+
+    def test_a_head_without_the_newest_base_goes_back_when_a_mac_must_build_it(self):
+        self.approve(needs=('mac',))
+        self.next = t.RunNext('builder')
+        self.tick()
+        self.finish_build(self.last())
+        self.next = t.WaitNext('')
+        self.tick(6)
+        self.hub.refs['main'] = self.commit(self.base, 'other')
+        self.tick()
+        self.assertEqual([c.verdict for c in self.snapshot().checks if c.name == 'mac'], ['changes'])
+
+    def test_tests_that_never_start_are_seen_after_half_an_hour(self):
+        self.upto_published()
+        self.assertIsNone(self.work().problem)
+        self.now += 1800
+        self.tick()
+        self.assertEqual(self.work().problem, 'GitHub did not start the tests in ci.yml.')
+        self.ran()
+        self.tick()
+        self.assertIsNone(self.work().problem)
+
+    def test_a_project_without_the_workflow_is_seen_at_once(self):
+        with mock.patch('forge.core.observe.workflow_id', lambda *a: None):
+            self.upto_published()
+            self.tick()
+        self.assertIn('has no workflow ci.yml', self.work().problem)
+
+    def test_a_signed_out_provider_is_asked_about_once_and_a_resting_one_waits(self):
+        self.config['provider_pool'] = [dict(provider='codex'), dict(provider='claude')]
+        self.hub.issue_row(1)
+        self.next = t.RunNext('builder')
+        self.sql("INSERT INTO provider_cooldowns VALUES('a','codex','provider_error',?,1,NULL)", self.now + 9999)
+        self.pool = [dict(provider='codex', model=None)]
+        self.tick()
+        self.assertEqual(self.work().state, 'planned')
+        self.pool = []
+        self.tick()
+        self.assertEqual((self.work().state, self.work().ask.kind), ('waiting', 'do'))
+
+    def test_no_wait_stays_unseen(self):
+        self.room = False
+        self.hub.issue_row(1)
+        self.next = lambda work, *_: t.WaitNext('') if work.problem else t.RunNext('builder')
+        self.tick()
+        self.assertIsNone(self.work().problem)
+        self.now += 1800
+        self.tick()
+        self.assertEqual(self.work().problem, 'This computer has no room for another worker.')
+        self.tick()
+        self.assertTrue(self.work().problem)
+        self.room = True
+        self.tick()
+        self.assertEqual((self.work().problem, self.last().state), (None, 'running'))
+
+    def test_a_docker_that_stays_unclear_is_seen(self):
+        self.hub.issue_row(1)
+        self.next = t.RunNext('builder')
+        self.tick()
+        self.next = t.WaitNext('')
+        self.docker.broken = True
+        self.tick()
+        self.now += 1800
+        self.tick()
+        self.assertIn('no clear answer', self.work().problem)
+        self.docker.broken = False
+        self.tick()
+        self.assertIsNone(self.work().problem)
 
     def test_a_closed_pull_request_is_a_problem_until_it_is_open_again(self):
         self.upto_published()
@@ -296,6 +384,78 @@ class StepTests(EngineCase):
         self.hub.refuse['comments'] = 500
         self.upto_published()
         self.assertEqual(self.work().problem, None)
+
+
+class WholeTests(EngineCase):
+    """With the real recovery: nothing in between is faked but Docker and GitHub."""
+
+    def setUp(self):
+        super().setUp()
+        self.next = recovery.after
+        self.hub.issue_row(1)
+
+    def until(self, template, ticks=12):
+        for _ in range(ticks):
+            self.tick()
+            if self.snapshot().runs and self.last().template == template and self.last().state == 'running':
+                return self.last()
+        self.fail((template, self.work(), self.last()))
+
+    def build(self, text):
+        self.finish_build(self.until('builder'), text)
+        for _ in range(8):
+            self.tick()
+            if self.work().state == 'checking':
+                return self.ran()
+        self.fail(self.work())
+
+    def say(self, name, verdict='pass', findings=()):
+        payload = dict(verdict=verdict, findings=list(findings))
+        if name == 'security':
+            payload.update(risks=dict.fromkeys(RISK_AREAS, False), concern=None)
+        self.finish(self.until(name), self.templates[name].returns, payload)
+
+    def test_build_review_build_again_and_merge(self):
+        self.build('second')
+        self.say('reviewer', 'changes', [dict(file='README', line=1, problem='Say more.')])
+        self.build('third')
+        self.assertIn('Say more.', self.containers.captures.begun(self.last().id)[1]['prompt'])
+        self.say('reviewer')
+        self.say('security')
+        self.tick(4)
+        work = self.work()
+        self.assertEqual((work.outcome, work.builds_used, work.faults_used), ('merged', 2, 0))
+        self.assertEqual((self.hub.count('/pulls', 'POST'), self.hub.count('/merge'), len(self.hub.comments)), (1, 1, 1))
+        self.assertFalse(any(self.docker.resources.values()))
+
+    def test_a_restart_at_every_step_does_nothing_twice(self):
+        def fresh(times=1):
+            for _ in range(times):
+                self.restart()
+                self.engine.tick()
+                self.now += 31
+        self.tick = fresh
+        self.build('second')
+        self.say('reviewer')
+        self.say('security')
+        self.tick(4)
+        self.assertEqual((self.work().outcome, len(self.snapshot().runs)), ('merged', 3))
+        self.assertEqual((self.hub.count('/pulls', 'POST'), self.hub.count('/merge'), self.hub.count('/git/commits', 'POST')), (1, 1, 1))
+
+    def test_an_edited_request_is_explained_asked_and_kept(self):
+        self.until('builder')
+        self.hub.issue_rows[1]['body'] = 'An alert arrives by mail.'
+        run = self.until('planner')
+        self.finish(run, 'plan', {'difference': [dict(issue=1, sentence='Add alerts now sends the alert by mail.')]})
+        self.tick(2)
+        work = self.work()
+        self.assertEqual(work.state, 'waiting')
+        self.assertIn('by mail', work.ask.question)
+        self.assertEqual([r.ending for r in self.snapshot().runs], ['done', 'stopped'])
+        keep = next(a for a in work.ask.answers if a.do == 'keep_text')
+        self.do(works.answer, work.id, ask_id=work.ask.id, answer_id=keep.id, actor=Actor('octo', 'operator'), now=self.now)
+        self.until('builder')
+        self.assertEqual(self.work().faults_used, 0)
 
 
 class StatusTests(unittest.TestCase):

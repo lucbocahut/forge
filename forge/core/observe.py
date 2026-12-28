@@ -9,7 +9,7 @@ from .people import Actor, is_person
 from .types import Check, Finding, ProblemNext
 
 READ_ACTIONS = {'actions': 'read'}
-LATE = 60 * 60           # Seconds a workflow may take to appear for a new head.
+LATE = 30 * 60           # Seconds a workflow may take to appear for a new head.
 
 GROUP = '''query IssueGroup($id: ID!) { node(id: $id) { ... on Issue {
   number lastEditedAt repository { databaseId }
@@ -128,10 +128,13 @@ def tests(github, item, work, runs, workflow, workflow_id, now):
                       url=run.get('html_url') if run else None, source=mac.source(run) if run else ())
         return mac.Reading(check, ProblemNext(problem, text) if problem else None)
 
+    name = workflow.rsplit('/', 1)[1]
+    if workflow_id is None:
+        return reading('pending', (), 'tests-missing', f'This project has no workflow {name} that runs its tests.')
     if run is None:
-        if now - work.moved_at <= LATE:
+        if now - work.moved_at < LATE:
             return reading('pending')
-        return reading('pending', (), 'tests-not-started', 'The tests of this project did not start.')
+        return reading('pending', (), 'tests-not-started', f'GitHub did not start the tests in {name}.')
     if ((_suite(github, item, run).get('app') or {}).get('id')) != mac.GITHUB_ACTIONS_APP:
         return reading('pending', (), 'tests-other-app', 'The test result did not come from GitHub Actions.')
     if run.get('status') != 'completed':
@@ -167,10 +170,10 @@ def mac_build(github, item, work, runs, workflow_id, now):
                     trusted_blob=_blob(github, item, mac.WORKFLOW, work.base_oid), **extra)
 
 
-def stale(work, now, name='tests'):
-    """This head can never pass on this base. The builder hears it the way it hears a failed test."""
-    return Check(work.id, name, work.head_oid, work.base_oid, work.scope_hash, 'changes', now, (merge_base(work, work.base_oid),),
-                 source=(0, 2 ** 31, 0))  # Newer than any answer GitHub gave before it saw the conflict.
+def stale(work, now):
+    """The Mac builds the head itself. Without the newest base in it, that head can never pass."""
+    return Check(work.id, 'mac', work.head_oid, work.base_oid, work.scope_hash, 'changes', now, (merge_base(work, work.base_oid),),
+                 source=(0, 2 ** 31, 0))
 
 
 def merge_base(work, base):
