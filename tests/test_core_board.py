@@ -38,9 +38,9 @@ def shown(item, runs=(), checks=()):
 
 
 APPROVED = Approval('someone', 'ready', 's', 1)
-QUESTION = Question(kind='want', about='Stock warnings.', question='Which version?', answers=(
-    Answer('new', 'Use the new version', 'It is built again.', 'use_new_text'),
-    Answer('old', 'Keep the approved one', 'Work goes on.', 'keep_text', value='private')),
+QUESTION = Question(kind='want', about='Stock warnings.', question='“Pause warnings at night” now also covers weekends. Build it that way?', answers=(
+    Answer('new', 'Yes, build the new version', 'It is built again.', 'use_new_text'),
+    Answer('old', 'No, keep what I approved', 'Work goes on.', 'keep_text', value='private')),
     if_silent='Only this waits.', details='The text', id='q1', scope_hash='private-scope', commit_oid='private-commit',
     issue_texts=((1, 'private-title', '', ''),))
 
@@ -80,7 +80,7 @@ class PaperTest(unittest.TestCase):
             issue(41), issue(42, latest_hash='b', seen_hash='b'), issue(43, latest_hash='b'))))
         self.assertEqual([row['changed'] for row in view['issues']], [False, False, True])
         self.assertEqual(set(view['ask']), {'id', 'about', 'question', 'answers', 'if_silent', 'details'})
-        self.assertEqual(view['ask']['answers'][0], {'id': 'new', 'label': 'Use the new version', 'then': 'It is built again.'})
+        self.assertEqual(view['ask']['answers'][0], {'id': 'new', 'label': 'Yes, build the new version', 'then': 'It is built again.'})
         self.assertNotIn('private', json.dumps(view))
 
 
@@ -180,12 +180,11 @@ class BoardHTTPTest(unittest.TestCase):
 
     def test_runtime_has_what_the_settings_need_and_no_board(self):
         view = {'active': True, 'runtime': {'enabled': True}, 'runtime_revision': 'r', 'coding_accounts': [], 'issues': [1],
-                'jobs': [1], 'summary': {'workers': [{'id': 'j'}], 'merged_day': 1}}
+                'jobs': [1], 'summary': {}}
         with patch('forge.factory.control.factory_view', return_value=view):
             handler = self.handler('/api/runtime'); handler.command = 'GET'
             handler._send = Mock(); handler.do_GET()
         result = json.loads(handler._send.call_args.args[0])
-        self.assertEqual(result['workers'], [{'id': 'j'}])
         self.assertEqual(result['runtime_revision'], 'r')
         self.assertFalse({'issues', 'jobs', 'summary'} & set(result))
 

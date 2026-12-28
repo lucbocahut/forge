@@ -207,16 +207,16 @@
    "ask": {
     "id": "ask-1",
     "about": "Stock warnings: tell the right people before something sells out.",
-    "question": "One of the three requests changed after you approved it. Which version should Forge build?",
+    "question": "“Pause warnings at night” now also covers weekends. Build it that way?",
     "answers": [
      {
       "id": "new",
-      "label": "Use the new version",
-      "then": "Forge builds the new text and checks everything again."
+      "label": "Yes, build the new version",
+      "then": "Forge builds the new version and checks everything again."
      },
      {
       "id": "old",
-      "label": "Keep the approved one",
+      "label": "No, keep what I approved",
       "then": "Work goes on where it stopped. The change is left out."
      },
      {
@@ -226,7 +226,7 @@
      }
     ],
     "if_silent": "Only this work waits. Everything else goes on.",
-    "details": "Pause warnings at night. Now: “No warnings between 22:00 and 07:00, and none at the weekend.”"
+    "details": "Pause warnings at night. Approved: “No warnings between 22:00 and 07:00.” Now: “No warnings between 22:00 and 07:00, and none at the weekend.”"
    },
    "pull_url": null,
    "outcome": null,

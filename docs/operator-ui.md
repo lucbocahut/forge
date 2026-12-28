@@ -4,7 +4,7 @@ Forge owns its implementation details. The UI presents decisions about the work
 an operator wants the factory to do.
 
 - Keep the Forge logo as the home link. Keep Settings in the top bar alongside Help,
-  highlighted within settings; the logo returns to the factory. Use General,
+  highlighted within settings; the logo returns to the board. Use General,
   Repositories and Connections as the Settings tabs. Connections contains GitHub,
   coding accounts and external agents. Use the green
   SETTINGS eyebrow above each settings page title; avoid duplicate navigation.
@@ -49,11 +49,6 @@ an operator wants the factory to do.
   from covering focused controls or anchor targets. Do not hide functionality on
   mobile; simplify the layout instead.
 
-- Header activity uses compact role-colored spinners with running worker counts,
-  plus a count of tracked issues queued for enabled repositories. Hide zero
-  counts and stale or unavailable observations; keep diagnostics on the Factory
-  page. Exclude internal recovery workers from header activity. Never animate a queue count. Do not duplicate factory status or
-  saved-draft messages in the header.
 - Settings tabs share one content width, left edge, top spacing and title style.
   Help uses the same outer spacing with a reading column and topic sidebar.
 
@@ -104,8 +99,7 @@ inventing a successful Review or Audit.
 
 ## Issue decisions
 
-Activity is the default home page and first work tab. It shows running workers
-and diagnostic output. Issues is the worklist, available from the second tab.
+Issues is the worklist.
 Show open issues from enabled repositories, including work without a ready label.
 Reading or refreshing the inventory must never admit work. Search and repository
 and state filters preserve focus, with completed work available separately.
@@ -127,22 +121,17 @@ execution while the scheduler uses creation order.
 - Worker capacity is automatic from host memory; operators set only per-role maxima.
   Describe memory waits as queued work that retries automatically, not an issue failure.
 
-## Live Factory dashboard
+## The board
 
-- Keep the Factory heading, statistics and stage columns in stable positions.
-  Show queued issues, productive workers by role, attention count and tracked
-  merges. Investigations and cleanup remain separate from productive activity.
-- A running count requires fresh supervisor and worker observations. Measure work
-  duration from the container start time, never the issue's discovery time or a
-  browser refresh. Update timers locally between polls.
-- Running issue cards have restrained moving waves along their top and bottom
-  edges, in their role's color. Queued, blocked, starting and stale cards do not
-  animate. Reduced motion uses a static active border.
-- Preserve each card's DOM identity across polls and stage transitions, including
-  focused controls and open detail panels. Only actual stage changes animate;
-  resizing the viewport must cancel movement rather than displace cards.
-- Keep the last known counts and cards after a failed refresh. Label them as last
-  observed, stop motion and freeze elapsed times until fresh evidence returns.
-- Translate internal reasons into plain language and an available next action.
-  For example, blocked_auth identifies the account needing sign-in and links to
-  Coding accounts, while the issue remains queued for an available account.
+- The home page is the board: planned, building, checking, waiting for you,
+  finished. Everything on it is a field of a Work, a Run or a Check. If a case
+  cannot be drawn, change the objects, not the drawing.
+- A box is an issue and opens it on GitHub. Several issues of one Work share a
+  named frame; a single issue has none. No legend, counters or help text.
+- A frame glides only when its Work changed state, a box only when it changed
+  frame. Reduced motion shows the new place at once, and screen readers hear it.
+- A question is shown whole, never shortened, with the recommended answer first.
+- A Forge problem reads "Forge is fixing this" where the Work already is. It is
+  never a question.
+- On a phone the same places form one list, starting with what waits.
+- Colors come from the tokens in `main.css`, which has a light and a dark set.
