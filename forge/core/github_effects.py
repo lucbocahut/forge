@@ -73,9 +73,8 @@ def announce(db, work, checks, now, *, status=None):
 
     `status` is the text from status.text(). The store sends only the newest one.
     """
-    for check in checks if owned(db, work) else ():
-        if (check.name in ROLES and check.verdict in CONCLUSIONS and work.pull_number
-                and (check.commit_oid, check.base_oid, check.scope_hash) == (work.head_oid, work.base_oid, work.scope_hash)):
+    for check in works.standing(work, checks).values() if owned(db, work) else ():
+        if check.name in ROLES and check.verdict in CONCLUSIONS and work.pull_number:
             marker = f'{work.id}:{check.name}:{check.commit_oid}:{check.base_oid}:{check.scope_hash[:12]}'
             _intend(db, work, f'check:{marker}:{check.verdict}:{".".join(map(str, check.source))}', 'check', dict(
                 role=ROLES[check.name], pull=work.pull_number, head=check.commit_oid, marker=marker,

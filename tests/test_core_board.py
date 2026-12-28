@@ -98,6 +98,15 @@ class PaperTest(unittest.TestCase):
 
 
 class BoardTest(unittest.TestCase):
+    def test_text_from_github_or_a_worker_shows_nothing_hidden(self):
+        view = shown(work(goal='A\u202e goal\nhere\u200b', problem='It\x1b[31m waits\u2069', issues=(issue(41, title='T\u200bitle\u202e'),)))
+        self.assertEqual((view['goal'], view['problem'], view['issues'][0]['title']), ('A goal here', 'It[31m waits', 'Title'))
+
+    def test_the_interface_shows_it_as_text_only(self):
+        for path in (FIXTURE.parents[4] / 'app').rglob('*.vue'):
+            if not path.name.startswith('Help'):  # Forge's own help pages, cleaned on the server.
+                self.assertNotRegex(path.read_text(), r'v-html|innerHTML', path.name)
+
     def test_a_mac_check_appears_only_when_required(self):
         self.assertEqual(shown(work(required=('tests', 'review', 'security', 'mac')))['checks']['mac'], 'pending')
 

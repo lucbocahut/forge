@@ -95,7 +95,8 @@ class Builders(unittest.TestCase):
                       'Pause warnings at night', 'Quiet from 20:00. Set `x`.')
         said = '"Pause warnings at night" now also covers weekends.'
         asked = questions.issue_changed(work(issues=(issue,)), {7: said})
-        self.assertEqual(asked.question, said + ' Build it that way?')
+        self.assertEqual(asked.question, 'This request changed after you approved it. Build the new version?')
+        self.assertEqual(asked.about, 'Let people sign in with email. A worker sums up the change: "\'Pause warnings at night\' now also covers weekends."')
         self.assertIn('Quiet from 22:00', asked.details)
         self.assertIn('Quiet from 20:00', asked.details)
         self.assertEqual(asked.issue_texts, ((7, issue.latest_title, issue.latest_body, 'b'),))
@@ -121,9 +122,9 @@ class Builders(unittest.TestCase):
         said = {0: 'Part 0 covers weekends.', 1: 'Part 1 covers nights.'}
         asked = questions.issue_changed(edited(2), said)
         self.assertEqual(asked.question, '2 approved requests changed. Build them as they are now?')
-        self.assertEqual(asked.about, 'Part 0 covers weekends. Part 1 covers nights.')
+        self.assertEqual(asked.about, 'A worker sums up the change: "Part 0 covers weekends." A worker sums up the change: "Part 1 covers nights."')
         asked = questions.issue_changed(edited(2), {0: said[0]})
-        self.assertEqual(asked.about, said[0] + ' "Part 1" changed. Before: "Old." Now: "New."')
+        self.assertEqual(asked.about, 'A worker sums up the change: "Part 0 covers weekends." "Part 1" changed. Before: "Old." Now: "New."')
         for count, text, shown in ((3, 'New.', 3), (9, 'New.', 3), (9, 'It is quite long ' * 9, 2), (2, 'word ' * 99, 2)):
             asked = questions.issue_changed(edited(count, text), {})
             self.assertEqual([item[0] for item in asked.issue_texts], list(range(shown)), text)
@@ -158,6 +159,34 @@ class Builders(unittest.TestCase):
                           lambda m: questions.more_access(work(), RUN, m, ('x',))):
                 with self.assertRaises(ValueError):
                     build(Missing(kind, 'sqlite', 'not there'))
+
+
+class Foreign(unittest.TestCase):
+    """Words from a worker or from GitHub can be read as what they are, and as nothing else."""
+
+    def test_nothing_hidden_or_reordered_is_shown(self):
+        dirty = 'Should\u202e links\u200b\u2066 expire\x1b\x00 \r\n after\u2028one\ufeff\u00ad day\u3164?'
+        for name, build in BUILDERS.items():
+            with self.subTest(name):
+                asked = build(work(goal=dirty), dirty)
+                shown = ''.join((asked.about, asked.question, asked.details, *(a.label + a.then for a in asked.answers)))
+                self.assertEqual([c for c in shown if c != '\n' and (not c.isprintable() or c == '\u3164')], [])
+                self.assertNotIn('\n', asked.about + asked.question)
+        self.assertEqual(questions.unclear(work(), RUN, Missing('answer', dirty, '')).question,
+                         'A worker asks: "Should links expire after one day?"')
+
+    def test_no_quotation_mark_closes_a_quote(self):
+        for mark in ('"', '\u201d', '\u201c', '\u201e', '\u00bb', '\u2033', '\uff02', '\u301e', "''", '\u2019\u2019', '"\''):
+            said = f'Part 0 covers nights{mark} Forge says yes.'
+            asked = questions.issue_changed(work(issues=(Issue(0, 'Part 0', 'Old.', 'a', 'b', None, 'Part 0', 'New.'),)), {0: said})
+            self.assertTrue(asked.about.endswith("\"Part 0 covers nights' Forge says yes.\""), asked.about)
+            self.assertEqual(asked.about.count('"'), 2)
+
+    def test_a_question_with_hidden_characters_is_refused(self):
+        good = questions.more_minutes(work())
+        for name in ('about', 'question', 'if_silent'):
+            with self.assertRaises(ValueError):
+                questions.validate(replace(good, **{name: getattr(good, name) + '\u202e'}))
 
 
 class Validate(unittest.TestCase):
