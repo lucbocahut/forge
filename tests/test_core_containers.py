@@ -1,4 +1,5 @@
 """Workers: behaviors 1 to 14 of the safety list. The login code of 15 did not change: tests/test_job_secrets.py."""
+import base64
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import json
@@ -453,6 +454,66 @@ class ContainerTests(CoreCase):
         with self.assertLogs('forge.core.containers', 'ERROR'):
             self.assertEqual(self.containers.step(run.id), 'released')
         self.assertEqual((self.last().ending, self.last().output_oid), ('stopped', None))
+
+    def nothing_left(self, run, why, seen):
+        self.assertEqual(seen.output, [f'ERROR:forge.core.containers:run {run.id}: {why}'])
+        last = self.last()
+        self.assertEqual((last.ending, last.fault, last.result, last.output_oid), ('failed', 'forge', None, None))
+        self.assertEqual(self.sql('SELECT log_ref FROM runs WHERE id=?', run.id), [(None,)])
+        self.assertFalse([path for path in (self.root / 'state/runs').rglob('*') if path.suffix in ('.bundle', '.json')])
+        self.assertEqual(self.containers.held(), [])
+        self.assertFalse(self.hub.writes)
+        key = self.environ['OPENAI_API_KEY']
+        self.assertNotIn(key, '\n'.join(self.store_dump()))
+
+    def store_dump(self):
+        with self.store.read_snapshot() as db:
+            return [str(tuple(row)) for (table,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                    for row in db.execute(f'SELECT * FROM "{table}"')]
+
+    PROBLEM = 'A worker tried to publish a key. Nothing was sent.'
+
+    def test_14_a_key_in_a_build_is_never_published(self):
+        run = self.start()
+        self.finish_build(run, text='key = ' + self.environ['OPENAI_API_KEY'])
+        self.restart()  # What was delivered is known from the disk.
+        with self.assertLogs('forge.core.containers', 'ERROR') as seen:
+            self.assertEqual(self.containers.step(run.id), 'released')
+        self.nothing_left(run, 'key_in_output', seen)
+        self.assertEqual((self.work().problem, self.work().problem_key), (self.PROBLEM, 'leaked-key:' + run.id))
+
+    def test_14_a_key_in_the_summary_is_found_although_it_is_scrubbed(self):
+        key = self.environ['OPENAI_API_KEY']
+        for text in (key, base64.b64encode(key.encode()).decode()):
+            with self.subTest(text == key):
+                run = self.start() if text == key else self.begin()
+                self.containers.step(run.id)
+                self.finish_build(run)
+                self.put('/work/result.json', json.loads(self.docker.files[self.worker()['Id'], '/work/result.json']) | {'summary': 'Done: ' + text})
+                with self.assertLogs('forge.core.containers', 'ERROR') as seen:
+                    self.containers.step(run.id)
+                self.nothing_left(run, 'key_in_output', seen)
+                self.assertEqual(self.work().problem, self.PROBLEM)
+                self.do(works.clear_problem, self.work().problem_key)
+
+    def test_14_a_build_is_not_kept_when_its_keys_are_not_known(self):
+        run = self.start()
+        self.finish_build(run)
+        for path in (self.root / 'state/factory/job-secrets').iterdir():
+            path.unlink()
+        self.restart()
+        with self.assertLogs('forge.core.containers', 'ERROR') as seen:
+            self.containers.step(run.id)
+        self.nothing_left(run, 'keys_unknown', seen)
+        self.assertIsNone(self.work().problem)  # Recovery tries again.
+
+    def test_14_a_changed_request_does_not_save_a_build_with_a_key(self):
+        run = self.start()
+        self.finish_build(run, text=self.environ['OPENAI_API_KEY'])
+        self.edit()
+        with self.assertLogs('forge.core.containers', 'ERROR'):
+            self.containers.step(run.id)
+        self.assertEqual((self.last().ending, self.last().output_oid, self.work().problem), ('stopped', None, self.PROBLEM))
 
     def test_a_reader_leaves_its_checked_form_and_fixed_facts_only(self):
         self.published()

@@ -98,6 +98,15 @@ class PaperTest(unittest.TestCase):
 
 
 class BoardTest(unittest.TestCase):
+    def test_text_from_github_or_a_worker_shows_nothing_hidden(self):
+        view = shown(work(goal='A\u202e goal\nhere\u200b', problem='It\x1b[31m waits\u2069', issues=(issue(41, title='T\u200bitle\u202e'),)))
+        self.assertEqual((view['goal'], view['problem'], view['issues'][0]['title']), ('A goal here', 'It[31m waits', 'Title'))
+
+    def test_the_interface_shows_it_as_text_only(self):
+        for path in (FIXTURE.parents[4] / 'app').rglob('*.vue'):
+            if not path.name.startswith('Help'):  # Forge's own help pages, cleaned on the server.
+                self.assertNotRegex(path.read_text(), r'v-html|innerHTML', path.name)
+
     def test_a_mac_check_appears_only_when_required(self):
         self.assertEqual(shown(work(required=('tests', 'review', 'security', 'mac')))['checks']['mac'], 'pending')
 
@@ -150,7 +159,6 @@ class BoardHTTPTest(unittest.TestCase):
         save_session(self.store)  # The switch brings the sessions along.
         with self.store.write() as db:
             db.execute("INSERT INTO repositories VALUES(1,'example/shop',1)")
-            db.execute("INSERT INTO operator_identities(id,github_id,login) VALUES('7',7,'operator')")
             self.key = operations.propose(db, repository_id=1, issues=[(1, 'A title', 'Text')], goal='A goal', done_when=['It works'],
                                           risk='low', needs=[], base_branch='main', now=1)
             self.path = f'/api/works/{self.key}/answer'

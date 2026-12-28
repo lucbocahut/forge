@@ -54,6 +54,11 @@ class ImporterTests(unittest.TestCase):
         self.assertEqual(self.files(), before)
         self.assertIsNone(selected(self.root))
 
+    def test_a_repository_that_is_off_needs_a_new_label_later(self):
+        with self.old.write() as db:
+            db.execute("INSERT INTO repositories VALUES(8,'owner/off',0)")
+        self.assertEqual(self.rows(importer.import_old(self.root), 'SELECT repository_id FROM ready_after'), [(8,)])
+
     def test_it_copies_settings_and_identity_and_no_history(self):
         before = self.files()
         new = importer.import_old(self.root)

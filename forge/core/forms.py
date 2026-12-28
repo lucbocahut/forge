@@ -4,7 +4,7 @@ import re
 import textwrap
 
 from ..harnesses.schema import schema_check
-from .plain import technical
+from .plain import clean, quote, technical
 from .types import MISSING, OTHER_RISK, RISKS, Concern, Finding, Missing, Result
 
 # A yes to any of these asks a person, whatever else the worker says. Owned by
@@ -123,12 +123,21 @@ def _filled(value):
     return not isinstance(value, str) or bool(value.strip())
 
 
+def _cleaned(value):
+    """Nothing a worker returns carries hidden characters any further."""
+    if isinstance(value, dict):
+        return {key: _cleaned(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return list(map(_cleaned, value))
+    return clean(value, lines=True) if isinstance(value, str) else value
+
+
 def _said(what):
-    """The worker's sentence, safe to stand between quotation marks, or None when a person could not read it."""
-    what = re.sub('["\u201c\u201d\u201e\u201f\u00ab\u00bb\u2033\uff02]', "'", what.strip())
-    plain = (len(what) <= MAX_WHAT and re.search(r'\w', what) and what.isprintable() and not technical(what)
+    """The worker's sentence as a quote, or None when a person could not read it."""
+    what = clean(what)
+    plain = (len(what) <= MAX_WHAT and re.search(r'\w', what) and not technical(what)
              and '?' not in what and not re.search(r'[.!]\s', what))
-    return what if plain else None
+    return quote(what) if plain else None
 
 
 def _concern(risks, words, work):
@@ -141,9 +150,9 @@ def _concern(risks, words, work):
         return None
     areas = areas or (OTHER_RISK,)
     what = _said(words['what']) if words else None
-    about = f'The security check says: "{what}"' if what else ''
+    about = f'The security check says: {what}' if what else ''
     room = MAX_ABOUT - len(about) - 2
-    goal = next((text for text in (' '.join(text.split()).rstrip('.!?') for text in (work.goal, *(i.title for i in work.issues)))
+    goal = next((text for text in (clean(text).rstrip('.!?') for text in (work.goal, *(i.title for i in work.issues)))
                  if text and not technical(text)), '')
     if about and goal and room >= 20:
         about = textwrap.shorten(goal, room, placeholder='…') + '. ' + about
@@ -155,13 +164,13 @@ def _concern(risks, words, work):
 def _difference(entries, work):
     """For each changed request exactly one sentence a person can read, naming it by its old or new title."""
     changed = [issue for issue in work.issues if issue.changed]
-    given = {entry['issue']: entry['sentence'].strip() for entry in entries}
+    given = {entry['issue']: clean(entry['sentence']) for entry in entries}
     _need(len(entries) == len(given) and set(given) == {issue.number for issue in changed}, 'Each changed request has one sentence')
     for issue in changed:
         text = given[issue.number]
         _need(len(text) <= MAX_DIFFERENCE and re.fullmatch(r'(?:[^.!?]|[.!?](?!\s|\Z))+\.', text) and not technical(text),
               'A difference is one short everyday sentence')
-        _need(any(title.strip() and title.casefold() in text.casefold() for title in (issue.title, issue.latest_title)),
+        _need(any(title and title.casefold() in text.casefold() for title in map(clean, (issue.title, issue.latest_title))),
               'A difference names its request by its title')
     return '\n'.join(given[issue.number] for issue in changed)
 
@@ -175,6 +184,7 @@ def validate(raw, template, work=None):
     except (ValueError, TypeError) as error:
         raise FormError('The result does not fit its form') from error
     _need(size <= MAX_BYTES, 'The result is too long')
+    raw = _cleaned(raw)
     outcome, payload, why = raw['outcome'], raw[template.returns], (raw['why'] or '').strip()
     _need(raw['summary'].strip(), 'A result needs a summary')
     _need((outcome == 'blocked') == bool(raw['missing']) and _filled(raw['missing']), 'Exactly a blocked result says what is missing')

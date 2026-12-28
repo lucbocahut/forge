@@ -12,6 +12,7 @@ Nothing is printed but steps and counts, no service or container is touched and
 nothing uses the network. Exit status 0 means that all of it worked.
 """
 import argparse
+import hashlib
 import http.client
 import json
 import os
@@ -26,6 +27,7 @@ SOURCE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SOURCE))
 
 from forge.core import screens, switch  # noqa: E402
+from forge.core.importer import read_old  # noqa: E402
 from forge.operator_auth import SESSION_COOKIE, OperatorAuth, digest  # noqa: E402
 from forge.status_api import upstream_secret  # noqa: E402
 from forge.store.db import StoreError  # noqa: E402
@@ -78,6 +80,25 @@ def adopt(root):
 def checksums(root):
     database, files = switch.old_files(root)
     return {str(path): switch.checksum(root / path) for path in (database, *files)}
+
+
+SIGNED_IN = ('operator_sessions', 'client_connections')
+
+
+def contents(root):
+    """A digest of every table of the old store, without when and why someone was signed out."""
+    found = {}
+    with read_old(root) as (_, db):
+        for table in [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")]:
+            rows = [{key: row[key] for key in row.keys() if table not in SIGNED_IN or key not in ('revoked_at', 'revocation_reason')}
+                    for row in db.execute(f'SELECT * FROM "{table}"')]
+            found[table] = hashlib.sha256('\n'.join(sorted(map(repr, rows))).encode()).hexdigest()
+    return found
+
+
+def signed_in(root):
+    with read_old(root) as (_, db):
+        return sum(db.execute(f'SELECT count(*) FROM {table} WHERE revoked_at IS NULL').fetchone()[0] for table in SIGNED_IN)
 
 
 def sign_in(root):
@@ -159,7 +180,9 @@ def rehearse(root, backup, old_source):
     adopt(root)
     old = runtime.required(root)
     check(not old.core, 'the old store opens')
-    before = checksums(root)
+    if OperatorAuth(root).config():
+        sign_in(root)
+    before, tables = checksums(root), contents(root)
 
     saved = switch.switch(NoServices(root), services=[], update=lambda: None)
     check(len(switch.verify(saved)) == len(before), f'the switch made a verified backup of {len(before)} files')
@@ -172,7 +195,11 @@ def rehearse(root, backup, old_source):
 
     switch.switch_back(NoServices(root))
     check(runtime.required(root).root == old.root, 'the way back selects the old store')
-    check(checksums(root) == before, 'the old store is unchanged after the way back')
+    after = checksums(root)
+    changed = {name for name in before | after if before.get(name) != after.get(name)}
+    check(all(name.endswith(switch.DATABASE) for name in changed) and contents(root) == tables,
+          'after the way back only the sign-ins of the old store differ')
+    check(signed_in(root) == 0, 'everyone must sign in again')
     ask(root, old_source, 'old')
     check(new.path.is_file(), 'the new store is still on disk')
 

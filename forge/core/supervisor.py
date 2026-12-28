@@ -13,7 +13,7 @@ from ..factory.provider_logins import check_logins
 from ..factory.publisher_runtime import SigningCapabilities
 from ..factory.source_preparation import SourcePreparation
 from ..settings import Settings, digest
-from . import recovery
+from . import recovery, work as works
 from .containers import Containers
 from .engine import UNCLEAR, Engine
 from .github_effects import GitHubEffects
@@ -119,11 +119,17 @@ class Supervisor:
         self._workers('Forge was reset.')
         if engine.containers.held():
             return 'workers'
-        engine.tick()  # Settles what may have reached GitHub. A paused engine starts nothing.
+        with self.store.write() as db:
+            works.cancel_unsent(db, now=self.clock())
+        if self._unsettled():
+            self._mode('draining')  # It ends what it began. A paused engine would not even ask GitHub about it.
+        engine.tick()
+        self._mode('paused')
+        return 'effects' if self._unsettled() else None
+
+    def _unsettled(self):
         with self.store.read_snapshot() as db:
-            open_effects = db.execute("SELECT 1 FROM effects WHERE status IN ('sent','uncertain') UNION ALL "
-                                      "SELECT 1 FROM publication_intents WHERE status='working' LIMIT 1").fetchone()
-        return 'effects' if open_effects else None
+            return works.unsettled(db)
 
     def _workers(self, stop=None):
         for run_id in self.engine.containers.held():

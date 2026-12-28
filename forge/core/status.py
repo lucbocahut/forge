@@ -3,6 +3,8 @@
 It says what the board says, from the same data. Nobody can answer or approve by
 replying to it.
 """
+from .plain import clean
+
 PLACES = {'planned': 'Planned', 'building': 'Building', 'checking': 'Checking', 'waiting': 'Waiting for a person'}
 OUTCOMES = {'merged': 'Merged', 'dropped': 'Dropped'}
 CHECKS = {'tests': 'Tests', 'review': 'Review', 'security': 'Security', 'mac': 'Mac build'}
@@ -45,4 +47,4 @@ def _next(work):
 
 def _one_line(value):
     """Text from an issue or a worker must not notify anyone, or pass for a marker or a part of this comment."""
-    return ' '.join(str(value).split()).replace('@', '@\u200b').replace('<', '&lt;')
+    return clean(value).replace('@', '@\u200b').replace('<', '&lt;')

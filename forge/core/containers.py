@@ -19,6 +19,7 @@ import time
 from ..factory.runner import RunnerCapacity, RunnerError, RunnerPreparationError, RunnerUnavailable
 from ..factory.source_inputs import digest
 from ..mirror.policy import MirrorError
+from ..publication_artifacts import BaseObjects, PublicationClaim, inspect_output
 from . import forms, work as works
 from .types import Result, Template
 
@@ -346,7 +347,11 @@ class Containers:
             # A worker that never started did not use up its time: Forge could not start it.
             ending = judge(job, template, capture, work, job['stopping'], bool(stop) or lost, late and not never)
         ending, result, fault, output = ending
-        ref = None if differs else self._keep(job, capture, result, stop, output)
+        if not differs:
+            differs, keys = self._keys(runner, job, capture, output)
+        if differs:  # Nothing of it is kept or sent.
+            ending, result, fault, output = 'failed', None, 'forge', None
+        ref = None if differs else self._keep(job, {**capture, 'keys': keys}, result, stop, output)
         # Without Docker's word on when it started, it counts from when its time was reserved.
         started = (current or {}).get('started_at') or job['started_at']
         minutes = 0 if never else min(job['minutes'], max(0, (ended - started) / 60))
@@ -357,9 +362,37 @@ class Containers:
             if fault == 'provider':
                 self._rest(db, runner, job, capture, now)
             self.settle(db, job['id'], now)
+            if differs == 'key_in_output' and job['work_id'] and (work := works.get(db, job['work_id'])).state != 'finished':
+                works.set_problem(db, work.id, version=work.version, key='leaked-key:' + job['id'],
+                                  text='A worker tried to publish a key. Nothing was sent.')
         if differs:
             LOG.error('run %s: %s', job['id'], differs)  # Once: it has ended.
         return True
+
+    def _keys(self, runner, job, capture, output):
+        """(why nothing of this may be kept or None, what the publisher reads: 'absent' or why it cannot be published).
+
+        It happens here, because the teardown forgets which keys the worker was given.
+        """
+        leaked = capture.pop('leaked', False)
+        if output is None:
+            return None, None  # Nothing to publish. What it said is kept scrubbed.
+        if leaked:
+            return 'key_in_output', None
+        given, source = runner.delivered(job), job['source_input']
+        if given is None:
+            return 'keys_unknown', None
+        with runner.source().git_store.locked(source['repository_id']) as path:
+            base = BaseObjects(source['repository_id'], digest(source), 'sha1', (source['base_oid'], *source['input_oids']), path)
+            try:
+                inspect_output(capture['worktree_bundle'], output, source, base, secrets=given)
+            except PublicationClaim as error:
+                if error.code == 'key_in_output':
+                    return error.code, None
+                if error.code in ('verification_timeout', 'verification_unavailable'):
+                    raise RunnerError('The output could not be checked yet') from None
+                return None, error.payload()
+        return None, 'absent'
 
     def _keep(self, job, capture, result, stop, output):
         bundle = capture.pop('worktree_bundle', None)

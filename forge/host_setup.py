@@ -113,6 +113,16 @@ def update(root, bind=None, assume_yes=False):
         check(root)
 
 
+def update_store(root, bind=None, assume_yes=False):
+    """`update`, which first changes the new store when this version needs that."""
+    from .core.change import change
+    from .store.migration.host import Host
+    backup = change(Host(root, SOURCE), prepare=preflight, update=lambda: update(root, bind, assume_yes))
+    if backup:
+        print('The store was changed for this version. A backup from before is in ' + str(backup) + '. '
+              'docs/installation.md says how to go back.')
+
+
 def switch_store(root, bind=None, assume_yes=False):
     """Move this installation to the new core. The old store is backed up before anything else happens, then only read."""
     from .core.store import unused
@@ -131,7 +141,7 @@ def switch_back(root):
     from .core.switch import switch_back as back
     from .store.migration.host import Host
     back(Host(root, SOURCE))
-    print('The old store is in use again and Forge is stopped. Check out the version from before the switch, '
+    print('The old store is in use again, everyone is signed out and Forge is stopped. Check out the version from before the switch, '
           'then run bin/forge update --no-pull. The new store stays in ' + str(root / 'sqlite-v2') + '.')
 
 
@@ -437,7 +447,7 @@ def main():
                 argv += ['--bind', args.bind] if args.bind else []
                 argv += ['--yes'] if args.yes else []
                 os.execv(sys.executable, argv)
-            update(root, args.bind, args.yes)
+            update_store(root, args.bind, args.yes)
         if args.action in (None, 'install'):
             if install(root, args.bind, args.yes) and Onboarding(root).view()['provider_connected']:
                 print('The runner changed; run bin/forge setup check to verify connected accounts against it.')

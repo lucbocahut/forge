@@ -558,6 +558,39 @@ class WorkTests(unittest.TestCase):
         self.assertEqual(self.judged(key, '6', SAID['pass']), ('pass', None))
         self.assertEqual(self.judged(key, '7', flags()), ('ask', ('other',)))
 
+    def test_what_was_found_on_another_base_still_blocks_the_merge(self):
+        risk = replace(SAID['ask'], concern=t.Concern('It touches this.', areas=('access',)))
+        for template, found in ((SECURITY, risk), (SECURITY, SAID['changes']), (REVIEWER, SAID['changes'])):
+            with self.subTest(template.name, verdict=found.verdict):
+                key = self.built(self.approved())
+                self.judged(key, 'c', SAID['pass'], REVIEWER)
+                self.judged(key, 'c', SAID['pass'])
+                self.github(key)
+                self.assertTrue(self.may_merge(key))
+                self.judged(key, 'd', found, template)
+                self.do(work.published, key, **self.publish(key, oid('a'), base_oid=oid('c')))
+                self.assertFalse(self.may_merge(key))
+                self.refused('may_not_merge', work.intend, key, key='m', kind='merge',
+                             payload=dict(head_oid=oid('a'), base_oid=oid('c')))
+                if found is risk:
+                    self.answer(key, 'accept_risk')
+                    self.assertTrue(self.may_merge(key))  # An accepted risk holds nobody up, on any base.
+                    self.judged(key, 'e', risk)
+                    self.do(work.published, key, **self.publish(key, oid('a'), base_oid=oid('c')))
+                    self.assertTrue(self.may_merge(key))
+                else:
+                    self.assertEqual(self.start(key).returns, 'change')  # It can be built again.
+                    self.end(self.snapshot().runs[0], 'failed')
+                self.do(work.drop, key, version=self.get(key).version, why='No')
+
+    def test_a_vague_risk_on_another_base_is_judged_once_more(self):
+        vague = replace(SAID['ask'], concern=t.Concern('', areas=('access',)))
+        key = self.built(self.approved())
+        self.judged(key, 'c', SAID['pass'])
+        self.judged(key, 'd', vague)
+        self.assertEqual(self.judged(key, 'c', vague)[0], 'ask')
+        self.no_start('already_judged', key, SECURITY, 'two')
+
     def test_changes_stay_for_that_commit(self):
         for template in (SECURITY, REVIEWER):
             with self.subTest(template.name):

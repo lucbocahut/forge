@@ -18,6 +18,7 @@ from .sqlite_identity import identity_effect_lock, audit_in
 from .store.auxiliary import active, save_in
 from .store.files import StateError
 from .store.runtime import required, writable
+from .core import work as works
 from .factory.config import load
 from .factory.control import controller_lock
 from .factory.github import GitHub
@@ -181,7 +182,7 @@ class Service:
         return self.core.retire()
 
     def retired_in(self, db):
-        pass
+        works.reset(db, now=self.setup.clock())
 
     def interrupt(self):
         """Whether work of its own must stop before a setup operation goes on."""

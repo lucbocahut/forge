@@ -18,15 +18,14 @@ from ..request_metrics import RequestBudgetExhausted
 from ..store.configuration import Configuration
 from ..store.db import StoreError
 from . import board, observe, questions, setup_issue, status, templates, work as works
-from .github_effects import MODES, Paused, admit, announce, mode_in
+from .github_effects import MODES, STATUS_SECONDS, Paused, admit, announce, begun, mode_in
 from .types import AskNext, Available, MergeNext, ProblemNext, RunNext, WaitNext
 
 LOG = logging.getLogger(__name__)
 TESTS_WORKFLOW = '.github/workflows/ci.yml'
 SEEN_AGAIN = ('tests-', 'mac-', 'pull:', 'merge:', 'wait:')  # Problems the next look at GitHub can end.
-# What a new version of Forge does not end: a merge by another program, and a worker's own question.
-KEPT_PROBLEMS = ('foreign-merge:', 'asks:', 'repeats:', 'undescribed-risk:')
-STATUS_SECONDS = 24 * 60 * 60
+# What a new version of Forge does not end: a merge by another program, a worker's own question, and a leak.
+KEPT_PROBLEMS = ('foreign-merge:', 'asks:', 'repeats:', 'undescribed-risk:', 'leaked-key:')
 SAME_ERROR_TIMES = 3
 NOT_YET = 'GitHub does not show yet that this can be merged.'
 # The first word of a WaitNext that may not last. The others are for a person, or have a deadline of their own.
@@ -56,7 +55,7 @@ class Engine:
         self.templates = templates.load() if loaded is None else loaded
         self.stopping, self.errors, self.unseen, self.repositories = threading.Event(), {}, set(), {}
         self.renewed = False
-        containers.settle = self.settle
+        containers.settle, effects.automatic = self.settle, self._automatic
         containers.allowed = lambda: self.mode() == 'running' and not self.stopping.is_set()  # For a launch only.
 
     # Start, pause, drain, stop.
@@ -77,13 +76,15 @@ class Engine:
 
     def drained(self):
         """True when an update may replace this version: no worker is left and nothing is on its way to GitHub.
+        While draining, what was begun for GitHub must have arrived too. A pause does not wait for that.
 
         Every start and every send reads the mode in its own transaction, and whoever
         sends holds the lock. So once this is True it stays True until the mode changes.
         """
         try:
             with self.effects.lock(), self.store.read_snapshot() as db:
-                return mode_in(db) != 'running' and not any(db.execute(query).fetchone() for query in (
+                mode = mode_in(db)
+                return mode != 'running' and not (mode == 'draining' and (works.unsettled(db) or begun(db, self.clock()))) and not any(db.execute(query).fetchone() for query in (
                     'SELECT 1 FROM leases WHERE released_at IS NULL', "SELECT 1 FROM effects WHERE status='sent'",
                     "SELECT 1 FROM publication_intents WHERE status='working'"))
         except BlockingIOError:
@@ -119,28 +120,33 @@ class Engine:
     # One pass.
 
     def tick(self):
+        of = {run.id: run.work_id for run in self._snapshot().runs}
         for run_id in self.containers.held():
-            self._try(run_id, self._step, run_id)
+            self._try(run_id, self._step, run_id, holds=lambda work: work.id == of.get(run_id))
         with self.store.read_snapshot() as db:
             repositories = [dict(repo_id=row['id'], repo=row['full_name']) for row in
                             db.execute('SELECT id,full_name FROM repositories WHERE enabled=1 ORDER BY id')]
         self.repositories, self.unseen = {}, set()
         for item in repositories:
-            if self._try(item['repo'], self.look, item) and self.plan and self.mode() == 'running':
+            if self._try(item['repo'], self.look, item, holds=lambda work: work.repository_id == item['repo_id']) and self.plan and self.mode() == 'running':
                 self._try(item['repo'] + ' plan', self.plan, self, item)
         for work in self._snapshot().works:
             if work.repository_id in self.repositories:
+                this = lambda other: other.id == work.id
                 if work.state != 'finished' and work.id not in self.unseen:
-                    self._try(work.id, self.advance, work.id)
-                self._try('status:' + work.id, self.show, work.id)
+                    self._try(work.id, self.advance, work.id, holds=this)
+                self._try('status:' + work.id, self.show, work.id, holds=this)
+        for work_id in self.effects.left() if self.mode() != 'paused' else ():
+            self._try('settle:' + work_id, self.effects.settle_left, work_id, holds=lambda other: other.id == work_id)
 
     def _step(self, run_id):
         waiting = self.mode() != 'running' and self.containers.job(run_id)['state'] == 'starting'
         # Nothing may start now, and a Run that waits for its start would hold up the drain.
         self.containers.step(run_id, stop='Forge starts nothing now.' if waiting else None)
 
-    def _try(self, name, step, *args):
-        """Whether it went through. One item that fails never holds up the others, nor does reporting it."""
+    def _try(self, name, step, *args, holds=lambda work: False):
+        """Whether it went through. One item that fails never holds up the others, nor does reporting it.
+        `holds(work)` says which Works a lasting failure is shown on."""
         if self.stopping.is_set():
             return False
         try:
@@ -151,7 +157,7 @@ class Engine:
             pass
         except Exception as error:
             try:
-                self._failed(name, error)
+                self._failed(name, error, holds)
             except Exception as second:
                 LOG.error('%s: %s could not be saved: %s', name, type(error).__name__, type(second).__name__)
         return False
@@ -166,7 +172,7 @@ class Engine:
                 db.execute('DELETE FROM runtime_controls WHERE name=?', (key,))
                 works.clear_problem(db, key)
 
-    def _failed(self, name, error):
+    def _failed(self, name, error, holds):
         """Count it, and make it visible once it lasts. Only names and codes are logged: the text can hold a secret."""
         kind = type(error).__name__
         LOG.warning('%s: %s', name, f'{kind} {error.code}' if isinstance(error, StoreError) else kind)
@@ -178,18 +184,16 @@ class Engine:
             before = self.errors.get(name, (kind, 0))
             self.errors[name] = (kind, before[1] + 1 if before[0] == kind else 1)
             if self.errors[name][1] == SAME_ERROR_TIMES:
-                self._concerned(name, ProblemNext('engine:' + kind, 'Forge runs into the same error each time.'))
+                self._concerned(holds, ProblemNext('engine:' + kind, 'Forge runs into the same error each time.'))
         if self.clock() - since >= observe.LATE:  # Nothing waits for long unseen.
-            self._concerned(name, ProblemNext(key, str(error) if isinstance(error, Waiting) else
+            self._concerned(holds, ProblemNext(key, str(error) if isinstance(error, Waiting) else
                                               'Forge cannot save the next step of this work.' if isinstance(error, StoreError) else
                                               'Forge gets no clear answer from GitHub or from a worker.'))
 
-    def _concerned(self, name, problem):
-        """Set a problem on every open Work that `name`, a Work, a Run or a repository, holds up."""
-        snapshot, name = self._snapshot(), name.removeprefix('issues:')
-        held = {run.work_id for run in snapshot.runs if run.id == name}
-        for work in snapshot.works:
-            if work.state != 'finished' and (work.id == name or work.id in held or work.repository == name):
+    def _concerned(self, holds, problem):
+        """Set a problem on every open Work that is held up."""
+        for work in self._snapshot().works:
+            if work.state != 'finished' and holds(work):
                 try:
                     self._problem(work.id, problem)
                 except Exception as error:
@@ -214,14 +218,16 @@ class Engine:
         self.repositories[item['repo_id']] = repository
         mine = [w for w in self._snapshot().works if w.repository_id == item['repo_id'] and w.state != 'finished']
         for work in mine:
-            if not self._try('issues:' + work.id, self._observe, item, work):
+            if not self._try('issues:' + work.id, self._observe, item, work, holds=lambda other: other.id == work.id):
                 self.unseen.add(work.id)  # Nothing is done on old knowledge.
         self._try(item['repo'] + ' setup', self._approve_setup, item, repository['default_branch'])
         config, approved = self.config(), {i.number for w in mine if w.approval for i in w.issues}
         for issue in self.github.issues(item):
             labels = {label['name'] if isinstance(label, dict) else label for label in issue.get('labels', [])}
             if issue['number'] not in approved and not labels & set(config['hold_labels']):
-                self._try(f"{item['repo']}#{issue['number']}", self._consider, item, issue, repository['default_branch'])
+                self._try(f"{item['repo']}#{issue['number']}", self._consider, item, issue, repository['default_branch'],
+                          holds=lambda work: work.repository_id == item['repo_id'] and (
+                              work.parent_number == issue['number'] or issue['number'] in {i.number for i in work.issues}))
 
     def _observe(self, item, work):
         # A merge closes the issues too, so the pull request is read before them.
@@ -517,9 +523,14 @@ class Engine:
 
     # Merge, and tell people.
 
-    def _merge(self, work):
+    def _automatic(self, repository_id):
+        """Whether the settings, as they are saved right now, let Forge merge here without a person."""
         config = self.config()
-        if not config['merge_enabled'] or config['human_required'] or merge_mode(config, work.repository_id) != 'auto':
+        return bool(config['enabled'] and config['merge_enabled'] and not config['human_required']
+                    and merge_mode(config, repository_id) == 'auto')
+
+    def _merge(self, work):
+        if not self._automatic(work.repository_id):
             if not self.effects.summarize(work.id, lambda: self._look_again(work.id)):
                 raise Waiting(NOT_YET)
             return
@@ -553,6 +564,7 @@ class Engine:
         render = lambda public: status.text(shown, public=public)
         public = self.repositories[work.repository_id].get('private') is not True
         with self.store.write() as db:
-            announce(db, work, [c for c in snapshot.checks if c.work_id == work_id], self.clock(),
-                     status=render(public) if work.state != 'planned' or work.approved or work.lapsed else None)
+            if mode_in(db) == 'running':  # A drain only sends what it finds.
+                announce(db, work, [c for c in snapshot.checks if c.work_id == work_id], self.clock(),
+                         status=render(public) if work.state != 'planned' or work.approved or work.lapsed else None)
         self.effects.flush(work_id, render)

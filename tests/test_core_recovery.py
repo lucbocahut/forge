@@ -95,6 +95,9 @@ ASKS = check('security', 'ask', run_id='r2')
 VAGUER, ASKS_AGAIN = replace(VAGUE, id='r3', ordinal=3), replace(ASKS, run_id='r3')
 AGAIN = dict(decisions=(decided('resume', 'run:r3', 'do'),))  # As the store writes it down.
 
+BEFORE = run(2, 'reviewer'), run(3, 'security')
+JUDGED = TESTED, check('review', run_id='r2', source=(2,)), check('security', run_id='r3', source=(3,))
+
 
 # name, work changes, runs, checks, available, and what the step must be:
 # a step, a kind of step, the kind of a question, or the key of a problem.
@@ -212,6 +215,16 @@ TABLE = (
      (LACKS, replace(AGAIN_LACKS, scope_hash='s2')), (), able(BUILDER, DATABASE), 'more'),
     ('what only Forge can set up was cleared', dict(FIRST, decisions=(decided('resume', kind='do'),)),
      (blocked(1, 'builder', Missing('answer', 'Can you install it?', '')),), (), able(), RunNext('builder')),
+    # The base went back to one that was judged before.
+    ('a risk on another base is asked about', {}, (BUILT, *BEFORE, replace(RISKY, id='r4', ordinal=4, base_oid='b0')),
+     (*JUDGED, check('security', 'ask', base_oid='b0', run_id='r4', source=(4,))), able(), 'risk'),
+    ('an accepted one is not', {}, (BUILT, *BEFORE, replace(RISKY, id='r4', ordinal=4, base_oid='b0')),
+     (*JUDGED, check('security', base_oid='b0', run_id='r4', source=(4, 1))), able(), MergeNext()),
+    ('a vague one is judged again', {}, (BUILT, *BEFORE, replace(VAGUE, id='r4', ordinal=4, base_oid='b0')),
+     (*JUDGED, check('security', 'ask', base_oid='b0', run_id='r4', source=(4,))), able(), RunNext('security', 'claude')),
+    ('changes on another base are built', {}, (BUILT, *BEFORE, run(4, 'reviewer', base_oid='b0')),
+     (*JUDGED, check('review', 'changes', base_oid='b0', run_id='r4', source=(4,), findings=(BAD,))), able(),
+     RunNext('builder', 'claude', (BAD,), 'builds')),
     # Limits and risk.
     ('no minutes left', dict(minutes_used=240), (BUILT,), (TESTED,), able(), 'more'),
     ('less than a minute left', dict(minutes_used=239.5), (BUILT,), (TESTED,), able(), 'more'),
@@ -303,7 +316,7 @@ class Table(unittest.TestCase):
                 elif expected is WaitNext:
                     self.assertIsInstance(step, WaitNext)
                 else:
-                    self.assertIn(expected, step.question.question)
+                    self.assertIn(expected, step.question.about + step.question.question)
         for changes, available in ((dict(minutes_used=240), everyone), ({}, able()), ({}, able(PLANNER, providers=()))):
             self.assertIsInstance(after(replace(edited, **changes), (BUILT,), (), available), AskNext)
 
@@ -373,7 +386,7 @@ class World:
         self.db, self.pick, self.number = db, pick, number
         self.steps, self.outside_events, self.explained = 0, 0, Counter()
         self.available = able(*BASIC, PLANNER, OTHER, DATABASE, WIDE)
-        self.author, self.truth = {}, {}
+        self.author, self.truth, self.bases = {}, {}, ['b0']
         # Against a head and scope, on any base: open risks, what a person accepted, and who wanted changes.
         self.flagged, self.accepted, self.rejected = defaultdict(set), defaultdict(set), set()
         self.refused = defaultdict(set)  # Access, by scope.
@@ -399,7 +412,7 @@ class World:
     def step(self):
         self.steps += 1
         if self.outside_events < 12:
-            self.outside(self.pick([None] * 60 + ['base', 'provider'] + ['edit'] * 3))
+            self.outside(self.pick([None] * 60 + ['base'] * 6 + ['provider'] + ['edit'] * 3))
         seen = store.snapshot(self.db)
         work = next(w for w in seen.works if w.id == self.id)
         if work.state == 'finished':
@@ -422,7 +435,8 @@ class World:
         if event == 'base' and work.state == 'checking' and not store.changed_issues(work):
             self.quiet = []
             self.do(store.published, self.id, version=work.version, branch=work.branch, pull_number=work.pull_number,
-                    head_oid=work.head_oid, base_oid=f'b{World.clock}', base_ref='main')
+                    head_oid=work.head_oid, base_oid=self.pick([f'b{World.clock}', *self.bases]), base_ref='main')
+            self.bases = sorted({*self.bases, self.work.base_oid})
         elif event == 'edit':
             self.quiet, self.answered = [], None
             self.edit(self.pick([0, 0, 1, 2, 3]))
@@ -528,8 +542,9 @@ class World:
         elif step.why == 'answer':
             answer = self.pick(work.ask.answers[:-1] * 5 + work.ask.answers[-1:])
             if answer.do == 'accept_risk':
-                self.truth[('security', *self.exact())] = 'pass'
                 this = work.head_oid, work.scope_hash
+                self.truth.update({key: 'pass' for key, said in self.truth.items()  # On any base.
+                                   if key[0] == 'security' and (key[1], key[3]) == this and said == 'ask'})
                 self.accepted[this] |= self.flagged.pop(this)
             if answer.do == 'resume' and work.ask.kind == 'more':
                 self.refused[work.scope_hash] |= {name for item in work.ask.answers if item.do == 'allow_access' for name in item.value}

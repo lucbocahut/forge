@@ -13,7 +13,7 @@ from forge.core.templates import match
 from forge.core.types import (
     MAX_BUILDS, MAX_FAULT_RETRIES, MAX_MAC_ROUNDS, MAX_SWAPS,
     AskNext, Concern, Finding, MergeNext, ProblemNext, RunNext, WaitNext)
-from forge.core.work import FORGE, bare, changed_issues, may_merge, question_current, refused_access, required_checks
+from forge.core.work import FORGE, bare, changed_issues, may_merge, question_current, refused_access, required_checks, standing
 
 MAX_EXPLAIN_TRIES = 2
 
@@ -63,10 +63,11 @@ def after(work, runs, checks, available):
             run, check = case.last(returns), case.check(name)
             if verdicts[name] == 'ask' and questions.describes(case.concern(check)):
                 return case.ask(questions.risk(work, case.concern(check)))
-            if verdicts[name] == 'ask' and run.id == check.run_id:  # Nobody can say yes to that. It gets one more run.
-                if len(case.finished(run)) == 1 or case.decided(f'run:{run.id}') == 'resume':
+            if verdicts[name] == 'ask' and run.ending == 'done':  # Nobody can say yes to that. It gets one more run.
+                asked = next(r for r in case.runs if r.id == check.run_id)  # Perhaps on another base.
+                if len(case.finished(asked)) == 1 or case.decided(f'run:{asked.id}') == 'resume':
                     return case.run(returns)
-                return ProblemNext(f'undescribed-risk:{run.id}',
+                return ProblemNext(f'undescribed-risk:{asked.id}',
                                    'The security check could not say in plain words what this change does.')
             if run is None:
                 return case.run(returns)
@@ -98,8 +99,7 @@ class Case:
                 == (run.returns, run.input_oid, run.base_oid, run.scope_hash)]
 
     def check(self, name):
-        exact = (name, self.work.head_oid, self.work.base_oid, self.work.scope_hash)
-        return next((c for c in self.checks if (c.name, c.commit_oid, c.base_oid, c.scope_hash) == exact), None)
+        return standing(self.work, self.checks).get(name)
 
     def verdict(self, name):
         """pass, changes, ask or pending. A risk that a person said no to is a `changes`; a yes made it a pass."""
