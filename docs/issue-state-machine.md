@@ -1,6 +1,6 @@
 # How an issue moves
 
-An issue moves through Build, Review and Audit before Forge can merge it. Activity, Issues and the issue panel share the same main status; the reason underneath tells you what it is doing or what must change.
+An issue moves through Build, Review and Audit before Forge can merge it. The board shows where the work is and asks when it needs you.
 
 ```mermaid
 flowchart TD
@@ -27,13 +27,7 @@ keeps the approved text pinned and pauses work on the changed requirements.
 Review the edit and remove and reapply the ready label for a standalone issue.
 Changes to issues in an approved grouped delivery require a membership decision.
 
-## Read the factory line
-
-![Factory line map: Queued feeds Build, Review and Security audit; Waiting to merge follows. Needs attention, Waiting on other issues and On hold sit alongside the line.](assets/factory-bays.svg)
-
-The bays show **Queued**, **Build**, **Review**, **Security audit**, **Waiting to merge** and **Merged**. Side groups show **Needs attention**, **Waiting on other issues** and **On hold**.
-
-The bay is the stage, not the main status. For example, an issue can have Review as its current stage while its badge says **Blocked** and the reason names a hold.
+## Main statuses
 
 | Main status | What it means |
 | --- | --- |
@@ -45,8 +39,6 @@ The bay is the stage, not the main status. For example, an issue can have Review
 | Needs attention | A person must decide, verify or repair something. |
 | Completed | Merged, or closed as completed elsewhere; the reason distinguishes them. |
 | No longer needed | Closed without completion, such as not planned. |
-
-![Illustrative Issues list: each row has one main status and a separate reason; opening a row reveals the workbench.](assets/issues-screen.svg)
 
 ## When progress stops
 
@@ -76,12 +68,6 @@ The small attention labels point to the next action:
 | `failed` | retry | Read the findings, then choose whether to retry. |
 | `env` | fix setup | Repair the named account, host or repository problem. |
 | `review` | review | Revisit an action paused or changed while being applied. |
-
-## Open the workbench
-
-![Illustrative issue workbench: the cube shows the stage, its speech bubble summarizes the last result, and the action area explains what is needed.](assets/workbench-screen.svg)
-
-Open an issue to see the latest summary, candidate pull request, checks and available actions. Use **Discuss blocker** when you want help understanding the evidence; asking a question alone changes nothing.
 
 Forge investigates each charged failure, including the third. After the budget is exhausted, an explicit retry needs a new approach; unavailable infrastructure and provider cooldowns do not consume those code-failure attempts.
 

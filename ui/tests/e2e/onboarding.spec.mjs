@@ -180,16 +180,16 @@ export default async function (page, { base, scenario, requests }) {
   assert.equal(await page.getByRole('link', { name: 'Reset Forge' }).count(), 0, 'the reset entry is hidden while resetting')
 
   // Every other route is fenced back to /onboarding while resetting.
-  await page.goto(base + '/issues')
+  await page.goto(base + '/settings/repositories')
   await page.waitForURL(base + '/onboarding', { timeout: 10000 })
   await waitForText(page, 'Resetting Forge')
 
-  // --- / redirects into setup, with an unavailable factory ---------------
+  // --- / redirects into setup, with an unavailable runtime ---------------
   await scenario('setup')
   await page.goto(base + '/')
   await page.waitForURL(base + '/onboarding', { timeout: 10000 })
   await waitForText(page, 'Connect your GitHub workspace')
-  assert.equal(await page.getByRole('link', { name: 'Forge home' }).count(), 1, 'the header survives {ok:false} on /api/factory')
+  assert.equal(await page.getByRole('link', { name: 'Forge home' }).count(), 1, 'the header survives {ok:false} on /api/runtime')
   await page.goto(base + '/settings')
   await page.waitForURL(base + '/onboarding', { timeout: 10000 })
 
@@ -235,7 +235,7 @@ export default async function (page, { base, scenario, requests }) {
   assert.ok(reset.includes('Keep your GitHub work'))
   assert.ok(reset.includes('Issues, commits, branches, PRs and App registrations remain.'))
   assert.ok(reset.includes('Previous lifecycle history is archived. Shared credentials and unrelated host processes remain untouched.'))
-  // Cancel returns to the page that led here, not to Activity (#73).
+  // Cancel returns to the page that led here, not to the board (#73).
   assert.equal(await page.getByRole('button', { name: 'Cancel' }).count(), 1)
 
   await page.getByRole('button', { name: 'Stop and reset Forge' }).click()

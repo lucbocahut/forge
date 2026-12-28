@@ -15,10 +15,6 @@ const HOST = process.env.FORGE_MOCK_HOST || '127.0.0.1'
 const PORT = Number(process.env.FORGE_MOCK_PORT || 8788)
 const ORIGIN = `http://${HOST}:${PORT}`
 
-// Stands in for Python's secrets.token_urlsafe(32) on the GitHub callback:
-// 43 url-safe characters, inside the [A-Za-z0-9_-]{32,128} range the
-// contracts (§1, cookie forge_setup) call valid.
-const RUNTIME_FIELDS = ['ok', 'reason', 'active', 'runtime', 'runtime_revision', 'coding_accounts', 'observation', 'operator', 'actions', 'deployments']
 const now = () => Math.floor(Date.now() / 1000)
 // The sample board's times are written around 1790000000; show them around now.
 function sampleBoard() {
@@ -38,114 +34,24 @@ function answerWork(id, { ask_id, answer_id } = {}) {
   return true
 }
 
+// Stands in for Python's secrets.token_urlsafe(32) on the GitHub callback:
+// 43 url-safe characters, inside the [A-Za-z0-9_-]{32,128} range the
+// contracts (§1, cookie forge_setup) call valid.
 const CALLBACK_COOKIE = 'synthetic-cookie-Kf3n0pQ7rLxW9sVbZt2yHdE'
 
 let scenario = 'default'
 let sequence = 1
 let requests = []
-// Like the real server, a saved runtime is what later factory reads return.
+// Like the real server, a saved runtime is what later reads return.
 let savedSettings = null
-let savedFactory = null
+let savedRuntime = null
 let savedBoard = null
 let savedSteward = null
 let savedRepositoryView = null
-let savedIssue = null
-let savedIssueList = null
 let connectedAgents = []
-// Coding-account health served on every /api/factory read (POST /__accounts),
-// so a spec can take an account down on any scenario's board.
+// Coding-account health served on every /api/runtime read (POST /__accounts),
+// so a spec can take an account down in any scenario.
 let codingAccounts = null
-let conversation = { messages: [], status: 'idle', reason: null, before: null, partial: '', origin: null }
-// Questions whose first reply already failed: "(fail)" fails once, then answers.
-let failedQuestions = new Set()
-// The reply in progress, scripted on the clock like the real presence model:
-// Forge looks for someone available, an agent joins and works, then answers
-// or leaves. Each poll reads where the script has got to.
-//   plain       finding → Ember joins, three activity lines → answer
-//   "(hold)"    finding → Ember joins and keeps working until stopped
-//   "(fail)"    first time: Ember joins, then runs out of time
-//   "(auth)"    Bolt joins, cannot sign in, Ember joins instead and answers
-//   "(suggest close)"  Ember proposes Close issue on its own: a card to click
-//   "Close this issue."  explicit closure request, awaiting canonical confirmation
-//   "(unavailable)"    Ember proposed a decision Forge does not offer
-let turn = null
-// A spec can hold a transient presence phase while it checks the rendered UI.
-// null keeps the ordinary wall-clock script used by the other scenarios.
-let discussionElapsed = null
-const EMBER = { provider: 'claude', model: 'claude-sonnet-4-6', name: 'Ember', label: 'Claude' }
-const BOLT = { provider: 'codex', model: null, name: 'Bolt', label: 'Codex' }
-const LINES = ['Getting started', 'Reading issue #610', 'Searching the repository for `producer`']
-const ANSWER = 'The last attempt failed because the shared type is incorrect. Fix that producer first. [View attempt](/issues/1:610?job=example)'
-// "(long)": an answer well past six lines, which the chat folds behind Show more.
-const LONG_ANSWER = ['The last attempt failed because the shared type is incorrect.', '',
-  ...Array.from({ length: 9 }, (_, i) => `- Finding ${i + 1}: the consumer in module ${i + 1} still reads the old field.`), '',
-  'The final line of the long answer.'].join('\n')
-
-function startTurn(question, kind) {
-  turn = { question, kind, started: Date.now() }
-  Object.assign(conversation, { status: 'queued', reason: 'Looking for someone available', partial: '',
-    presence: { phase: 'finding', waiting_since: Date.now() / 1000, code: 'busy', reason: 'Another conversation is using the discussion worker; one runs at a time' } })
-}
-
-function joined(agent, since, t, instead = null) {
-  const at = turn.started / 1000 + since / 1000
-  const lines = LINES.filter((_, i) => t >= since + i * 700).map((text, i) => ({ at: at + i * 0.7, text }))
-  // Like Forge: answering from the saved evidence until it searches the repository.
-  const mode = lines.some(line => line.text.startsWith('Searching the repository')) ? 'code' : 'evidence'
-  return { phase: 'joined', agent, joined_at: at, activity: lines, instead_of: instead, mode }
-}
-
-function leave(reason, text, agent, extra = {}) {
-  conversation.messages.push({ id: `left-${conversation.messages.length + 1}`, sequence: conversation.messages.length + 1, role: 'system', event: 'left',
-    reason, text, agent, reply_to: turn.question, at: Date.now() / 1000, ...extra })
-}
-
-const CLOSE = { action: 'close', reason: 'The remaining work needs GitHub App workflow permissions, which the operator does not want to grant.' }
-function answer(agent, instead = null) {
-  const lines = LINES.map((text, i) => ({ at: turn.started / 1000 + 1 + i, text }))
-  const asked = conversation.messages.findLast(m => m.role === 'user')?.text
-  const outcome = turn.kind === 'close' ? { text: 'Requested closure as no longer needed. Waiting for GitHub confirmation.', proposal: CLOSE, requested: asked, receipt: 'close-receipt', action_state: { request_id: 'close-receipt', status: 'pending', message: null, reversible: false, undo: null } }
-    : turn.kind === 'suggest' ? { text: 'The rest is blocked by workflow permissions. I would close it.', proposal: CLOSE }
-    : turn.kind === 'unavailable' ? { text: 'I would merge it as it is.', proposal: null, unavailable: true }
-    : { text: turn.kind === 'long' ? LONG_ANSWER : ANSWER, proposal: { action: 'retry', reason: 'Correct the shared producer type before updating consumers.' } }
-  conversation.messages.push({ id: `11111111-2222-4333-8444-${555555555555 + conversation.messages.filter(m => m.role === 'assistant').length}`, sequence: conversation.messages.length + 1, role: 'assistant',
-    agent, instead_of: instead, activity: [...lines, { at: turn.started / 1000 + 4, text: 'Writing the answer' }], ...outcome })
-  Object.assign(conversation, { status: 'idle', reason: null, partial: '', presence: { phase: 'answered', agent, at: Date.now() / 1000 } })
-  turn = null
-}
-
-function advance() {
-  if (!turn) return
-  const t = discussionElapsed ?? Date.now() - turn.started
-  if (turn.kind === 'auth') {
-    if (t < 1000) return
-    if (t < 4000) return Object.assign(conversation, { status: 'running', presence: joined(BOLT, 1000, t) })
-    if (!turn.left) {
-      turn.left = true
-      leave('auth', "Bolt can't sign in: the Codex login expired. Reconnect it in Settings → Coding accounts.", BOLT,
-        { link: { to: '/settings/harnesses', label: 'Settings → Coding accounts' }, retrying: true })
-    }
-    if (t < 6500) return Object.assign(conversation, { status: 'queued', presence: { phase: 'finding', waiting_since: turn.started / 1000 + 4, code: 'switching', reason: 'Finding someone else to answer', instead_of: BOLT } })
-    if (t < 9000) return Object.assign(conversation, { status: 'running', presence: joined(EMBER, 6500, t, BOLT) })
-    return answer(EMBER, BOLT)
-  }
-  if (t < 1200) return
-  if (turn.kind === 'fail' && t >= 3000) {
-    leave('timeout', 'Ember ran out of time after 10 min', EMBER)
-    Object.assign(conversation, { status: 'unavailable', reason: 'Ember ran out of time after 10 min', partial: '',
-      presence: { phase: 'left', reason: 'timeout', text: 'Ember ran out of time after 10 min', agent: EMBER, at: Date.now() / 1000 } })
-    turn = null
-    return
-  }
-  // "(slow)": Ember has been reading the code for over 90 s, until stopped.
-  if (turn.kind === 'slow') {
-    const working = joined(EMBER, 1200, t)
-    return Object.assign(conversation, { status: conversation.status === 'cancelling' ? 'cancelling' : 'running',
-      presence: { ...working, joined_at: Date.now() / 1000 - 95, mode: 'code' } })
-  }
-  if (turn.kind === 'hold' || t < 6000) return Object.assign(conversation, { status: conversation.status === 'cancelling' ? 'cancelling' : 'running', presence: joined(EMBER, 1200, t) })
-  answer(EMBER)
-}
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -169,10 +75,10 @@ function parseBody(raw, contentType) {
 }
 
 // Fixture naming rule (task-5-brief §Step 4/5/6): path segments after /api/
-// join with '-' (`/api/factory/output` -> `factory-output`). A query
+// join with '-' (`/api/repositories/enable` -> `repositories-enable`). A query
 // parameter that selects among several fixtures for the same path appends
-// `.<param>` (`/api/issues?issue=` -> `issues.issue`); a parameter that does
-// not change which fixture applies (e.g. `/api/factory/output?id=`) does
+// `.<param>` (`/api/repositories?repo_id=` -> `repositories.repo_id`); a parameter that does
+// not change which fixture applies (e.g. `/api/settings?id=`) does
 // not. Rather than hard-code which query keys matter per endpoint, this
 // resolves by trying the most specific candidate name (base + each query
 // key, in order) before the bare base name, and picks the first candidate
@@ -227,35 +133,13 @@ function withToken(payload) {
   return payload
 }
 
-// /api/factory?section=completed&limit=N&before=<cursor>: one page of the
-// fixture's completed issues, as forge/factory/control.py completed_page()
-// answers it — newest first by completion time, then key; the cursor names
-// the last row returned (`<at>:<key>`), and `next` is null on the last page.
-function completedAt(issue) {
-  const events = (issue.history ?? []).filter(event => event.kind === 'merged' || event.kind === 'cancelled')
-  return events.length ? events[events.length - 1].at : 0
-}
-function completedPage(fixture, query) {
-  const limit = Number(query.limit)
-  const later = (a, b) => (completedAt(b) - completedAt(a)) || (a.key < b.key ? 1 : a.key > b.key ? -1 : 0)
-  let rows = (fixture.issues ?? []).filter(issue => ['merged', 'cancelled'].includes(issue.state) && !issue.active).sort(later)
-  if (query.before) {
-    const split = query.before.indexOf(':')
-    const at = Number(query.before.slice(0, split)), key = query.before.slice(split + 1)
-    rows = rows.filter(issue => completedAt(issue) < at || (completedAt(issue) === at && issue.key < key))
-  }
-  const page = rows.slice(0, limit).map(issue => ({ ...issue, completed_at: completedAt(issue) || null }))
-  const last = page[page.length - 1]
-  return { ...fixture, issues: page, jobs: [], next: rows.length > limit ? `${completedAt(last)}:${last.key}` : null }
-}
-
 function record(req, pathname, query, body) {
   requests.push({ method: req.method, path: pathname, query, body: body ?? null, cookie: req.headers.cookie ?? null, etag: req.headers['if-none-match'] ?? null })
 }
 
 function send(res, status, payload, headers = {}) {
   const data = Buffer.from(JSON.stringify(payload))
-  const timed = res.req.method === 'GET' && ['/api/factory', '/api/issues', '/api/delivery'].includes(new URL(res.req.url, ORIGIN).pathname)
+  const timed = res.req.method === 'GET' && ['/api/board', '/api/runtime'].includes(new URL(res.req.url, ORIGIN).pathname)
   if (timed) headers = { ...headers, 'server-timing': 'projection;dur=1, cache_miss;dur=2, request;dur=3' }
   if (res.req.method === 'GET' && status === 200) {
     const etag = '"' + createHash('sha256').update(data).digest('hex') + '"'
@@ -284,42 +168,13 @@ const server = http.createServer(async (req, res) => {
 
   const rawBody = req.method === 'POST' ? await readBody(req) : ''
   const body = parseBody(rawBody, req.headers['content-type'])
-  if (req.method === 'POST') sequence++
 
   if (req.method === 'GET' && pathname === '/__requests') {
     return send(res, 200, requests)
   }
 
-  // Observations belong to the mock server, so SSR, ordinary reads and the
-  // committed change feed see the same state. Browser routing cannot do this.
-  if (req.method === 'POST' && pathname === '/__issue') {
-    const current = savedIssue?.issue.key === body?.key ? savedIssue : resolveGetFixture('issues', { issue: body?.key })
-    if (!current?.issue || current.issue.key !== body?.key) return send(res, 400, { ok: false, reason: 'Unknown fixture issue' })
-    savedIssue = { ...current, ...(body.envelope || {}), issue: { ...current.issue, ...(body.patch || {}) } }
-    if (body.list) savedIssueList = { ...resolveGetFixture('issues', {}), issues: [savedIssue.issue], total: 1 }
-    else if (savedIssueList) savedIssueList = { ...savedIssueList, issues: savedIssueList.issues.map(row => row.key === body.key ? savedIssue.issue : row) }
-    return send(res, 200, savedIssue)
-  }
-
   if (req.method === 'POST' && pathname === '/__accounts') {
     codingAccounts = body && typeof body === 'object' && Array.isArray(body.accounts) ? body.accounts : null
-    return send(res, 200, { ok: true })
-  }
-
-  if (req.method === 'POST' && pathname === '/__discussion-action') {
-    const message = conversation.messages.find(message => message.id === body?.message_id)
-    if (!message) return send(res, 404, { ok: false })
-    message.action_state = body.action_state
-    return send(res, 200, { ok: true })
-  }
-
-  if (req.method === 'POST' && pathname === '/__discussion-time') {
-    const elapsed = body?.elapsed
-    if (elapsed !== null && (!Number.isFinite(elapsed) || elapsed < 0)) {
-      return send(res, 400, { ok: false })
-    }
-    discussionElapsed = elapsed
-    advance()
     return send(res, 200, { ok: true })
   }
 
@@ -328,18 +183,12 @@ const server = http.createServer(async (req, res) => {
     if (typeof name === 'string' && name) scenario = name
     requests = []
     savedSettings = null
-    savedFactory = null
+    savedRuntime = null
     savedBoard = null
     savedSteward = null
     savedRepositoryView = null
-    savedIssue = null
-    savedIssueList = null
     codingAccounts = null
     connectedAgents = []
-    conversation = { messages: [], status: 'idle', reason: null, before: null, partial: '', origin: null }
-    failedQuestions = new Set()
-    turn = null
-    discussionElapsed = null
     return send(res, 200, { ok: true })
   }
 
@@ -390,45 +239,6 @@ const server = http.createServer(async (req, res) => {
     return send(res, 401, { ok: false, reason: 'Sign in again' })
   }
 
-  if (pathname === '/api/issues/discussion') {
-    record(req, pathname, query, body)
-    if (req.method === 'POST') {
-      let request = 'discussion-decision'
-      if (body.action === 'send') {
-        const text = body.message.trim()
-        // Like Forge: the same words as the unanswered question are never a
-        // second copy; after a failed reply they are Try again.
-        const asked = conversation.messages.findLast(m => m.role !== 'system')
-        if (asked?.role === 'user' && asked.text === text) {
-          request = asked.id
-          if (!turn) startTurn(asked.id, 'answer')
-        } else {
-          conversation.messages.push({ id: body.request_id, sequence: conversation.messages.length + 1, role: 'user', text })
-          const failing = text.includes('(fail)') && !failedQuestions.has(text)
-          if (failing) failedQuestions.add(text)
-          startTurn(body.request_id, text.includes('(hold)') ? 'hold' : text.includes('(slow)') ? 'slow' : text.includes('(long)') ? 'long' : text.includes('(auth)') ? 'auth'
-            : text.includes('(suggest close)') ? 'suggest' : text === 'Close this issue.' ? 'close' : text.includes('(unavailable)') ? 'unavailable' : failing ? 'fail' : 'answer')
-        }
-      } else if (body.action === 'cancel') {
-        const agent = conversation.presence?.agent ?? null
-        const text = agent ? `You stopped ${agent.name}` : 'You stopped the request'
-        if (turn) leave('cancelled', text, agent)
-        turn = null
-        Object.assign(conversation, { status: 'cancelled', reason: text, partial: '', presence: { phase: 'left', reason: 'cancelled', text, agent, at: Date.now() / 1000 } })
-      }
-      else if (body.action === 'apply') {
-        const message = conversation.messages.find(m => m.id === body.message_id)
-        message.receipt = body.message_id
-        message.action_state = { request_id: body.message_id, status: 'pending', message: null, reversible: false, undo: null }
-      } else if (body.action === 'undo') {
-        conversation.messages.find(m => m.id === body.message_id).action_state.undo = { request_id: 'undo-request', status: 'pending', message: null }
-      }
-      return send(res, 200, withToken({ ok: true, request }))
-    }
-    advance()
-    return send(res, 200, withToken({ ok: true, ...conversation }))
-  }
-
   // GitHub App manifest hand-off stand-in: accepts any content type (the
   // real browser flow submits application/x-www-form-urlencoded), skips the
   // action guard entirely, records the request and redirects to /onboarding.
@@ -455,52 +265,16 @@ const server = http.createServer(async (req, res) => {
   const segments = pathname.slice('/api/'.length).split('/').filter(Boolean)
   const base = segments.join('-')
 
-  if (req.method === 'GET' && base === 'factory-changes') {
-    record(req, pathname, query, body)
-    const before = Number((query.since || '').split(':')[1])
-    // Short idle waits keep deterministic UI tests quick; mutations still wake the
-    // feed by their sequence, and the response shape matches the production endpoint.
-    for (let left = 20; before === sequence && left && !res.destroyed; left--) await new Promise(resolve => setTimeout(resolve, 50))
-    if (res.destroyed) return
-    const board = savedFactory || resolveGetFixture('factory', { section: 'board' })
-    if (board.ok === false) return send(res, 200, board)
-    if (codingAccounts) board.coding_accounts = codingAccounts
-    const changed = before !== sequence
-    const detail = savedIssue || resolveGetFixture('issues', { issue: '1:610' })
-    const issues = {}
-    if (changed && detail?.issue) {
-      const { body, history, reviews, reviewers, default_reviewers, reviewers_requested, ...summary } = detail.issue
-      issues[summary.key] = summary
-    }
-    return send(res, 200, withToken({ cursor: `mock:${sequence}`, at: Date.now() / 1000, events: changed ? [{ sequence, issue_id: detail?.issue?.key || null, unit_id: null, job_id: null, kind: 'observed', at: Date.now() / 1000 }] : [],
-      issues, board: withToken({ ...board, cursor: `mock:${sequence}` }), resync: false }))
-  }
-
   if (req.method === 'GET') {
     record(req, pathname, query, body)
-    let fixture = base === 'pull-requests' && !query.repo_id && !query.number ? resolveGetFixture('pull-request-list', query)
-      : base === 'settings' && savedSettings ? savedSettings
-      : base === 'factory' && savedFactory ? savedFactory
+    let fixture = base === 'settings' && savedSettings ? savedSettings
       : base === 'board' ? (savedBoard ??= sampleBoard())
-      : base === 'runtime' ? savedFactory || resolveGetFixture('factory', { section: 'board' })
-      : base === 'issues' && query.issue && savedIssue?.issue.key === query.issue ? savedIssue
-      : base === 'issues' && !query.issue && savedIssueList ? savedIssueList
+      : base === 'runtime' && savedRuntime ? savedRuntime
       : base === 'repositories-steward' && savedSteward ? savedSteward
       : base === 'repositories' && savedRepositoryView?.repositories.some(row => String(row.id) === query.repo_id) ? savedRepositoryView
         : resolveGetFixture(base, query)
     if (fixture === undefined) return send(res, 404, { ok: false, reason: 'missing' })
-    if (base === 'factory') fixture = { ...fixture, cursor: `mock:${sequence}` }
-    if (base === 'issues' && query.issue && fixture.issue) {
-      const scoped = savedFactory || resolveGetFixture('factory', { issue: query.issue })
-      fixture = { ...fixture, cursor: `mock:${sequence}`, jobs: (scoped?.jobs || []).filter(job => job.issue_key === fixture.issue.key),
-        factory_issue: (scoped?.issues || []).find(issue => issue.key === fixture.issue.key) || null,
-        deployments: scoped?.deployments || {} }
-    }
-    if (['factory', 'runtime'].includes(base) && codingAccounts && fixture.ok !== false) fixture = { ...fixture, coding_accounts: codingAccounts }
-    if (base === 'factory' && query.section === 'completed' && query.limit && fixture.ok !== false) {
-      return send(res, 200, withToken(completedPage(fixture, query)))
-    }
-    if (base === 'runtime') fixture = Object.fromEntries(Object.entries(fixture).filter(([key]) => RUNTIME_FIELDS.includes(key)))
+    if (base === 'runtime' && codingAccounts && fixture.ok !== false) fixture = { ...fixture, coding_accounts: codingAccounts }
     return send(res, 200, withToken(fixture))
   }
 
@@ -537,9 +311,8 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, withToken({ revision: savedSettings.revision,
         repositories: savedSettings.repositories.filter(row => row.id === body.repo_id) }))
     }
-    if (base === 'runtime' && fixture?.runtime) savedFactory = fixture
+    if (base === 'runtime' && fixture?.runtime) savedRuntime = fixture
     if (['repositories-environment', 'repositories-enable'].includes(base) && fixture?.repositories) savedRepositoryView = fixture
-    if (base === 'issues-action' && fixture?.issue) savedIssue = fixture
     if (fixture !== undefined) return send(res, 200, withToken(fixture))
     return send(res, 200, { ok: true })
   }
