@@ -20,11 +20,8 @@ an operator wants the factory to do.
   look like failures or health indicators. Do not rely on color alone.
 - Use quiet pill-shaped controls for internal navigation. Keep established
   breadcrumbs, menus and linked record titles in their existing navigation style.
-  Do not style a link that opens a page or detail panel as a primary action.
-  Reserve primary emphasis for the main state-changing decision; Return to
-  backlog and Pause are secondary actions.
-- Render issue descriptions as sanitized Markdown, with readable headings, lists,
-  links, code and tables.
+  Do not style a link that opens a page as a primary action. Reserve primary
+  emphasis for the main state-changing decision.
 - Use solid color with contrasting text for primary actions. Keep secondary
   actions visually quieter, and disabled controls visibly muted.
 - Give each visible setting a plain name and a clear effect. Offer model or effort
@@ -53,9 +50,8 @@ an operator wants the factory to do.
   Help uses the same outer spacing with a reading column and topic sidebar.
 
 - App cards put the role and App name together beside the illustration, followed
-  by its purpose. Use the shared `RoleIllustration` component on GitHub App cards
-  (with its GitHub badge) and pipeline column headings (without the badge). Preserve
-  the original role artwork and colors when migrating these surfaces. Keep connection status, repository count and access action compact.
+  by its purpose. Use the shared `RoleIllustration` component, with its GitHub
+  badge, on these cards. Keep connection status, repository count and access action compact.
 - Normal repository rows keep the same height whether automation is enabled or
   disabled. Use quiet Set up pills for navigation and retain mobile tap targets.
 - Verified coding accounts show a green check and no reconnect action. Show a
@@ -76,48 +72,6 @@ an operator wants the factory to do.
   Enabled / Not enabled text; retain explanations for states needing attention.
 - Nested settings pages use the green SETTINGS breadcrumb above their title.
   Avoid duplicate back controls and reserve primary actions for substantive work.
-
-
-## Every job has a visible work record
-
-Activity includes pull requests reviewed independently of an issue. A worker's
-absence from the issue board must never hide its work. Show the repository, PR
-title and number, current Review or Audit stage, and whether work is queued,
-running, waiting, blocked or finished. Keep PR identity distinct from issue
-identity and label counters by the work they include.
-
-Each PR opens a durable detail page with its current head and base, blocker and
-retry schedule, and attempt history. Load worker output only when requested.
-Clearly label previous revisions and stopped attempts so historical evidence
-cannot be mistaken for current progress. After a merge on GitHub, retain the
-work record and explain why unfinished Forge work stopped.
-
-GitHub checks link directly to the same PR detail page. A pending check describes
-the actual stage or blocker; it must not keep saying a worker is running after
-that worker stopped. Closing or superseding a PR settles pending work without
-inventing a successful Review or Audit.
-
-## Issue decisions
-
-Issues is the worklist.
-Show open issues from enabled repositories, including work without a ready label.
-Reading or refreshing the inventory must never admit work. Search and repository
-and state filters preserve focus, with completed work available separately.
-
-Keep rows to issue identity, a plain-language state and reason, and one next step.
-Open details inside Forge for the description, prerequisite issue links, pull
-requests and recent decisions. Queue, Return to backlog, Pause, Release hold,
-Recheck setup, Retry attempt and Stop attempt appear only where relevant.
-Confirm effects before applying a decision. Require a reason for pauses, hold
-releases, retries and stops. Explain that stopping discards unfinished workspace
-changes. A setup recheck preserves history and the failure budget; Retry grants
-a new attempt budget and belongs only to a failed attempt.
-
-Recheck GitHub state, access, repository rules, explicit local dependencies and
-existing work before admission-changing decisions. Preserve unrelated labels.
-Stale inventories cannot authorize an action. Keep interrupted decisions durable
-and block dispatch until their outcome is confirmed. Do not imply priority affects
-execution while the scheduler uses creation order.
 - Worker capacity is automatic from host memory; operators set only per-role maxima.
   Describe memory waits as queued work that retries automatically, not an issue failure.
 
