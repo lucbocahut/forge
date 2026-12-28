@@ -13,7 +13,7 @@ from forge.core.templates import match
 from forge.core.types import (
     MAX_BUILDS, MAX_FAULT_RETRIES, MAX_MAC_ROUNDS, MAX_SWAPS,
     AskNext, Concern, Finding, MergeNext, ProblemNext, RunNext, WaitNext)
-from forge.core.work import changed_issues, may_merge, question_current, required_checks
+from forge.core.work import FORGE, bare, changed_issues, may_merge, question_current, refused_access, required_checks
 
 MAX_EXPLAIN_TRIES = 2
 
@@ -154,7 +154,8 @@ class Case:
 
     def unblock(self, run):
         """Tools are for Forge to supply. Then a person is asked one thing, and only once."""
-        missing = run.result.missing if run.result else ()
+        refused = refused_access(self.work, self.runs)
+        missing = [m for m in (run.result.missing if run.result else ()) if m.kind == 'answer' or bare(m.name) not in refused]
         same = next((t for t in self.available.templates if t.name == run.template), None)
         allowed = self.allowed()
         answers = [m for m in missing if m.kind == 'answer']
@@ -168,22 +169,23 @@ class Case:
             if swap is None or self.work.swaps_used >= MAX_SWAPS:
                 return self.lacks(needed)
 
-        question = None
-        if asked := set(access) - allowed:
+        decision = next((d for d in reversed(self.work.decisions) if d.subject == f'run:{run.id}'), None)
+        asked = set(access) - allowed
+        if asked and (decision is None or decision.actor == FORGE):
             if self.choose(run.returns, asked, run, asked) is None:
                 return self.lacks(asked)
-            question = questions.more_access(self.work, run, access[min(asked)], sorted(asked))
-        elif answers and questions.is_upkeep(self.work, answers[0], self.available.templates):
-            return ProblemNext(f'asks:{run.template}', 'A worker needs something that only Forge can set up.')
-        elif answers:
+            return self.ask(questions.more_access(self.work, run, access[min(asked)], sorted(asked)))
+        if answers and not decision:
+            if questions.is_upkeep(self.work, answers[0], self.available.templates):
+                return ProblemNext(f'asks:{run.template}', 'A worker needs something that only Forge can set up.')
             question = questions.unclear(self.work, run, answers[0])
-        if question and not self.decided(question.subject):
-            if questions.answered_before(self.work, question):
-                return ProblemNext(f'repeats:{run.template}', 'A worker keeps asking what was already answered.')
-            return self.ask(question)
+            if not questions.answered_before(self.work, question):
+                return self.ask(question)
+        if not decision and (answers or run.result and len(missing) < len(run.result.missing)):
+            return ProblemNext(f'repeats:{run.template}', 'A worker keeps asking what was already answered.')
         if swap:
             return self.run(run.returns, 'swaps', swap)
-        return self.run(run.returns) if question else self.again(run)
+        return self.run(run.returns) if decision else self.again(run)
 
     def lacks(self, names):
         return ProblemNext('missing:' + ','.join(sorted(names)), 'No worker has everything this work needs.')

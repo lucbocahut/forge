@@ -297,16 +297,30 @@ def approve_setup(db, work_id, *, now):
     _approve(db, work, work.scope_hash, plan[1], 'setup', now)
 
 
+def bare(name):
+    """A tool, service or access without its version."""
+    return (re.match('[a-z0-9_-]+', name.strip().lower()) or [name])[0]
+
+
+def refused_access(work, runs):
+    """What a person said this scope must do without. That is settled: a worker that asks again asks nothing new."""
+    asked = {d.subject for d in work.decisions if d.kind == 'more' and d.do == 'resume' and d.actor != FORGE}
+    return {bare(item.name) for run in runs if run.scope_hash == work.scope_hash and 'run:' + run.id in asked and run.result
+            for item in run.result.missing if item.kind == 'access'}
+
+
 def _supplied(missing, work, template, last):
     """Does this template, or what a person allowed, now offer what a Run lacked?"""
-    def bare(name):
-        return (re.match('[a-z0-9_-]+', name.strip().lower()) or [name])[0]
     name, offered = bare(missing.name), {*map(bare, template.tools + template.services)}
     if template.network == 'packages':
         offered |= {'network', 'packages'}
     if missing.kind == 'access':  # Another template may offer more than a person allowed.
         return name in map(bare, work.needs) or template.name == last['template'] and name in offered
     return name in offered
+
+
+def _runs_of(db, work_id):
+    return tuple(map(_run, db.execute(_RUNS + 'WHERE r.work_id=? ORDER BY r.ordinal', (work_id,)).fetchall()))
 
 
 def _counts(db, work, template, input_oid, base_oid, conflict):
@@ -328,9 +342,10 @@ def _counts(db, work, template, input_oid, base_oid, conflict):
     if last['ending'] == 'blocked':
         go_on = about and said in UNBLOCK_ANSWERS
         lacked = _result(json.loads(last['result_json'])).missing if last['result_json'] else ()
-        # Forge can answer a worker's question; only a person can settle anything else.
+        refused = refused_access(work, _runs_of(db, work.id)) if go_on else ()
+        # Forge can answer a worker's question, or repeat a person's no. Only a person can settle anything else.
         _require(go_on and about['actor'] != FORGE or all(
-            go_on and item.kind == 'answer' or _supplied(item, work, template, last) for item in lacked),
+            go_on and (item.kind == 'answer' or bare(item.name) in refused) or _supplied(item, work, template, last) for item in lacked),
             'needs_answer', 'What the last Run lacked is still missing')
         if go_on:
             return None
@@ -689,22 +704,27 @@ def clear_problem(db, key, *, note=None, now=None):
 
     `asks:<template>` and `repeats:<template>` hold a worker's own question. `note`
     answers it: a Decision by Forge that lets only that blocked Run go on, once.
+    When a person already refused the access it asks for, the Decision says so.
     `undescribed-risk:<run>` lets the security check judge the same commit once more.
     It allows no access, scope or risk. `now` is the time of that Decision.
     """
     held = [row[0] for row in db.execute('SELECT id FROM works WHERE problem_key=?', (key,)).fetchall()]
     asked, _, name = key.partition(':')
     for work_id in held:
-        run, words = None, 'Go on with your own judgment'
+        work, run, words = get(db, work_id), None, note or 'Go on with your own judgment'
         if asked in ('asks', 'repeats'):
             run = db.execute('SELECT id,ending FROM runs WHERE work_id=? AND template=? ORDER BY ordinal DESC LIMIT 1',
                              (work_id, name)).fetchone()
+            runs = _runs_of(db, work_id)
+            lacked = {bare(m.name) for r in runs if run and r.id == run['id'] and r.result for m in r.result.missing}
+            if refused := sorted(lacked & refused_access(work, runs)):
+                words = f'This access was refused: {", ".join(refused)}. The work must be done without it.' + (f' {note}' if note else '')
         elif asked == 'undescribed-risk':
             run = db.execute("SELECT id,ending FROM runs WHERE work_id=? AND id=? AND returns='security'", (work_id, name)).fetchone()
-            words = 'Judge it again, and say in one plain sentence what the change does'
+            words = note or 'Judge it again, and say in one plain sentence what the change does'
         if run and run['ending'] == ('done' if asked == 'undescribed-risk' else 'blocked'):
             _decide(db, work_id, uuid.uuid4().hex, t.Decision(
-                'run:' + run['id'], 'do', get(db, work_id).problem, note or words, 'resume', FORGE,
+                'run:' + run['id'], 'do', work.problem, words, 'resume', FORGE,
                 time.time() if now is None else now))
         _set(db, work_id, problem=None, problem_key=None, faults_used=0, swaps_used=0)
     return held
