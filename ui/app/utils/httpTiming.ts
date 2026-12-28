@@ -1,4 +1,4 @@
-const views: Record<string, string> = { '/api/factory': 'factory', '/api/issues': 'issues', '/api/delivery': 'delivery' }
+const views: Record<string, string> = { '/api/board': 'board', '/api/runtime': 'runtime', '/api/factory': 'factory', '/api/issues': 'issues', '/api/delivery': 'delivery' }
 const metrics = new Set(['request', 'projection', 'cache_miss', 'cache_hit', 'cache_validated', 'conditional'])
 
 export interface HttpTimingSample {

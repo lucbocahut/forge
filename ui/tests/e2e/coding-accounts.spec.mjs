@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict'
 
 const BAR = '[data-account-alerts]'
-const STRIP = '.factory-line canvas[role="img"]'
 const PILL = '[data-accounts-pill]'
-const PANEL = '[role="dialog"][data-side="right"]'
 // 22:25 local time today, so the copy reads "at 22:25" in any timezone.
 const SINCE = (() => { const d = new Date(); d.setHours(22, 25, 0, 0); return Math.floor(d.getTime() / 1000) })()
 
@@ -12,21 +10,17 @@ const DOWN = [
   { provider: 'codex', name: 'Codex', ready: false, status: 'sign_in_expired', since: SINCE, until: SINCE + 600, reason_code: 'blocked_auth', detail: null, waiting_issues: 5 },
 ]
 
-async function headline(page) {
-  await page.locator(STRIP).waitFor({ timeout: 10000 })
-  return page.locator(STRIP).getAttribute('aria-label')
-}
+const drawn = page => page.locator('[data-place]').first().waitFor({ timeout: 10000 })
 
 // A signed-out coding account is front and centre on every page: the alert
 // bar under the navigation (error colour, exact copy, a deep link to where
-// it is reconnected), the header chip and the factory strip's headline. A
-// healthy pool shows none of it.
+// it is reconnected), and the header chip. A healthy pool shows none of it.
 export default async function (page, { base, accounts }) {
   await page.setViewportSize({ width: 1280, height: 900 })
 
   // Healthy: nothing.
   await page.goto(base + '/')
-  assert.equal(await headline(page), '2 need you · 1 of 4 slots in use')
+  await drawn(page)
   assert.equal(await page.locator(BAR).count(), 0)
   assert.equal(await page.locator(PILL).count(), 0)
 
@@ -45,17 +39,8 @@ export default async function (page, { base, accounts }) {
   // UAlert's error colour.
   assert.match(await alert.getAttribute('class'), /error/)
 
-  // Header chip and strip headline.
+  // Header chip.
   assert.equal((await page.locator(PILL).innerText()).trim(), '1 account down')
-  await page.waitForFunction((s) => document.querySelector(s)?.getAttribute('aria-label')?.startsWith('Codex signed out'), STRIP, { timeout: 10000 })
-  assert.equal(await headline(page), 'Codex signed out · 2 need you · 1 of 4 slots in use')
-
-  // Issues page and the issue drawer carry it too.
-  await page.goto(base + '/issues')
-  await page.locator(`${BAR} [data-account-alert="codex"]`).waitFor({ timeout: 10000 })
-  await page.goto(base + '/?issue=1:601')
-  await page.locator(`${PANEL} [data-account-alert="codex"]`).waitFor({ timeout: 10000 })
-  await page.keyboard.press('Escape')
 
   // The deep link lands on the account row on Settings · Coding accounts,
   // which leads with the same status and its reconnect action.
@@ -89,7 +74,7 @@ export default async function (page, { base, accounts }) {
   // Healthy again: nothing.
   await accounts(DOWN.map(row => ({ ...row, ready: true, status: 'ok', since: null, until: null, reason_code: null, waiting_issues: 0 })))
   await page.reload()
-  await headline(page)
+  await drawn(page)
   await page.waitForTimeout(300)
   assert.equal(await page.locator(BAR).count(), 0)
   assert.equal(await page.locator(PILL).count(), 0)

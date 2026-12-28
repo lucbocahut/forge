@@ -7,9 +7,9 @@ import assert from 'node:assert/strict'
 // callback.
 export default async function (page, { base, scenario, requests }) {
   await page.goto(base + '/')
-  assert.equal(await page.title(), 'Activity · Forge')
-  await page.getByRole('link', { name: 'Issues' }).click()
-  await page.waitForURL(base + '/issues')
+  assert.equal(await page.title(), 'Board · Forge')
+  await page.getByRole('link', { name: 'Settings', exact: true }).click()
+  await page.waitForURL(base + '/settings')
   const status = await page.evaluate(async () => (await fetch('/api/factory')).status)
   assert.equal(status, 200)
 

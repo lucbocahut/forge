@@ -28,8 +28,6 @@ async function closed() { wizard.value = false; await navigateTo(`/settings/repo
       <div class="mt-4 flex flex-wrap items-center gap-3">
         <UBadge :color="rowState(row).icon === 'attention' ? 'warning' : row.enabled ? 'success' : 'neutral'" variant="subtle">{{ rowState(row).label }}</UBadge>
         <UButton v-if="!displayReady || !row.access_ready" @click="wizard = true">Continue setup</UButton>
-        <UButton color="neutral" variant="outline" to="/">View activity</UButton>
-        <NuxtLink :to="`/planning/${repoId}`" class="text-sm text-sky-200">Plan work →</NuxtLink>
       </div>
       <p v-if="hint" class="mt-3 text-sm text-amber-200" role="status">{{ hint }}</p>
       <p v-if="row.environment?.external_verification" id="repository-platform-notice" class="mt-3 text-sm text-amber-200" role="status">This repository contains an Xcode project. Forge can prepare changes here; required Xcode builds and simulator tests need verification on a Mac before Forge can merge.</p>

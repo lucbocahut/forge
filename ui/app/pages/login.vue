@@ -2,7 +2,8 @@
 import { signInNotice } from '~/utils/signIn'
 import { signInDestination } from '~/utils/signInDestination'
 
-definePageMeta({ layout: false })
+// The scene is drawn for the dark.
+definePageMeta({ layout: false, colorMode: 'dark' })
 useHead({ title: 'Sign in' })
 const route = useRoute()
 const { name, named } = useFactoryIdentity()

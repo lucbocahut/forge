@@ -5,6 +5,7 @@
   "scripts": {
     "postinstall": "nuxt prepare",
     "dev": "nuxt dev",
+    "dev:sample": "node tests/e2e/sample.mjs",
     "build": "nuxt build",
     "preview": "node .output/server/index.mjs",
     "test": "vitest run",

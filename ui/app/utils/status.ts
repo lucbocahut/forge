@@ -1,11 +1,11 @@
 // Pure view logic for Settings · General as the factory status page. Every
 // visible surface is produced here from the three independently-fetched
-// payloads (GET /api/factory, /api/settings, /api/onboarding); the page never
+// payloads (GET /api/runtime, /api/settings, /api/onboarding); the page never
 // reaches into a raw payload itself. Rules follow the operator API contracts
-// §2 (GET /api/factory, GET/POST /api/settings, POST /api/runtime,
+// §2 (GET /api/runtime, GET/POST /api/settings, POST /api/runtime,
 // GET /api/onboarding) and §3.4 (Settings · General).
 import { formatAge } from './format'
-import { maxAge, type FactoryView } from './factory'
+import { maxAge, type RuntimeView } from './runtime'
 import type { OnboardingView } from './onboarding'
 
 import { ACCESS_STATUS_NAMES, appConnectionGroups, appAccessRole, type AppAccessSummary } from './repositories'
@@ -13,7 +13,7 @@ import { ACCESS_STATUS_NAMES, appConnectionGroups, appAccessRole, type AppAccess
 export type SettingsSummary = AppAccessSummary
 
 interface StatusSources {
-  factory: FactoryView | null
+  runtime: RuntimeView | null
   settings: SettingsSummary | null
   onboarding: OnboardingView | null
 }
@@ -32,10 +32,10 @@ function notAvailable(id: StatusRow['id'], label: string): StatusRow {
   return { id, label, value: 'Not available', tone: 'muted' }
 }
 
-function dispatchRow(factory: FactoryView | null): StatusRow {
-  if (!factory) return notAvailable('dispatch', 'Starting new work')
-  const enabled = factory.runtime?.enabled !== false
-  const detail = !enabled ? factory.operator?.detail : undefined
+function dispatchRow(view: RuntimeView | null): StatusRow {
+  if (!view) return notAvailable('dispatch', 'Starting new work')
+  const enabled = view.runtime?.enabled !== false
+  const detail = !enabled ? view.operator?.detail : undefined
   return {
     id: 'dispatch', label: 'Starting new work', value: enabled ? 'On' : 'Paused: no new work starts', tone: enabled ? 'ok' : 'warn',
     ...(detail ? { detail } : {}),
@@ -45,8 +45,8 @@ function dispatchRow(factory: FactoryView | null): StatusRow {
   }
 }
 
-function imageRow(factory: FactoryView | null, onboarding: OnboardingView | null): StatusRow {
-  if (!factory || !onboarding) return notAvailable('image', 'Worker environment')
+function imageRow(view: RuntimeView | null, onboarding: OnboardingView | null): StatusRow {
+  if (!view || !onboarding) return notAvailable('image', 'Worker environment')
   // The row reports whether the image workers run in passed its check, not
   // whether the onboarding freshness window is still open: a running factory
   // keeps its verdict until the image changes. The digest itself tells the
@@ -94,25 +94,25 @@ function githubRow(settings: SettingsSummary | null): StatusRow {
   }
 }
 
-function observationRow(factory: FactoryView | null, now: number): StatusRow {
-  if (!factory) return notAvailable('observation', 'Factory process')
-  const at = (factory.observation as { at?: number } | undefined)?.at
+function observationRow(view: RuntimeView | null, now: number): StatusRow {
+  if (!view) return notAvailable('observation', 'Factory process')
+  const at = view.observation?.at
   if (!at) return { id: 'observation', label: 'Factory process', value: 'Not seen yet', tone: 'warn' }
   const age = Math.max(0, now - at)
   const seen = formatAge(age)
   const when = seen === 'just now' ? seen : `${seen} ago`
-  return age > maxAge(factory.runtime)
+  return age > maxAge(view.runtime)
     ? { id: 'observation', label: 'Factory process', value: `Not responding: last seen ${when}`, tone: 'warn' }
     : { id: 'observation', label: 'Factory process', value: `Running · checked ${when}`, tone: 'ok' }
 }
 
 export function statusRows(sources: StatusSources, now: number): StatusRow[] {
   return [
-    dispatchRow(sources.factory),
-    imageRow(sources.factory, sources.onboarding),
+    dispatchRow(sources.runtime),
+    imageRow(sources.runtime, sources.onboarding),
     accountsRow(sources.onboarding),
     githubRow(sources.settings),
-    observationRow(sources.factory, now),
+    observationRow(sources.runtime, now),
   ]
 }
 

@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import type { FactoryView } from '~/utils/factory'
+import type { RuntimeView } from '~/utils/runtime'
 import { approverDraft, sameLogins } from '~/utils/approvers'
 
-type Runtime = FactoryView['runtime']
+type Runtime = RuntimeView['runtime']
 type Mode = 'anyone' | 'list'
 
 const props = defineProps<{ runtime: Runtime; revision: string; locked: boolean; lockedReason: string }>()
-const emit = defineEmits<{ saved: [view: FactoryView] }>()
+const emit = defineEmits<{ saved: [view: RuntimeView] }>()
 
 const api = useForgeApi()
 const mounted = ref(false)
@@ -63,7 +63,7 @@ async function save() {
   error.value = ''
   try {
     const config = { ...props.runtime, human_reviewers: draft.value.logins }
-    const view = await api.act<FactoryView>('/api/runtime', { config, revision: revision.value })
+    const view = await api.act<RuntimeView>('/api/runtime', { config, revision: revision.value })
     reset(loginsOf(view.runtime))
     revision.value = view.runtime_revision
     flash('Approver list saved.')
