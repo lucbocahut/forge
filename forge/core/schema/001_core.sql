@@ -28,6 +28,7 @@ CREATE TABLE works (
     pull_number INTEGER CHECK (pull_number > 0),
     head_oid TEXT,
     base_oid TEXT,
+    github_tests INTEGER CHECK (github_tests IN (0, 1)), -- What github_tests said when this Work finished.
     merge_oid TEXT,
     foreign_merge_json TEXT CHECK (json_type(foreign_merge_json) = 'object'), -- A program merged without Forge.
     go_ahead TEXT, -- The last answer that was not about one run, until a run used it.
@@ -300,6 +301,19 @@ CREATE TABLE ready_after (
 CREATE TRIGGER repository_switched AFTER UPDATE OF enabled ON repositories
 WHEN NEW.enabled != OLD.enabled AND (NOT NEW.enabled OR EXISTS (SELECT 1 FROM ready_after WHERE repository_id = NEW.id))
 BEGIN INSERT INTO ready_after VALUES(NEW.id, unixepoch('subsec')) ON CONFLICT(repository_id) DO UPDATE SET at = excluded.at; END;
+-- Whether GitHub runs tests for a project: whether `commit_oid` had a .github/workflows
+-- folder. No row: not known, so tests are required. It only gets stricter by itself.
+-- A person clears it by switching the repository off and on.
+CREATE TABLE github_tests (
+    repository_id INTEGER PRIMARY KEY REFERENCES repositories(id),
+    present INTEGER NOT NULL CHECK (present IN (0, 1)),
+    commit_oid TEXT NOT NULL
+) STRICT;
+CREATE TRIGGER github_tests_only_stricter BEFORE UPDATE ON github_tests
+WHEN NEW.repository_id != OLD.repository_id OR NEW.present < OLD.present
+BEGIN SELECT RAISE(ABORT,'only a person can say that a project has no tests any more'); END;
+CREATE TRIGGER github_tests_cleared AFTER UPDATE OF enabled ON repositories WHEN NEW.enabled != OLD.enabled
+BEGIN DELETE FROM github_tests WHERE repository_id = NEW.id; END;
 CREATE TABLE configuration (
     domain TEXT NOT NULL,
     subject TEXT NOT NULL,

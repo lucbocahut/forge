@@ -72,6 +72,10 @@ def _optional(spec):
     return {'anyOf': [{'type': 'null'}, spec]}
 
 
+OWN_TESTS = _obj(result={**_enum('passed', 'failed', 'none'), 'description': 'none: this project has no tests at all'},
+                 what=_text('Which tests you ran and how they went, or where you looked for tests'))
+
+
 def _payload(returns, work):
     if returns == 'change':
         return _obj(commit=_text('git rev-parse HEAD'))
@@ -92,6 +96,8 @@ def _payload(returns, work):
         verdict['concern'] = {**_optional(_obj(what=_text(
             'What this change does, in one sentence for someone who has not read any code. At most 140 characters'), details=_text())),
                               'description': 'Required for any yes.'}
+    if returns == 'verdict' and work is not None and work.github_tests == 0:
+        verdict['own_tests'] = OWN_TESTS
     return _obj(**verdict)
 
 
@@ -108,6 +114,14 @@ def schema(template, work=None):
                       'Only when blocked'),
         why={**_optional(_text()), 'description': 'Only when failed'},
         **{template.returns: {**_optional(_payload(template.returns, work)), 'description': 'Only when done'}})
+
+
+def _asked(form, about_tests):
+    """The reviewer's form, with or without the part about the project's own tests."""
+    properties = dict(form['properties']['verdict']['anyOf'][1]['properties'])
+    properties.pop('own_tests', None)
+    asked = _obj(**properties, **({'own_tests': OWN_TESTS} if about_tests else {}))
+    return {**form, 'properties': {**form['properties'], 'verdict': _optional(asked)}}
 
 
 def _need(condition, message):
@@ -179,7 +193,10 @@ def validate(raw, template, work=None):
     if template.returns == 'security' and work is None:
         raise ValueError('A security result is read together with its work')
     try:
-        schema_check(raw, schema(template, work))
+        form = schema(template, work)
+        if template.returns == 'verdict':  # Whether it was asked was decided when it started. Without a word it is no pass there.
+            form = _asked(form, isinstance(raw, dict) and isinstance(raw.get('verdict'), dict) and 'own_tests' in raw['verdict'])
+        schema_check(raw, form)
         size = len(json.dumps(raw))
     except (ValueError, TypeError) as error:
         raise FormError('The result does not fit its form') from error
@@ -208,6 +225,10 @@ def validate(raw, template, work=None):
     _need((payload['verdict'] == 'changes') == bool(payload['findings']) and _filled(payload['findings']),
           'Exactly a verdict of changes has findings')
     result.update(verdict=payload['verdict'], findings=tuple(Finding(**item) for item in payload['findings']))
+    if tests := payload.get('own_tests'):
+        _need(tests['what'].strip(), 'The project\'s own tests need a word on what ran')
+        _need((payload['verdict'], tests['result']) != ('pass', 'failed'), 'A change whose tests fail does not pass')
+        result['own_tests'] = (tests['result'], tests['what'].strip())
     if template.returns == 'security':
         result['concern'] = _concern(payload['risks'], payload['concern'], work)
     return Result(**result)

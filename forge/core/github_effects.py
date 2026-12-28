@@ -532,8 +532,9 @@ class GitHubEffects:
     def _summary(self, work, item, key):
         with self.store.read_snapshot() as db:
             admit(db, repository_id=work.repository_id)  # Whoever pauses waits for the lock before it counts as drained.
+        note = works.tests_note(*self._read(work.id))
         self.github.check(item, 'controller', {'head': work.head_oid, 'pr': work.pull_number}, key, 'success',
-                          'Every required check passed for this exact version.')
+                          ' '.join(filter(None, ('Every required check passed for this exact version.', note and note + '.'))))
 
     def _mergeable(self, work, pr, tip):
         # The pull request's own base commit can be old, so the branch itself is read.

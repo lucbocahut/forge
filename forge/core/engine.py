@@ -216,6 +216,8 @@ class Engine:
         if repository.get('id') != item['repo_id'] or not repository.get('default_branch'):
             raise GitHubUnavailable('The repository could not be read')
         self.repositories[item['repo_id']] = repository
+        self._try(item['repo'] + ' tests', self._know_tests, item, None, repository['default_branch'],
+                  holds=lambda work: work.repository_id == item['repo_id'])
         mine = [w for w in self._snapshot().works if w.repository_id == item['repo_id'] and w.state != 'finished']
         for work in mine:
             if not self._try('issues:' + work.id, self._observe, item, work, holds=lambda other: other.id == work.id):
@@ -228,6 +230,18 @@ class Engine:
                 self._try(f"{item['repo']}#{issue['number']}", self._consider, item, issue, repository['default_branch'],
                           holds=lambda work: work.repository_id == item['repo_id'] and (
                               work.parent_number == issue['number'] or issue['number'] in {i.number for i in work.issues}))
+
+    def _know_tests(self, item, oid, branch=None):
+        """Whether GitHub runs tests here, read once from `branch`. After a no every newer commit is looked at."""
+        with self.store.read_snapshot() as db:
+            known = works.github_tests(db, item['repo_id'])
+        if known and known['present']:
+            return
+        oid = oid or observe.base_tip(self.github, item, branch)
+        if known is None or known['commit_oid'] != oid:
+            present = observe.has_workflows(self.github, item, oid)
+            with self.store.write() as db:
+                works.know_github_tests(db, item['repo_id'], present=present, commit_oid=oid)
 
     def _observe(self, item, work):
         # A merge closes the issues too, so the pull request is read before them.
@@ -369,6 +383,8 @@ class Engine:
             self._problem(work.id, ProblemNext('pull:' + work.id, 'The pull request was closed or changed by someone else.'))
             return False
         tip = observe.base_tip(self.github, item, work.base_branch)
+        self._know_tests(item, tip)
+        work = self._read(work.id)[0]
         if tip != work.base_oid and not works.changed_issues(work):
             with self.store.write() as db:
                 works.published(db, work.id, version=work.version, branch=work.branch, pull_number=work.pull_number,
@@ -382,11 +398,12 @@ class Engine:
 
     def _read_checks(self, item, work, pr):
         """Save what GitHub's own checks say -> the first problem among them or None, and whether all of them show a pass."""
-        readings = []
-        if pr.get('mergeable') is not False:  # With a conflict GitHub runs no checks, and old ones say nothing.
+        readings, needed = [], set(work.required) - set(works.JUDGES)
+        if needed and pr.get('mergeable') is not False:  # With a conflict GitHub runs no checks, and old ones say nothing.
             found = observe.workflow_runs(self.github, item, work)
-            file = self.workflow(work.repository_id)
-            readings = [observe.tests(self.github, item, work, found, file, self._workflow_id(item, file), self.clock())]
+            if 'tests' in needed:
+                file = self.workflow(work.repository_id)
+                readings.append(observe.tests(self.github, item, work, found, file, self._workflow_id(item, file), self.clock()))
             if 'mac' in work.needs and self.github.contains(item, work.base_oid, work.head_oid):
                 readings.append(observe.mac_build(
                     self.github, item, work, found, self._workflow_id(item, observe.mac.WORKFLOW),
@@ -401,7 +418,7 @@ class Engine:
                                        findings=check.findings, url=check.url, now=self.clock())
         passed = {r.check.name for r in readings if r.check.source and r.check.verdict == 'pass' and not r.problem}
         return (next((reading.problem for reading in readings if reading.problem), None),
-                set(works.required_checks(work.needs)) - set(works.JUDGES) <= passed)
+                needed <= passed)
 
     def _workflow_id(self, item, workflow):
         """GitHub's number for this file, read once and kept: a later file of the same name is another workflow."""
@@ -483,6 +500,8 @@ class Engine:
             if template.returns == 'change' and work.head_oid and not self.github.contains(item, base, work.head_oid):
                 note = observe.merge_base(work, base)
                 findings = (note, *(f for f in findings if f != note))
+        self._know_tests(item, base)
+        work = self._read(work.id)[0]
         try:
             run = self._save_run(work, template, entry, base, slot, checks, findings, conflict)
         except StoreError as error:

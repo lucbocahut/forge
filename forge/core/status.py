@@ -23,6 +23,8 @@ def text(work, *, public):
         lines.append('Pull request: ' + work['pull_url'])
         words = QUIET if public else VERDICTS
         lines += ['', *(f'- {CHECKS[name]}: {words[verdict]}' for name, verdict in work['checks'].items() if verdict)]
+        if work.get('tests_note'):
+            lines.append('- Tests: ' + work['tests_note'])
     if work.get('why'):
         lines += ['', work['why']]
     if work['problem']:

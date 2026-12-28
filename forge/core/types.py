@@ -126,6 +126,7 @@ class Result:
     concern: Concern | None = None
     works: tuple = ()
     difference: str = ''    # One plain sentence: what changed in an approved request.
+    own_tests: tuple = ()   # (passed, failed or none, what ran and how it went), from a reviewer where GitHub runs no tests.
 
 
 @dataclass(frozen=True)
@@ -169,6 +170,7 @@ class Check:
     findings: tuple = ()
     run_id: str | None = None
     url: str | None = None
+    own_tests: str | None = None  # What its reviewer said about the project's own tests.
     source: tuple = ()   # Run ordinal, or GitHub's (workflow run id, run number, attempt).
 
 
@@ -209,6 +211,7 @@ class Work:
     decisions: tuple = ()  # Oldest first.
     parent_number: int | None = None  # The parent issue of an approved group.
     members: tuple = ()    # Every issue below it when a person approved, open or closed.
+    github_tests: int | None = None  # 0: GitHub runs no tests for this project, so the reviewer does. None: not known.
 
     @property
     def approved(self):

@@ -140,6 +140,7 @@ class Hub(GitHub):
         self.actions, self.labels, self.groups, self.writers = [], {}, {}, {'octo'}
         self.writes, self.lose, self.refuse, self.on_call = [], set(), {}, lambda method, path: None
         self.private, self.mergeable = True, True
+        self.has_workflows, self.workflow = lambda oid: True, True  # A .github/workflows folder on a commit, and ci.yml.
         self.client = SimpleNamespace(jwt=lambda connection: 'app', request=lambda method, path, token: {
             'id': 43, 'app_id': 42, 'permissions': {'contents': 'write', 'pull_requests': 'write'}})
 
@@ -249,7 +250,13 @@ class Hub(GitHub):
         if plain.startswith('/check-suites/'):
             return {'id': 5, 'app': {'id': 15368}, 'head_sha': self.actions[-1]['head_sha']}
         if plain.startswith('/actions/workflows/'):
+            if not self.workflow:
+                raise GitHubUnavailable('missing', status=404)
             return {'id': 77}
+        if plain == '/contents/.github/workflows':
+            if not self.has_workflows(path.split('?ref=')[1]):
+                raise GitHubUnavailable('missing', status=404)
+            return [{'name': 'ci.yml'}]
         if plain.startswith('/contents/'):
             return {'sha': 'd' * 40}
         if plain == '/actions/runs':
@@ -335,6 +342,7 @@ class CoreCase(unittest.TestCase):
         (self.root / 'registry/socket').mkdir(mode=0o700, parents=True)
         self.store = CoreStore.create(self.root / 'database')
         self.now = 1767400000.0
+        self.own_tests = dict(result='passed', what='SECRET npm test ran and passed.')
         self.clock = lambda: self.now
         with self.store.write() as db:
             db.execute('INSERT INTO repositories VALUES(?,?,1)', (REPO, NAME))
@@ -417,6 +425,8 @@ class CoreCase(unittest.TestCase):
 
     def finish(self, run, returns, payload=None, *, status='ok', files=(), **form):
         """The worker of this Run ends with a form, as the harness would leave it."""
+        if returns == 'verdict' and payload and self.own_tests and self.work().github_tests == 0:
+            payload = {**payload, 'own_tests': self.own_tests}
         code = 0 if status == 'ok' else 1
         self.worker()['State'].update(Status='exited', Running=False, ExitCode=code, FinishedAt='1970-01-01T00:30:00Z')
         envelope = dict(version=1, attempt=run.id, harness_status=status, exit_code=code)

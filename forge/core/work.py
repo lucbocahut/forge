@@ -48,8 +48,9 @@ def scope_hash(repository_id, issues, goal, done_when, risk, needs, base_branch,
                               done_when=list(done_when), risk=risk, needs=sorted(needs), base_branch=base_branch))
 
 
-def required_checks(needs):
-    return ('tests', 'review', 'security') + (('mac',) if 'mac' in needs else ())
+def required_checks(needs, github_tests=None):
+    """Where it is not known whether GitHub runs tests, they are required."""
+    return (() if github_tests == 0 else ('tests',)) + ('review', 'security') + (('mac',) if 'mac' in needs else ())
 
 
 def changed_issues(work):
@@ -61,13 +62,34 @@ def standing(work, checks):
 
     Each must have spoken on this exact base. For review and security the newest word on this
     commit and scope then counts, whatever its base: it holds all that is still open.
+    Where GitHub runs no tests, a review passes only when it says how the project's own tests went.
     """
     same = [c for c in checks if (c.work_id, c.commit_oid, c.scope_hash) == (work.id, work.head_oid, work.scope_hash)]
     found = {c.name: c for c in same if c.base_oid == work.base_oid}
     for name in {*JUDGES} & {*found}:
         if found[name].verdict != 'pending':
             found[name] = max((c for c in same if c.name == name and c.verdict != 'pending'), key=lambda c: c.source[:1])
+    review = found.get('review')
+    if work.github_tests == 0 and review and review.verdict == 'pass' and not review.own_tests:
+        found['review'] = replace(review, verdict='pending')
     return found
+
+
+def silent_on_tests(work, run):
+    """A review that passed without a word on the project's own tests, where GitHub runs none. Pure.
+    Such a one started while GitHub's tests were still required, so nobody asked it."""
+    return bool(work.github_tests == 0 and run.returns == 'verdict' and run.ending == 'done' and run.result
+                and run.result.verdict == 'pass' and not run.result.own_tests)
+
+
+def tests_note(work, checks):
+    """What stands in the place of the tests where GitHub runs none, or None. Pure, and never a worker's own words."""
+    if work.github_tests != 0:
+        return None
+    review = standing(work, checks).get('review')
+    said = review and review.own_tests
+    return {None: 'No tests on GitHub; the reviewer runs them', 'none': 'This project has no tests'}.get(
+        said, 'No tests on GitHub; the reviewer ran them')
 
 
 def may_merge(work, checks):
@@ -75,7 +97,7 @@ def may_merge(work, checks):
     verdicts = {name: check.verdict for name, check in standing(work, checks).items()}
     return bool(work.state == 'checking' and work.approved and work.problem is None and work.ask is None
                 and work.head_oid and work.base_oid and not changed_issues(work)
-                and all(verdicts.get(name) == 'pass' for name in required_checks(work.needs)))
+                and all(verdicts.get(name) == 'pass' for name in work.required))
 
 
 def question_current(work):
@@ -110,7 +132,7 @@ def _result(value):
     value.update(missing=tuple(t.Missing(**item) for item in value['missing']),
                  findings=tuple(t.Finding(**item) for item in value['findings']),
                  concern=value['concern'] and t.Concern(**{**value['concern'], 'areas': tuple(value['concern']['areas'])}),
-                 works=tuple(value['works']))
+                 works=tuple(value['works']), own_tests=tuple(value.get('own_tests', ())))
     return t.Result(**value)
 
 
@@ -128,7 +150,8 @@ def _check(row):
 
 def _work(db, row):
     needs = tuple(json.loads(row['needs_json']))
-    return t.Work(**_plain(row, 'moved_why', 'merge_oid', 'go_ahead', 'ready_at'), needs=needs, required=required_checks(needs),
+    return t.Work(**_plain(row, 'moved_why', 'merge_oid', 'go_ahead', 'ready_at', 'github_tests', 'tests_now'), needs=needs,
+                  required=required_checks(needs, row['tests_now']), github_tests=row['tests_now'],
                   issues=tuple(t.Issue(*issue) for issue in db.execute(
                       'SELECT number,title,body,text_hash,latest_hash,seen_hash,latest_title,latest_body '
                       'FROM work_issues WHERE work_id=? ORDER BY number', (row['id'],))),
@@ -140,7 +163,11 @@ def _work(db, row):
                       (row['id'],))))
 
 
-_WORKS = 'SELECT w.*, r.full_name AS repository FROM works w JOIN repositories r ON r.id=w.repository_id '
+# A finished Work keeps what was so when it finished.
+_WORKS = ("SELECT w.*, r.full_name AS repository, CASE WHEN w.state='finished' THEN w.github_tests ELSE "
+          '(SELECT present FROM github_tests WHERE repository_id=w.repository_id) END AS tests_now '
+          'FROM works w JOIN repositories r ON r.id=w.repository_id ')
+_CHECKS = "SELECT c.*, (SELECT json_extract(result_json,'$.own_tests[0]') FROM runs WHERE id=c.run_id) AS own_tests FROM checks c "
 # GitHub signs its own commit of the same tree; only the receipt knows its id.
 _RUNS = ("SELECT r.*, (SELECT json_extract(p.receipt_json,'$.head_oid') FROM publication_receipts p "
          'JOIN publication_intents i ON i.id=p.intent_id WHERE i.job_id=r.id) AS published_oid FROM runs r ')
@@ -169,7 +196,23 @@ def snapshot(db):
         runs=tuple(map(_run, db.execute(
             _RUNS + f'WHERE {among} OR work_id IS NULL AND ordinal=(SELECT MAX(o.ordinal) FROM runs o '
             'WHERE o.work_id IS NULL AND o.repository_id=r.repository_id) ORDER BY started_at DESC,ordinal DESC', keys))),
-        checks=tuple(map(_check, db.execute(f'SELECT * FROM checks WHERE {among} ORDER BY at,name', keys))))
+        checks=tuple(map(_check, db.execute(_CHECKS + f'WHERE {among} ORDER BY at,name', keys))))
+
+
+def github_tests(db, repository_id):
+    """What is known about tests on GitHub for this project -> a row with `present` and `commit_oid`, or None."""
+    return db.execute('SELECT * FROM github_tests WHERE repository_id=?', (repository_id,)).fetchone()
+
+
+def know_github_tests(db, repository_id, *, present, commit_oid):
+    """Save whether this commit of the project has workflows. A yes stays, also for Works that are already checking."""
+    before = github_tests(db, repository_id)
+    present = int(present or bool(before and before['present']))
+    db.execute('INSERT INTO github_tests VALUES(?,?,?) ON CONFLICT(repository_id) DO UPDATE SET present=excluded.present,'
+               'commit_oid=excluded.commit_oid', (repository_id, present, commit_oid))
+    if before is None or before['present'] != present:
+        for row in db.execute("SELECT id FROM works WHERE state!='finished' AND repository_id=?", (repository_id,)).fetchall():
+            _set(db, row[0])
 
 
 def _foreign_merge(db, work_id):
@@ -336,7 +379,7 @@ def _supplied(missing, work, template, last):
 
 
 def _checks_of(db, work_id):
-    return tuple(map(_check, db.execute('SELECT * FROM checks WHERE work_id=?', (work_id,)).fetchall()))
+    return tuple(map(_check, db.execute(_CHECKS + 'WHERE work_id=?', (work_id,)).fetchall()))
 
 
 def _runs_of(db, work_id):
@@ -378,6 +421,8 @@ def _counts(db, work, template, input_oid, base_oid, conflict):
         cleared = any((d.subject, d.do, d.actor) == ('run:' + judged[-1].id, 'resume', FORGE) for d in work.decisions)
         if _undescribed(judged[-1].result) and (cleared or [r.base_oid for r in judged].count(judged[-1].base_oid) == 1):
             return None  # One more try to say it plainly, and another each time that problem is cleared.
+    if silent_on_tests(work, next(r for r in _runs_of(db, work.id) if r.id == last['id'])):
+        return 'faults'
     _require(kind == 'change', 'already_judged', 'This commit already has this verdict')
     if last['ordinal'] != db.execute("SELECT MAX(ordinal) FROM runs WHERE work_id=? AND returns='change'", (work.id,)).fetchone()[0]:
         return 'builds'  # An edit was made and undone: what was built since is not this.
@@ -855,7 +900,7 @@ def _finish(db, work, outcome, why, now, **fields):
         end_run(db, run['id'], fence=run['fence'], ending='stopped', now=now,
                 minutes=min(run['minutes_reserved'], max(0, now - run['started_at']) / 60))
     _move(db, work, 'finished', why, now, outcome=outcome, ask_json=None, back_to=None, problem=None, problem_key=None,
-          **fields)
+          github_tests=work.github_tests, **fields)
 
 
 def reset(db, *, now):

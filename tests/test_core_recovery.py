@@ -45,7 +45,8 @@ def work(**changes):
     values = dict(id='w', repository_id=1, repository='o/r', goal='Let people sign in', done_when=(), risk='normal',
                   needs=(), state='checking', scope_hash='s', base_branch='main', issues=(Issue(1, 'T', '', 'a', 'a'),),
                   approval=Approval('op', 'ready', 's', 0), head_oid='c1', base_oid='b1', builds_used=1, moved_at=15)
-    return Work(**{**values, **changes})
+    values.update(changes)
+    return Work(**{'required': store.required_checks(values['needs'], values.get('github_tests')), **values})
 
 
 def run(n, name, ending='done', provider='claude', head='c1', out=None, **changes):
@@ -121,6 +122,11 @@ TABLE = (
     ('all passed', {}, (BUILT,), PASSED, able(), MergeNext()),
     ('review of another scope', {}, (BUILT,), (TESTED, check('review', scope_hash='s0'), SECURE), able(),
      RunNext('reviewer', 'claude')),
+    ('no tests on GitHub', dict(github_tests=0), (BUILT,), (check('review', own_tests='none'), SECURE), able(), MergeNext),
+    ('no tests on GitHub, and a review that says nothing about it', dict(github_tests=0), (BUILT,), (REVIEWED, SECURE), able(),
+     RunNext('reviewer', 'claude')),
+    ('no tests on GitHub, and one that failed does not matter', dict(github_tests=0), (BUILT,),
+     (check('tests', 'changes'), check('review', own_tests='passed')), able(), RunNext('security', 'claude')),
     ('the Mac check is required', dict(needs=('mac',)), (BUILT,), PASSED, able(), WaitNext),
     ('a need picks the template', dict(EMPTY, needs=('postgres',)), (), (), able(BUILDER, DATABASE),
      RunNext('database', None, (), 'builds')),
@@ -581,7 +587,7 @@ class World:
 
     def merge(self, step, _):
         work, exact = self.work, self.exact()
-        for name in store.required_checks(work.needs):
+        for name in work.required:
             assert self.truth.get((name, *exact)) == 'pass', f'merged without {name}'
         this = work.head_oid, work.scope_hash
         assert not self.flagged[this], 'merged with a risk that nobody accepted'
