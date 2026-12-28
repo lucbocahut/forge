@@ -1,6 +1,7 @@
 """The one form a worker returns. The schema shapes it; validate() refuses anything else."""
 import json
 import re
+import textwrap
 
 from ..harnesses.schema import schema_check
 from .plain import technical
@@ -24,9 +25,16 @@ RISK_QUESTIONS = {
     'new_destination': 'This change sends data to a new place. Allow it?',
     'network': 'This change makes more of the system reachable from outside. Allow it?',
     'dependencies': 'This change adds code from others, or gets it from a new place. Allow it?',
-    'permissions': 'This change alters what automatic builds and releases may do. Allow it?',
+    'permissions': 'This change alters what automatic builds, releases or isolated workers may do. Allow it?',
     'deletion': 'This change alters how saved data is deleted or overwritten. Allow it?',
 }
+# The same areas in a few words, so that all seven fit in one `about`.
+RISK_WORDS = {
+    'access': 'who can see or do things', 'sensitive_data': 'secrets, personal data or payments',
+    'new_destination': 'where data is sent', 'network': 'what outsiders can reach', 'dependencies': 'code from others',
+    'permissions': 'what automatic workers may do', 'deletion': 'deleting saved data',
+}
+MAX_ABOUT = 200
 # A tool or service, such as postgres or sqlite>=3.51.3. Bounded: a worker writes these too.
 REQUIREMENT = re.compile(r'([a-z][a-z0-9_-]{0,63})(?:>=([0-9]{1,9}(?:\.[0-9]{1,9}){0,5}))?\Z')
 MAX_DIFFERENCE = 120
@@ -62,8 +70,9 @@ def _payload(returns, work):
     if returns == 'change':
         return _obj(commit=_text('git rev-parse HEAD'))
     if returns == 'plan' and work is not None:
-        return _obj(difference=_text('What the new text changes: one everyday sentence, at most 120 characters, '
-                                     'with the title of the request in it'))
+        return _obj(difference=_list(_obj(issue={'type': 'integer'}, sentence=_text(
+            'What the new text changes: one everyday sentence, at most 120 characters, with the title of the request in it')),
+            'One entry for each changed request'))
     if returns == 'plan':
         return _obj(works=_list(_obj(issues=_list({'type': 'integer'}), goal=_text(), done_when=_list(_text()), risk=_enum(*RISKS),
                                      needs=_list(_text(), 'Beyond a normal Linux toolchain: postgres, redis, mongodb, mac, '
@@ -74,7 +83,7 @@ def _payload(returns, work):
     if returns == 'security':
         verdict['risks'] = {**_obj(**{name: {'type': 'boolean', 'description': question}
                                       for name, question in RISK_AREAS.items()}), 'description': 'Yes when unsure.'}
-        verdict['concern'] = {**_optional(_obj(about=_text('One sentence, at most 200 characters'), details=_text())),
+        verdict['concern'] = {**_optional(_obj(about=_text(), details=_text())),
                               'description': 'For any yes: explain it to a person without technical knowledge.'}
     return _obj(**verdict)
 
@@ -107,31 +116,38 @@ def _filled(value):
     return not isinstance(value, str) or bool(value.strip())
 
 
-def _concern(risks, words):
-    """Code decides that a person is asked. The worker explains; it never writes the question."""
+def _concern(risks, words, work):
+    """Code decides that a person is asked and what it is about. The worker's words are only quoted, under details."""
     areas = tuple(name for name in RISK_AREAS if risks[name])
     if not areas and words is None:
         return None
-    about, details = (words['about'].strip(), words['details']) if words else ('', '')
-    if not about or len(about) > 200 or technical(about):
-        details = about + '\n' + details
-        about = (RISK_QUESTIONS[areas[0]].removesuffix(' Allow it?') if areas
-                 else 'The security check wants a person to look at this change.')
-    details = [details.strip(), *(RISK_QUESTIONS[name].removesuffix(' Allow it?') for name in areas)]
-    return Concern(about, '\n'.join(filter(None, details)), areas)
+    about = ('It touches ' + '; '.join(RISK_WORDS[name] for name in areas) + '.' if areas
+             else 'The security check wants a person to look at it.')
+    goal, room = ' '.join(work.goal.split()).rstrip('.!?'), MAX_ABOUT - len(about) - 2
+    if goal and not technical(goal) and room >= 20:
+        about = textwrap.shorten(goal, room, placeholder='…') + '. ' + about
+    details = [RISK_QUESTIONS[name].removesuffix(' Allow it?') for name in areas]
+    wrote = '\n'.join(filter(None, (words['about'].strip(), words['details'].strip()))) if words else ''
+    return Concern(about, '\n'.join(details + (['The security check wrote: ' + wrote] if wrote else [])), areas)
 
 
-def _difference(text, work):
-    """One sentence a person can read, naming a changed request by its old or new title."""
-    text = text.strip()
-    titles = [title.casefold() for issue in work.issues if issue.changed for title in (issue.title, issue.latest_title) if title.strip()]
-    _need(len(text) <= MAX_DIFFERENCE and re.fullmatch(r'(?:[^.!?]|[.!?](?!\s|\Z))+\.', text) and not technical(text),
-          'A difference is one short everyday sentence')
-    _need(any(title in text.casefold() for title in titles), 'A difference names the request by its title')
-    return text
+def _difference(entries, work):
+    """For each changed request exactly one sentence a person can read, naming it by its old or new title."""
+    changed = [issue for issue in work.issues if issue.changed]
+    given = {entry['issue']: entry['sentence'].strip() for entry in entries}
+    _need(len(entries) == len(given) and set(given) == {issue.number for issue in changed}, 'Each changed request has one sentence')
+    for issue in changed:
+        text = given[issue.number]
+        _need(len(text) <= MAX_DIFFERENCE and re.fullmatch(r'(?:[^.!?]|[.!?](?!\s|\Z))+\.', text) and not technical(text),
+              'A difference is one short everyday sentence')
+        _need(any(title.strip() and title.casefold() in text.casefold() for title in (issue.title, issue.latest_title)),
+              'A difference names its request by its title')
+    return '\n'.join(given[issue.number] for issue in changed)
 
 
 def validate(raw, template, work=None):
+    if template.returns == 'security' and work is None:
+        raise ValueError('A security result is read together with its work')
     try:
         schema_check(raw, schema(template, work))
         size = len(json.dumps(raw))
@@ -162,5 +178,5 @@ def validate(raw, template, work=None):
           'Exactly a verdict of changes has findings')
     result.update(verdict=payload['verdict'], findings=tuple(Finding(**item) for item in payload['findings']))
     if template.returns == 'security':
-        result['concern'] = _concern(payload['risks'], payload['concern'])
+        result['concern'] = _concern(payload['risks'], payload['concern'], work)
     return Result(**result)

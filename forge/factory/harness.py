@@ -281,7 +281,9 @@ def export_child(note, directory, inputs, git, *, result_path=Path('/work/result
     template = 'template' in note
     if not isinstance(report, dict) or report.get('outcome') not in {'pass', 'needs_human_verification', 'done'}:
         return True
-    if template and (not isinstance(report.get('change'), dict) or not isinstance(report['change'].get('commit'), str)):
+    if template and (not isinstance(report.get('change'), dict)
+            or not isinstance(report['change'].get('commit'), str)
+            or not re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}', report['change']['commit'])):
         return False  # As above: retained as it is.
     try:
         head = git('-C', str(directory), 'rev-parse', 'HEAD').stdout.strip()
