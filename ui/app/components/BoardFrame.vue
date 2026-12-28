@@ -16,6 +16,7 @@ const marks = computed(() => props.work.pull_url && props.work.state !== 'finish
   : [])
 const line = computed(() => {
   if (props.work.outcome) return props.work.outcome
+  if (props.work.why) return props.work.why
   if (props.work.run) return runName(props.work.run)
   return props.work.state === 'planned' && props.work.approved ? APPROVED[props.work.approved] : ''
 })

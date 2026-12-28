@@ -16,6 +16,7 @@ export interface BoardWork {
   run: Pick<BoardRun, 'template' | 'ordinal' | 'started_at'> | null
   runs: BoardRun[]
   checks: Record<CheckName, Verdict | null>
+  why?: string | null
   problem: string | null
   ask: BoardAsk | null
   pull_url: string | null
