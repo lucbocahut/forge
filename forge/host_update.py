@@ -26,6 +26,7 @@ import urllib.request
 
 from .onboarding import Onboarding
 from .settings import write_json
+from .store.runtime import selection
 from .factory.control import controller_lock, ControllerBusy
 from .configuration_authority import RUNTIME_DOMAINS
 
@@ -233,7 +234,7 @@ def desired_units(root, bind):
     # Only the public address reaches the UI container. Identity credentials
     # and session state stay in the controller's private state directory.
     identity = None
-    if (root / 'state/storage').exists():
+    if selection(root):
         from forge.operator_auth import OperatorAuth
         identity = OperatorAuth(root).config()
         if identity:

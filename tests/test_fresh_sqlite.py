@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -32,38 +33,25 @@ class FreshSQLiteTests(unittest.TestCase):
             initialize(self.root)
         self.assertEqual(error.exception.code, 'existing_runtime')
         self.assertEqual(path.read_text(), '{"existing":true}')
+        self.assertFalse((self.root/'sqlite-v2').exists())
+
+    def test_a_fresh_installation_has_only_the_new_store(self):
+        self.assertTrue(initialize(self.root).core)
         self.assertFalse((self.root/'sqlite').exists())
-
-    def test_interruption_after_database_publication_resumes_same_instance(self):
-        from forge.store import fresh
-        original = fresh._new_file
-        def fail_marker(path, content):
-            if path.name == 'storage.pending':
-                raise OSError('connection lost')
-            return original(path, content)
-        with patch('forge.store.fresh._new_file', side_effect=fail_marker):
-            with self.assertRaises(OSError):
-                initialize(self.root)
-        from forge.store.db import Store
-        identity = Store.open(self.root/'sqlite').instance_id
         self.assertFalse((self.root/'state/storage').exists())
-        self.assertEqual(initialize(self.root).instance_id, identity)
+        self.assertTrue((self.root/'state/storage-v2').is_file())
 
-    def test_interruption_at_marker_publication_keeps_one_resumable_private_inode(self):
-        from forge.store import fresh
-        original = fresh.os.rename
-        def interrupted(source, target):
-            if source.name == 'storage.pending':
-                raise OSError('connection lost')
-            return original(source, target)
-        with patch('forge.store.fresh.os.rename', side_effect=interrupted):
+    def test_a_crash_before_the_selection_is_moved_aside_and_made_again(self):
+        # A crash runs no cleanup, so the interrupted steps are left as they were.
+        with patch('forge.core.store.shutil.rmtree'), patch('forge.core.store.os.rename', side_effect=self.until_the_marker):
             with self.assertRaises(OSError):
                 initialize(self.root)
-        pending = self.root/'state/storage.pending'
-        inode = pending.stat().st_ino
-        from forge.store.db import Store
-        identity = Store.open(self.root/'sqlite').instance_id
-        self.assertEqual(initialize(self.root).instance_id, identity)
-        self.assertEqual((self.root/'state/storage').stat().st_ino, inode)
-        self.assertEqual((self.root/'state/storage').stat().st_nlink, 1)
-        self.assertFalse(pending.exists())
+        self.assertIsNone(selected(self.root))
+        self.assertTrue(initialize(self.root).core)
+        self.assertEqual(len(list(self.root.glob('sqlite-v2-unselected-*'))), 1)
+
+    @staticmethod
+    def until_the_marker(source, target, rename=os.rename):
+        if Path(target).name == 'storage-v2':
+            raise OSError('connection lost')
+        return rename(source, target)

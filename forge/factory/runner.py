@@ -140,6 +140,12 @@ class ContainerRunner:
         except ProxyError as error:
             raise RunnerUnavailable('Provider proxy: ' + error.reason) from None
 
+    def installation(self):
+        """The name of this installation that every container, network and volume carries."""
+        from ..harnesses.accounts import owner
+        root = self.environ.get('FORGE_CREDENTIAL_ROOT')
+        return owner(root) if root else None
+
     def boundary(self, job=None):
         from .worker_boundary import WorkerBoundary
         from ..registry_cache import socket_directory
@@ -151,7 +157,7 @@ class ContainerRunner:
             provider_directory = directory(self.provider_context()[0], job['id'])
         return WorkerBoundary(self.call, image=self.config['image'],
             registry_directory=socket_directory(root) if root else None,
-            provider_directory=provider_directory,
+            provider_directory=provider_directory, installation=self.installation(),
             packages=job is None or job.get('network', 'packages') == 'packages')
 
     def source_record(self, job):
@@ -349,9 +355,12 @@ class ContainerRunner:
         if old:
             return old['id']
         config = self.config
+        if not self.installation():
+            raise RunnerError('A worker must carry the name of its installation')
         boundary = self.prepare_source(job)
         args = ['create', '--pull=never', '--name', self.name(job), '--label', 'forge.execution=' + job['id'],
-                '--label', 'forge.slot=' + job['slot'], '--init', '--read-only',
+                '--label', 'forge.slot=' + job['slot'],
+                '--label', 'forge.installation=' + self.installation(), '--init', '--read-only',
                 '--user', '1000:1000', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
                 '--pids-limit', str(config['pids_limit']), '--memory', config['memory'],
                 '--memory-swap', config['memory'], '--cpus', str(config['cpus']),

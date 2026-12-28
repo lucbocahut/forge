@@ -30,13 +30,14 @@ class BoundarySpec:
 
 class WorkerBoundary:
     def __init__(self, call, *, image, uplink='forge-uplink', work_bytes=8*1024**3,
-                 registry_directory=None, provider_directory=None, packages=True):
+                 registry_directory=None, provider_directory=None, packages=True, installation=None):
         if not isinstance(image,str) or not re.fullmatch(r'(?:sha256:|[^\s]+@sha256:)[0-9a-f]{64}',image) or type(work_bytes) is not int or not 16*1024**2 <= work_bytes <= 64*1024**3:
             raise ValueError('worker volume requires a bounded byte quota')
         self.call, self.image, self.uplink, self.work_bytes = call, image, uplink, work_bytes
         self.registry_directory = registry_directory
         self.provider_directory = provider_directory
         self.packages = packages
+        self.installation = installation  # Whose resources these are, for a command that has no store to ask.
 
     @staticmethod
     def identity(job):
@@ -76,8 +77,9 @@ class WorkerBoundary:
                 or value.get('Options', {}).get('com.docker.network.bridge.gateway_mode_ipv4') != 'isolated'):
             raise BoundaryError('worker network lacks isolated gateway support')
 
-    @staticmethod
-    def labels(labels):
+    def labels(self, labels):
+        if self.installation:
+            labels = {**labels, 'forge.installation': self.installation}
         return [item for key, value in labels.items() for item in ('--label', key+'='+value)]
 
     def volume(self, name, labels):
