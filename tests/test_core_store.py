@@ -94,12 +94,12 @@ class CoreStoreTests(unittest.TestCase):
         self.assert_code('store_exists', core.create, self.root)
         self.assertEqual(self.names(), before)
 
-    def test_only_a_staging_folder_with_our_mark_is_removed(self):
-        for name in ('ours', 'theirs'):
-            (self.root / ('.core-sqlite-' + name)).mkdir()
+    def test_a_staging_folder_left_behind_is_named_and_never_removed(self):
+        (self.root / '.core-sqlite-ours').mkdir()
         (self.root / '.core-sqlite-ours/.staging').touch()
         core.create(self.root)
-        self.assertEqual({path.name for path in self.root.glob('.core-*')}, {'.core-sqlite-theirs'})
+        self.assertTrue((self.root / '.core-sqlite-ours/.staging').is_file())
+        self.assertEqual(core.unused(self.root), [self.root / '.core-sqlite-ours'])
         self.assertFalse((self.root / 'sqlite-v2/.staging').exists())
 
     def test_it_waits_for_a_stopped_supervisor(self):

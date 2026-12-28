@@ -75,12 +75,17 @@ def set_aside(root, *, look=False):
     return target
 
 
+def unused(root):
+    """What interrupted commands left behind. Nothing reads or removes it; a person may."""
+    return sorted(path for name in (_STAGING, DIRECTORY + '-unselected-') for path in Path(root).glob(name + '*'))
+
+
 def deselect(root):
     """Only the marker goes. The new store is not opened: it may be damaged or gone. The caller holds `maintenance`."""
     root = Path(root)
     with suppress(OSError):
         (root / DIRECTORY / _OURS).unlink()  # It was in use, so it is not a leftover.
-    (root / 'state' / MARKER).unlink()
+    (root / 'state' / MARKER).unlink(missing_ok=True)
     storage._fsync_directory(root / 'state')
 
 
@@ -101,9 +106,6 @@ def create_locked(root, *, instance_id=None, fill=None):
     if os.path.lexists(marker) or os.path.lexists(destination):
         # An unselected store may hold accounts and settings: a person decides.
         raise StoreError('store_exists', 'This installation already has a new store')
-    for leftover in root.glob(_STAGING + '*'):
-        if (leftover / _OURS).is_file():
-            shutil.rmtree(leftover)
     made_state, published = not marker.parent.exists(), False
     staging, pending = Path(tempfile.mkdtemp(prefix=_STAGING, dir=root)), marker.with_name(MARKER + '.pending')
     try:
