@@ -42,6 +42,7 @@ class RuleCase(walk.WalkTests):
         builder = (templates.DIRECTORY / 'builder.toml').read_text()
         self.loaded = (*templates.load(), templates.parse(builder.replace('"builder"', '"database"').replace(
             'services = []', 'services = ["postgres"]').encode(), 'database'))
+        self.sources.git_store.refresh_seconds = float('inf')  # By the real clock it would soon ask the real GitHub.
         run, call = self.docker.run, self.hub.call
 
         def watched(argv, **values):
