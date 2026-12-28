@@ -33,7 +33,8 @@ class RuleCase(walk.WalkTests):
         self.flagged, self.accepted, self.rejected = defaultdict(set), defaultdict(set), set()
         self.kept_texts, self.given = set(), {}
         self.said, self.judged = {}, set()                   # What a worker said, by run. Judged: (check, commit, base, scope).
-        self.refused, self.lacked = defaultdict(set), defaultdict(set)  # By scope.
+        self.refused = defaultdict(set)                      # Access, by scope.
+        self.supplied = defaultdict(set)                     # Services a kind of worker had, or lacked as a tool or service.
         self.authors, self.started, self.quiet, self.explained = {}, Counter(), [], Counter()
         self.mac, self.seen, self.numbers = {}, Counter(), (2, 3) if self.group else (1,)
         self.docker.facts = {**self.docker.facts, 'services': {'postgres': '17.0'}}
@@ -87,8 +88,8 @@ class RuleCase(walk.WalkTests):
             return self.finish(run, run.returns, None, status=how)
         if how == 'blocked':
             missing = self.pick(*MISSING)
-            if missing['kind'] != 'answer':
-                self.lacked[run.scope_hash].add((run.id, missing['kind'], missing['name']))
+            if missing['kind'] in ('tool', 'service'):  # Forge may supply these. Access is for a person to allow.
+                self.supplied[run.returns].add(missing['name'])
             return self.finish(run, run.returns, None, outcome=how, missing=[missing])
         if how == 'failed':
             return self.finish(run, run.returns, None, outcome=how, why='It did not work.')
@@ -200,8 +201,8 @@ class RuleCase(walk.WalkTests):
         services, scope = set(given['environment']['services']), run.scope_hash
         services |= set(json.loads(given['prompt']).get('services', {}).get('names', ()))
         self.rule(not services & self.refused[scope], f'was given refused access: {services}')
-        asked = {name for _, kind, name in self.lacked[scope] if kind != 'access'}
-        self.rule(services <= {*self.work().needs, *asked}, f'was given what nobody allowed: {services}')
+        self.rule(services <= {*self.work().needs, *self.supplied[run.returns]}, f'was given what nobody allowed: {services}')
+        self.supplied[run.returns] |= services
         self.seen['refused, and went on'] += bool(self.refused[scope])
         if run.returns in JUDGES:
             author = self.authors.get(self.hub.show('%T', run.input_oid))
