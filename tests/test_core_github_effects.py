@@ -126,7 +126,7 @@ class AnnounceTests(CoreCase):
         work = self.published()
         self.judge('reviewer')
         self.do(works.published, work.id, version=self.work().version, branch=work.branch, pull_number=7, head_oid=work.head_oid,
-                base_oid='f' * 40, now=self.now)
+                base_oid='f' * 40, base_ref='main', now=self.now)
         self.announce()
         self.settle()
         self.assertEqual(self.hub.checks, [])
@@ -145,6 +145,25 @@ class AnnounceTests(CoreCase):
         self.settle()
         self.assertEqual((len(self.hub.comments), self.hub.count('comments', 'PATCH')), (1, 1))
         self.assertTrue(self.hub.comments[0]['body'].startswith('Third'))
+
+    def test_22_a_second_comment_is_made_only_after_five_minutes(self):
+        self.approve()
+        self.hub.lose.add('comment')
+        call, hidden = self.hub.pages, [True]
+        self.hub.pages = lambda role, item, path, *a, **k: [] if hidden[0] and path.endswith('/comments') else call(role, item, path, *a, **k)
+        self.announce('First')
+        with self.assertRaises(GitHubUnavailable):
+            self.effects.flush(self.work().id)
+        self.announce('Second')  # A new text is no reason to hurry either.
+        for _ in range(4):
+            self.now += 60
+            self.effects.flush(self.work().id)
+        self.assertEqual(self.hub.count('comments'), 1)
+        hidden[0] = False
+        self.now += 60
+        self.effects.flush(self.work().id)
+        self.assertEqual((len(self.hub.comments), self.hub.count('comments', 'PATCH')), (1, 1))
+        self.assertTrue(self.hub.comments[0]['body'].startswith('Second'))
 
     def test_22_a_marker_someone_else_wrote_is_not_ours(self):
         self.approve()
@@ -190,11 +209,11 @@ class MergeTests(CoreCase):
         with self.store.write() as db:
             effect = works.intend(db, work.id, key='m', kind='merge', now=self.now,
                                   payload=dict(head_oid=work.head_oid, base_oid=work.base_oid))
-        good = dict(head=work.head_oid, base=work.base_oid, at=self.now)
-        for wrong in (dict(at=self.now - 61), dict(at=self.now + 1), dict(head='f' * 40), dict(base='f' * 40)):
-            self.assertFalse(self.effects.claim_merge(effect, {**good, **wrong}), wrong)
-        self.assertTrue(self.effects.claim_merge(effect, good))
-        self.assertFalse(self.effects.claim_merge(effect, good))
+        good = dict(head=work.head_oid, base=work.base_oid, base_ref='main', at=self.now)
+        for wrong in (dict(at=self.now - 61), dict(at=self.now + 1), dict(head='f' * 40), dict(base='f' * 40), dict(base_ref='other')):
+            self.assertIsNone(self.effects.claim_merge(effect, {**good, **wrong}), wrong)
+        self.assertEqual(self.effects.claim_merge(effect, good)['head_oid'], work.head_oid)
+        self.assertIsNone(self.effects.claim_merge(effect, good))
 
     def test_24_a_slow_look_at_github_is_too_old(self):
         self.judged()
@@ -252,6 +271,17 @@ class MergeTests(CoreCase):
         del self.hub.merged
         self.hub.merged(BOT, 'Bot')
         self.assertEqual(self.merge(), 'merged')
+
+    def test_27_a_closed_pull_request_proves_the_merge_can_no_longer_happen(self):
+        self.judged()
+        self.hub.merged = lambda login, kind: None
+        self.merge()
+        self.hub.pull['state'] = 'closed'
+        self.assertEqual(self.merge(), 'gone')
+        self.assertEqual(self.effect()[0], 'refused')
+        self.hub.pull['state'] = 'open'
+        self.assertEqual(self.merge(), 'refused')  # Never sent again, even when it is opened again.
+        self.assertEqual(self.hub.count('/merge'), 1)
 
     def test_a_refused_merge_is_tried_again_a_few_times_only(self):
         self.judged()

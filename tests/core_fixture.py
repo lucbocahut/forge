@@ -330,6 +330,7 @@ class CoreCase(unittest.TestCase):
         self.sources = SourcePreparation(self.root, self.store, settings=Settings(), access=Access(), git_store=cache, clock=self.clock)
         self.environ = {'OPENAI_API_KEY': 'provider-secret-value', 'FORGE_CREDENTIAL_ROOT': str(self.root)}
         stack.enter_context(mock.patch('forge.factory.runner.observe_capacity', lambda *a, **k: {'allowed': self.room}))
+        self.sql("INSERT INTO operator_identities(id,github_id,login) VALUES('one',1,'octo')")
         self.room, self.next, self.pool = True, WaitNext('the test'), [dict(provider='codex', model=None), dict(provider='claude', model=None)]
         self.templates = {t.name: t for t in templates.load()}
         self.restart()

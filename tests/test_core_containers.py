@@ -4,6 +4,7 @@ import unittest
 
 from forge.core import work as works
 from forge.core.containers import authority_in, exclusive
+from forge.core.forms import RISK_AREAS
 from forge.factory.runner import RunnerError
 from forge.factory.worker_boundary import BoundaryError
 from forge.mirror.policy import MirrorError
@@ -186,6 +187,52 @@ class ContainerTests(CoreCase):
         run = self.start()
         self.assertFalse(self.do(works.end_run, run.id, fence='old', ending='stopped', minutes=1, now=self.now))
         self.assertEqual(self.last().state, 'running')
+
+    def edit(self, body='Something else.'):
+        self.do(works.observe_issue, 1, 1, title='Add alerts', body=body, closed=False, now=self.now)
+
+    def test_11_a_changed_request_stops_its_worker_and_keeps_the_commit(self):
+        run = self.start()
+        self.finish_build(run)
+        self.edit()
+        self.assertEqual(self.containers.step(run.id), 'released')
+        self.assertEqual(self.last().ending, 'stopped')
+        self.assertIsNotNone(self.last().output_oid)
+        self.assertFalse(any(self.docker.resources.values()))  # Found by the fence it started with.
+
+    def test_11_a_change_while_the_result_is_saved_wins(self):
+        run = self.start()
+        self.finish_build(run)
+        save = self.containers.captures.save
+
+        def late(*args):
+            self.containers.captures.save = save
+            self.edit()
+            return save(*args)
+        self.containers.captures.save = late
+        self.assertEqual(self.containers.step(run.id), 'running')
+        self.assertTrue(self.docker.workers())  # Not saved, so not reset.
+        self.assertEqual(self.containers.step(run.id), 'released')
+        self.assertEqual(self.last().ending, 'stopped')
+
+    def test_03_a_changed_request_never_starts_its_worker(self):
+        self.approve()
+        run = self.begin()
+        self.edit()
+        self.assertEqual(self.containers.step(run.id), 'released')
+        self.assertEqual((self.last().ending, self.docker.workers()), ('stopped', {}))
+
+    def test_a_risk_nobody_can_read_is_written_once_more(self):
+        self.published()
+        for ending in ('failed', 'done'):
+            run = self.begin('security', provider='claude')
+            self.containers.step(run.id)
+            risks = {area: area == 'network' for area in RISK_AREAS}
+            self.finish(run, 'security', dict(verdict='pass', findings=[], risks=risks, concern=None))
+            self.containers.step(run.id)
+            self.assertEqual((self.last().ending, self.last().fault), (ending, None))
+        self.assertEqual([c.verdict for c in self.snapshot().checks if c.name == 'security'], ['ask'])
+        self.assertTrue(self.last().result.concern.about)
 
     def test_12_the_assignment_never_changes_and_a_revoked_session_stays_revoked(self):
         run = self.start()

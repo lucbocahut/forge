@@ -361,6 +361,27 @@ class StepTests(EngineCase):
         self.tick()
         self.assertIsNone(self.work().problem)
 
+    def test_a_pull_request_moved_to_another_branch_is_a_problem(self):
+        self.upto_published()
+        self.hub.pull['base']['ref'] = 'other'
+        self.tick()
+        self.assertTrue(self.work().problem_key.startswith('pull:'))
+
+    def test_a_check_that_never_ends_is_seen_after_half_an_hour(self):
+        self.upto_published()
+        self.ran()
+        self.hub.actions[0].update(status='in_progress', conclusion=None)
+        self.next = lambda work, *_: t.WaitNext('problem' if work.problem else 'check tests')
+        self.tick()
+        self.assertIsNone(self.work().problem)
+        self.now += 1800
+        self.tick()
+        self.assertIn('not finished', self.work().problem)
+        self.next = t.WaitNext('worker')
+        self.ran()
+        self.tick()
+        self.assertIsNone(self.work().problem)
+
     def test_a_closed_pull_request_is_a_problem_until_it_is_open_again(self):
         self.upto_published()
         self.hub.pull['state'] = 'closed'

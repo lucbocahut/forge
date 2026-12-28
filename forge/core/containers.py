@@ -61,7 +61,7 @@ def _manifest(row):
 def authority_in(db, run_id, now):
     """The Run that may use its container, the mirror and its login right now, or `session_revoked`."""
     row = _row(db, run_id)
-    if (row is None or row['state'] == 'ended' or row['released_at'] is not None or _deadline(row) <= now
+    if (row is None or row['state'] == 'ended' or row['stopping'] or row['released_at'] is not None or _deadline(row) <= now
             or row['work_id'] is not None and (
                 row['work_state'] == 'finished' or row['work_state'] == 'waiting' and row['returns'] != 'plan'
                 or row['scope_hash'] != row['work_scope'])):
@@ -132,16 +132,21 @@ class Captures:
 
 # How a Run ended.
 
-def judge(job, template, capture, work=None, stopped=None, timed_out=False):
+UNREADABLE = 'A person could not read what it says about a risk.'
+
+def judge(job, template, capture, work=None, stopped=None, timed_out=False, last=False):
     """(ending, Result or None, fault or None, output commit or None) for one capture.
 
     A fault is Forge's or the provider's. Anything else is the worker's own answer.
+    `last`: this check already ran again because a person could not read its answer.
     """
     status = (capture.get('execution_envelope') or {}).get('harness_status')
     raw, result, output = capture.get('result'), None, None
     if raw is not None:
         try:
-            result = forms.validate(raw, template, work)
+            result = forms.validate(raw, template, work, last=last)
+        except forms.UnreadableConcern:
+            result = _failed(UNREADABLE)
         except ValueError:
             result = _failed('Its answer did not fit the form.')
     if result and result.outcome == 'done' and template.returns == 'change':
@@ -193,7 +198,7 @@ class Containers:
             row = _row(db, run_id)
         code, network, _ = json.loads(row['access_json'])
         return dict(id=run_id, container=row['container'], container_id=row['container_id'], slot=row['slot'],
-                    state=row['state'], fenced=row['state'] == 'ended', released=row['released_at'] is not None,
+                    state=row['state'], fenced=row['state'] == 'ended', stopping=bool(row['stopping']), released=row['released_at'] is not None,
                     execution_fence=row['fence'], deadline=_deadline(row), minutes=row['minutes_reserved'],
                     repo=row['full_name'], repo_id=row['repository_id'], base_oid=row['base_oid'],
                     provider=row['provider'], model=row['model'], manifest=_manifest(row),
@@ -236,6 +241,8 @@ class Containers:
                 return 'released'
             runner, fault = self.runner(job['provider'], job['model']), None
             template, launch = self.captures.begun(run_id)
+            if job['stopping']:
+                stop = 'Its request changed.'
             if job['state'] == 'starting' and not stop and self.clock() < job['deadline']:
                 try:
                     if not self._launch(runner, job, launch):
@@ -291,6 +298,7 @@ class Containers:
             raise RunnerError('A worker that started is never read as one that could not start')
         if not (exited or lost or late or stop or fault):
             return False
+        fence = job['execution_fence']  # As read in this pass. The source record puts back the one it started with.
         runner.source_record(job)  # Adds the frozen source that an export must match.
         capture = runner.capture(job)
         if fault:
@@ -300,7 +308,8 @@ class Containers:
             never = current is None or current['status'] == 'created'
             with self.store.read_snapshot() as db:
                 work = works.get(db, job['work_id']) if job['work_id'] else None
-            ending = judge(job, template, capture, work, stop, late and not never)
+                last = self._unreadable_before(db, job['id'])
+            ending = judge(job, template, capture, work, stop, late and not never, last)
         ending, result, fault, output = ending
         # A worker that only reads hands over its form and nothing else.
         bundle = capture.pop('worktree_bundle', None) if output else None
@@ -310,12 +319,21 @@ class Containers:
         ended = (current or {}).get('finished_at') if exited else None
         minutes = min(job['minutes'], max(0, ((ended or now) - started) / 60)) if started else 0
         with self.store.write() as db:
-            if works.end_run(db, job['id'], fence=job['execution_fence'], ending=ending, result=result, fault=fault,
-                             output_oid=output, minutes=minutes, log_ref=ref, now=now):
-                if fault == 'provider':
-                    self._rest(db, runner, job, capture, now)
-                self.settle(db, job['id'], now)
+            if not works.end_run(db, job['id'], fence=fence, ending=ending, result=result, fault=fault,
+                                 output_oid=output, minutes=minutes, log_ref=ref, now=now):
+                return False  # Its request changed just now. The next pass reads the new fence and stops it.
+            if fault == 'provider':
+                self._rest(db, runner, job, capture, now)
+            self.settle(db, job['id'], now)
         return True
+
+    @staticmethod
+    def _unreadable_before(db, run_id):
+        """Whether this check of this exact version was already repeated for an answer nobody could read."""
+        return db.execute(
+            'SELECT 1 FROM runs r JOIN runs o ON o.work_id=r.work_id AND o.returns=r.returns AND o.input_oid=r.input_oid '
+            "AND o.base_oid=r.base_oid AND o.scope_hash=r.scope_hash WHERE r.id=? AND o.id!=r.id AND o.ending='failed' "
+            "AND o.result_json ->> '$.why' = ?", (run_id, UNREADABLE)).fetchone() is not None
 
     def _rest(self, db, runner, job, capture, now):
         """Leave a provider that failed alone for a while."""

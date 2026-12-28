@@ -159,13 +159,13 @@ def _blob(github, item, path, oid):
         raise
 
 
-def mac_build(github, item, work, runs, workflow_id, now):
+def mac_build(github, item, work, runs, workflow_id, runner_id, now):
     run, extra = mac.newest(work, runs, workflow_id=workflow_id), {}
     if run is not None:
         extra = dict(suite=_suite(github, item, run), jobs=_jobs(github, item, run))
         if run.get('conclusion') == 'failure':
             extra['artifacts'] = _get(github, item, f"/actions/runs/{run['id']}/artifacts").get('artifacts') or []
-    return mac.read(work, run, now=now, published_at=work.moved_at, workflow_id=workflow_id,
+    return mac.read(work, run, now=now, published_at=work.moved_at, workflow_id=workflow_id, runner_id=runner_id,
                     workflow_blob=_blob(github, item, mac.WORKFLOW, work.head_oid),
                     trusted_blob=_blob(github, item, mac.WORKFLOW, work.base_oid), **extra)
 

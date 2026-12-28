@@ -27,7 +27,8 @@ SEEN_AGAIN = ('tests-', 'mac-', 'pull:', 'merge:', 'wait:')  # Problems the next
 HELD_BY_A_PERSON = 'foreign-merge:'                 # The one problem a new version of Forge does not end.
 STATUS_SECONDS = 24 * 60 * 60
 SAME_ERROR_TIMES = 3
-NO_PROVIDER = 'a free AI provider'  # What recovery calls this wait.
+# The first word of a WaitNext that may not last. The others are for a person, or have a deadline of their own.
+WAITS = {'check': 'A check on GitHub is not finished after half an hour.', 'verdict': 'The answer of a check was not saved.'}
 # The outside world gave no clear answer. Nothing is concluded; the next pass looks again.
 UNCLEAR = (GitHubUnavailable, RequestBudgetExhausted, RunnerError, MirrorError, BlockingIOError)
 
@@ -39,14 +40,16 @@ class Waiting(Exception):
 class Engine:
     """`config()` is the runtime configuration, `providers()` the signed-in entries
     of its provider pool, `workflow(repository_id)` the file that runs the tests.
+    `mac_runner(repository_id)` is GitHub's id of the Mac that setup made for it; without one no Mac build passes.
     `generation` names this version of Forge and its worker image.
     """
 
     def __init__(self, store, github, containers, effects, *, after, config, providers, generation='',
-                 workflow=lambda repository_id: TESTS_WORKFLOW, loaded=None, clock=time.time):
+                 workflow=lambda repository_id: TESTS_WORKFLOW, mac_runner=lambda repository_id: None, loaded=None,
+                 clock=time.time):
         self.store, self.github, self.containers, self.effects = store, github, containers, effects
         self.after, self.config, self.providers, self.generation = after, config, providers, generation
-        self.workflow, self.clock = workflow, clock
+        self.workflow, self.mac_runner, self.clock = workflow, mac_runner, clock
         self.templates = templates.load() if loaded is None else loaded
         self.stopping, self.errors, self.since, self.repositories = threading.Event(), {}, {}, {}
         containers.settle, containers.allowed = self.settle, lambda: self.mode() != 'paused'
@@ -246,7 +249,10 @@ class Engine:
         if live and not isinstance(step, WaitNext):
             self.containers.step(live.id, stop='Something else comes first.')
             return
-        if isinstance(step, WaitNext) and step.why == NO_PROVIDER:
+        word = step.why.split(' ')[0] if isinstance(step, WaitNext) else None
+        if word in WAITS:
+            raise Waiting(WAITS[word])
+        if word == 'provider':
             built = next((run.provider for run in runs if run.published_oid and run.published_oid == work.head_oid), None)
             self._no_provider(work, built if work.state == 'checking' else None)
         elif isinstance(step, AskNext):
@@ -283,14 +289,15 @@ class Engine:
             return False
         if work.state != 'checking':
             return True
-        if pr.get('state') != 'open' or pr.get('draft') is not False or (pr.get('head') or {}).get('sha') != work.head_oid:
+        if pr.get('state') != 'open' or pr.get('draft') is not False or (pr.get('head') or {}).get('sha') != work.head_oid or (
+                pr.get('base') or {}).get('ref') != work.base_branch:
             self._problem(work.id, ProblemNext('pull:' + work.id, 'The pull request was closed or changed by someone else.'))
             return False
         tip = observe.base_tip(self.github, item, work.base_branch)
         if tip != work.base_oid and not works.changed_issues(work):
             with self.store.write() as db:
                 works.published(db, work.id, version=work.version, branch=work.branch, pull_number=work.pull_number,
-                                head_oid=work.head_oid, base_oid=tip, now=self.clock())
+                                head_oid=work.head_oid, base_oid=tip, base_ref=pr['base']['ref'], now=self.clock())
             work = self._read(work.id)[0]
         live = next((run for run in runs if run.state != 'ended'), None)
         if live and (live.input_oid, live.base_oid) != (work.head_oid, work.base_oid):
@@ -307,7 +314,8 @@ class Engine:
             readings = [observe.tests(self.github, item, work, found, file, self._workflow_id(item, file), self.clock())]
             if 'mac' in work.needs and self.github.contains(item, work.base_oid, work.head_oid):
                 readings.append(observe.mac_build(
-                    self.github, item, work, found, self._workflow_id(item, observe.mac.WORKFLOW), self.clock()))
+                    self.github, item, work, found, self._workflow_id(item, observe.mac.WORKFLOW),
+                    self.mac_runner(work.repository_id), self.clock()))
             elif 'mac' in work.needs:  # The Mac builds the head itself, so the head must hold the base.
                 readings.append(observe.mac.Reading(observe.stale(work, self.clock())))
         for check in (reading.check for reading in readings):
