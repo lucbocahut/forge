@@ -2,7 +2,9 @@
 
 The private, write-once storage marker locates the database and binds its instance
 identity. Mutable configuration, progress and authorization live in SQLite.
-Only `bin/forge setup initialize` publishes this marker.
+
+`selected` is the one place that decides which store an installation uses: the
+new core's as soon as its marker exists, the old one before that.
 """
 import os
 from pathlib import Path
@@ -40,9 +42,24 @@ def read_marker(marker, label='forge-sqlite-v1'):
     return value, (str(marker), info.st_dev, info.st_ino, info.st_mtime_ns, tuple(value))
 
 
-def selected(root, *, name='storage', label='forge-sqlite-v1', store_class=Store):
+def selection(root):
+    """(marker, label, store class) of the store in use, or None. Nothing is opened."""
+    from ..core.store import MARKER, LABEL, CoreStore
+    state = instance_root(root) / 'state'
+    for marker, label, store_class in ((state / MARKER, LABEL, CoreStore), (state / 'storage', 'forge-sqlite-v1', Store)):
+        if os.path.lexists(marker):
+            return marker, label, store_class
+    return None
+
+
+def selected(root, *, core_only=False):
+    """The open store in use, or None. `core_only` never falls back to the old store."""
     root = instance_root(root)
-    found = read_marker(root / 'state' / name, label)
+    choice = selection(root)
+    if choice is None or core_only and not choice[2].core:
+        return None
+    marker, label, store_class = choice
+    found = read_marker(marker, label)
     if found is None:
         return None
     value, identity = found

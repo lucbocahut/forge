@@ -137,6 +137,7 @@ class Store:
     Database migration rows, schema metadata and the anchor remain live checks.
     """
 
+    core = False  # True for the store of the new core, which has no table of the old one.
     busy_timeout_ms = 1000
     schema_directory = Path(__file__).parent / "schema"
 

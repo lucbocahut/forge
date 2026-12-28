@@ -8,7 +8,7 @@ from forge.core import store as core
 from forge.factory.control import ControllerBusy, controller_lock
 from forge.store import runtime
 from forge.store.db import Store, StoreError
-from forge.store.fresh import initialize
+from tests.sqlite_fixture import old_store as initialize
 
 
 class CoreStoreTests(unittest.TestCase):
@@ -32,9 +32,11 @@ class CoreStoreTests(unittest.TestCase):
         new = core.create(self.root)
         self.assertEqual((new.root, core.selected(self.root)), (self.root / 'sqlite-v2', new))
         runtime._stores.clear()
-        self.assertEqual(runtime.required(self.root).root, old.root)
-        self.assertEqual(initialize(self.root).instance_id, old.instance_id)
+        self.assertEqual(runtime.required(self.root).root, new.root)
         self.assert_code('store_exists', core.create, self.root)
+        core.deselect(self.root)
+        self.assertEqual(runtime.required(self.root).root, old.root)
+        self.assertTrue((self.root / 'sqlite-v2/state/forge.sqlite3').is_file())
 
     def test_a_store_is_never_opened_with_the_other_schema(self):
         new = core.create(self.root)

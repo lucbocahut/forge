@@ -39,19 +39,29 @@ def import_old(root):
     """
     root = Path(root).absolute()
     with maintenance(root):
-        found = read_marker(root / 'state/storage')
-        if found is None:
-            raise StoreError('runtime_unselected', 'There is no old store to import')
-        _, directory, instance_id = found[0]
-        old = Store(directory)  # Not Store.open: that opens the database for writing.
-        with old.read_snapshot() as source:
-            metadata = dict(source.execute('SELECT key,value FROM store_metadata'))
-            if (metadata.get('runtime_root'), metadata.get('runtime_active')) != (str(root), 'true') \
-                    or metadata.get('import_only') == 'true':
-                raise StoreError('runtime_inactive', 'The old store is not in use by this installation')
-            if old.instance_id != instance_id:
-                raise StoreError('instance_mismatch', 'The old store does not belong to this installation')
-            return create_locked(root, instance_id=instance_id, fill=lambda new: _copy(source, old.root, new))
+        return import_locked(root)
+
+
+def import_locked(root):
+    """`import_old` for a caller that already holds `maintenance`."""
+    old, instance_id = old_store(root)
+    with old.read_snapshot() as source:
+        metadata = dict(source.execute('SELECT key,value FROM store_metadata'))
+        if (metadata.get('runtime_root'), metadata.get('runtime_active')) != (str(root), 'true') \
+                or metadata.get('import_only') == 'true':
+            raise StoreError('runtime_inactive', 'The old store is not in use by this installation')
+        if old.instance_id != instance_id:
+            raise StoreError('instance_mismatch', 'The old store does not belong to this installation')
+        return create_locked(root, instance_id=instance_id, fill=lambda new: _copy(source, old.root, new))
+
+
+def old_store(root):
+    """(the old store, the instance it must belong to). It is only ever read here."""
+    found = read_marker(Path(root) / 'state/storage')
+    if found is None:
+        raise StoreError('runtime_unselected', 'There is no old store to import')
+    _, directory, instance_id = found[0]
+    return Store(directory), instance_id  # Not Store.open: that opens the database for writing.
 
 
 def _copy(source, directory, new):

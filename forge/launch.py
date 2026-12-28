@@ -30,6 +30,8 @@ def launch(argv=None):
         root = str(Path.home() / '.local/share/forge')
     if root:
         from .store.db import qualified_sqlite
+        from .store.runtime import SETUP_REQUIRED, selection
+        chosen = selection(root)
         if not qualified_sqlite():
             from .store.migration.runtime import inspect
             prepared = inspect(Path(root))
@@ -40,14 +42,13 @@ def launch(argv=None):
                 environment = {**os.environ, 'LD_LIBRARY_PATH': library}
                 command = [sys.executable, '-m', 'forge.launch', *(['--script'] if script else []), target, *arguments]
                 os.execve(sys.executable, command, environment)
-            elif os.path.lexists(Path(root) / 'state/storage'):
+            elif chosen:
                 raise SystemExit('SQLite runtime qualification is required; run bin/forge setup initialize')
-        from .store.runtime import SETUP_REQUIRED
         # Refuse an installation with no selected store before startup. Only the
         # selection marker is checked here: opening the store would also refuse
         # a pending schema migration, and the upgrade itself runs through here.
         # Each service validates the store when it opens it.
-        if not os.path.lexists(Path(root) / 'state/storage') and target != 'forge.host_setup':
+        if target != 'forge.host_setup' and not chosen:
             raise SystemExit(SETUP_REQUIRED)
     sys.argv = [target, *arguments]
     if script:

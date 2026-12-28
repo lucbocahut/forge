@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+import time
 
 from ..store import db as storage
 from ..store import runtime
@@ -19,6 +20,7 @@ _STAGING, _OURS = '.core-sqlite-', '.staging'
 
 
 class CoreStore(storage.Store):
+    core = True
     schema_directory = Path(__file__).parent / 'schema'
 
     def _configure_connection(self, connection):
@@ -31,7 +33,7 @@ class CoreStore(storage.Store):
 
 def selected(root):
     """The new store of this installation, or None before `create`."""
-    return runtime.selected(root, name=MARKER, label=LABEL, store_class=CoreStore)
+    return runtime.selected(root, core_only=True)
 
 
 def required(root):
@@ -49,6 +51,32 @@ def maintenance(root):
     storage._private(root, directory=True)
     with operation_lock(root, '.migration-host.lock'), controller_lock(root):
         yield
+
+
+def set_aside(root):
+    """Move a store that was made but never selected to a dated name, so another can be made.
+
+    Nothing is deleted. The caller holds `maintenance`. A store that was in use
+    may hold work, so a person decides about that one.
+    """
+    directory = Path(root) / DIRECTORY
+    if os.path.lexists(Path(root) / 'state' / MARKER) or not (directory / _OURS).is_file():
+        return None
+    target = directory.with_name(DIRECTORY + time.strftime('-unselected-%Y%m%dT%H%M%SZ', time.gmtime()))
+    os.rename(directory, target)
+    storage._fsync_directory(Path(root))
+    return target
+
+
+def deselect(root):
+    """Go back to the old store: only the marker goes. The caller holds `maintenance`."""
+    root = Path(root)
+    required(root)
+    if not os.path.lexists(root / 'state/storage'):
+        raise StoreError('runtime_unselected', 'This installation has no old store to go back to')
+    (root / DIRECTORY / _OURS).unlink(missing_ok=True)
+    (root / 'state' / MARKER).unlink()
+    storage._fsync_directory(root / 'state')
 
 
 def create(root, *, instance_id=None, fill=None):
@@ -87,12 +115,11 @@ def create_locked(root, *, instance_id=None, fill=None):
         pending.unlink(missing_ok=True)
         os.rename(staging, destination)
         published = True
-        (destination / _OURS).unlink()
-        storage._fsync_directory(destination)
         storage._fsync_directory(root)
         storage._new_file(pending, f'{LABEL}\n{destination}\n{store.instance_id}\n'.encode())
         os.rename(pending, marker)
         storage._fsync_directory(marker.parent)
+        (destination / _OURS).unlink()  # From here on it is in use, not a leftover.
     except BaseException:
         marker.unlink(missing_ok=True)
         pending.unlink(missing_ok=True)
