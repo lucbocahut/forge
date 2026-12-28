@@ -134,10 +134,11 @@ class Captures:
 
 UNREADABLE = 'A person could not read what it says about a risk.'
 
-def judge(job, template, capture, work=None, stopped=None, timed_out=False, last=False):
+def judge(job, template, capture, work=None, edited=False, interrupted=False, timed_out=False, last=False):
     """(ending, Result or None, fault or None, output commit or None) for one capture.
 
-    A fault is Forge's or the provider's. Anything else is the worker's own answer.
+    Only an edit of the request makes a Run `stopped`. A fault is Forge's or the
+    provider's. Anything else is the worker's own answer.
     `last`: this check already ran again because a person could not read its answer.
     """
     status = (capture.get('execution_envelope') or {}).get('harness_status')
@@ -154,8 +155,10 @@ def judge(job, template, capture, work=None, stopped=None, timed_out=False, last
             output = result.commit
         else:
             result = _failed('Its commit could not be taken out of the worker as it named it.')
-    if stopped:
+    if edited:
         return 'stopped', None, None, output
+    if interrupted:
+        return 'failed', None, 'forge', None
     if status == 'provider_error':
         return 'failed', None, 'provider', None
     if timed_out or status == 'timeout':
@@ -309,7 +312,7 @@ class Containers:
             with self.store.read_snapshot() as db:
                 work = works.get(db, job['work_id']) if job['work_id'] else None
                 last = self._unreadable_before(db, job['id'])
-            ending = judge(job, template, capture, work, stop, late and not never, last)
+            ending = judge(job, template, capture, work, job['stopping'], bool(stop), late and not never, last)
         ending, result, fault, output = ending
         # A worker that only reads hands over its form and nothing else.
         bundle = capture.pop('worktree_bundle', None) if output else None

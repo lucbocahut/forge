@@ -234,6 +234,11 @@ class ContainerTests(CoreCase):
         self.assertEqual([c.verdict for c in self.snapshot().checks if c.name == 'security'], ['ask'])
         self.assertTrue(self.last().result.concern.about)
 
+    def test_only_an_edit_makes_a_run_stopped(self):
+        run = self.start()
+        self.assertEqual(self.containers.step(run.id, stop='Something else comes first.'), 'released')
+        self.assertEqual((self.last().ending, self.last().fault, self.last().output_oid), ('failed', 'forge', None))
+
     def test_12_the_assignment_never_changes_and_a_revoked_session_stays_revoked(self):
         run = self.start()
         before = self.sources.mirror.prepared(run.id)
