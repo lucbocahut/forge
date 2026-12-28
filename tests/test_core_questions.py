@@ -1,6 +1,7 @@
 """Only four kinds of question reach a person, always in words anyone can answer."""
 import unittest
 from dataclasses import replace
+from types import SimpleNamespace
 
 from forge.core import questions
 from forge.core.forms import RISK_QUESTIONS, risk_list
@@ -15,20 +16,23 @@ def work(**changes):
     return Work(**{**values, **changes})
 
 
+RUN = SimpleNamespace(id='r1')
+
+
 def concern(about, *areas):
     return Concern(about, 'auth/x.py', areas)
 
 
 BUILDERS = {
-    'unclear': lambda w, words: questions.unclear(w, Missing('answer', words, words)),
+    'unclear': lambda w, words: questions.unclear(w, RUN, Missing('answer', words, words)),
     'goal_not_reached': lambda w, words: questions.goal_not_reached(w, (Finding('a/b.py', 3, words),)),
     'issue_changed': lambda w, words: questions.issue_changed(
-        replace(w, issues=(Issue(7, words, words, 'a', 'b', None, 'New', words + ' More.'),)), words),
+        replace(w, issues=(Issue(7, words, words, 'a', 'b', None, 'New', words + ' More.'),)), {}),
     'issues_changed': lambda w, words: questions.issue_changed(
-        replace(w, issues=(Issue(7, words, words, 'a', 'b', None, words * 2, ''),) * 3)),
+        replace(w, issues=(Issue(7, words, words, 'a', 'b', None, words * 2, ''),) * 3), {}),
     'risk': lambda w, words: questions.risk(w, concern(words)),
     'more_minutes': lambda w, words: questions.more_minutes(w),
-    'more_access': lambda w, words: questions.more_access(w, Missing('access', words, words), (words,)),
+    'more_access': lambda w, words: questions.more_access(w, RUN, Missing('access', words, words), (words,)),
     'sign_in': lambda w, words: questions.sign_in(w, words),
 }
 TECHNICAL = ('Is 0a1b2c3d right?', 'Keep forge/core/x.py?', 'Use `sudo`?', 'Fix #31?', 'Is issue 31 done?',
@@ -49,8 +53,9 @@ class Builders(unittest.TestCase):
 
     def test_good_words_are_used_and_bad_ones_are_kept_under_details(self):
         words = 'Should links expire after one day?'
-        self.assertEqual(questions.unclear(work(), Missing('answer', 'expiry', words)).question, words)
-        asked = questions.unclear(work(), Missing('answer', 'Is `ttl` in auth/x.py 60?', 'why'))
+        self.assertEqual(questions.unclear(work(), RUN, Missing('answer', 'expiry', words)).question,
+                         f'A worker asks: "{words}"')
+        asked = questions.unclear(work(), RUN, Missing('answer', 'Is `ttl` in auth/x.py 60?', 'why'))
         self.assertNotIn('ttl', asked.question)
         self.assertIn('auth/x.py', asked.details)
 
@@ -69,39 +74,76 @@ class Builders(unittest.TestCase):
             self.assertIn('auth/x.py', asked.details)
         self.assertIn('Allow it?', questions.risk(work(), Concern('')).question)
 
+    def test_an_unreadable_risk_still_says_what_the_change_does(self):
+        for words in ('Sends `x` to a/b.py', ''):
+            for areas in (('access',), ('access', 'network'), ()):
+                asked = questions.risk(work(), Concern(words, '', areas))
+                self.assertTrue(asked.about.startswith(work().goal + '. '))
+                self.assertGreater(len(asked.about), len(work().goal) + 20)
+                self.assertTrue(asked.details.strip())
+                self.assertIn(words, asked.details)
+        self.assertIn('This change lets more people see or do something.',
+                      questions.risk(work(), Concern('`x`', '', ('access',))).about)
+
+    def test_what_only_forge_can_set_up_is_recognized(self):
+        for words in ('Can you provision SQLite?', 'Could you set up the thing?', 'Who can provide it?', 'Enable it?',
+                      'Is there a database?', 'Which server?', 'Start a container?', 'Where is the token?', 'Which key?'):
+            self.assertTrue(questions.is_upkeep(work(), Missing('answer', words, ''), ()), words)
+        for words in ('Which colour?', 'Should people sign in twice?', 'Is the keyboard enough?'):
+            self.assertFalse(questions.is_upkeep(work(), Missing('answer', words, ''), ()), words)
+        self.assertFalse(questions.is_upkeep(work(goal='A key for guests'), Missing('answer', 'Which key?', ''), ()))
+
     def test_a_changed_request_says_what_changed(self):
         issue = Issue(7, 'Pause warnings at night', 'Quiet from 22:00. Set `x`.', 'a', 'b', None,
                       'Pause warnings at night', 'Quiet from 20:00. Set `x`.')
         said = '"Pause warnings at night" now also covers weekends.'
-        asked = questions.issue_changed(work(issues=(issue,)), said)
+        asked = questions.issue_changed(work(issues=(issue,)), {7: said})
         self.assertEqual(asked.question, said + ' Build it that way?')
         self.assertIn('Quiet from 22:00', asked.details)
         self.assertIn('Quiet from 20:00', asked.details)
         self.assertEqual(asked.issue_texts, ((7, issue.latest_title, issue.latest_body, 'b'),))
-        for refused in ('', 'Now `x` is set.', 'One.\nTwo.', 'No full stop', 'word ' * 30 + '.'):
-            asked = questions.issue_changed(work(issues=(issue,)), refused)
-            self.assertEqual(asked.about, 'Before: "Quiet from 22:00." Now: "Quiet from 20:00."')
-            self.assertEqual(asked.question,
-                             '"Pause warnings at night" changed after you approved it. Build the new version?')
+        self.assertEqual(asked.subject, 'issues:7=b')
+        asked = questions.issue_changed(work(issues=(issue,)), {})
+        self.assertEqual(asked.about, 'Before: "Quiet from 22:00." Now: "Quiet from 20:00."')
+        self.assertEqual(asked.question, '"Pause warnings at night" changed after you approved it. Build the new version?')
+        for sentence in ('', 'Now `x` is set.', 'No full stop', 'word ' * 30 + '.'):
+            self.assertFalse(questions.explains(sentence))
 
-    def test_several_changed_requests_are_one_question(self):
-        def edited(count, title='Part'):
-            return work(issues=tuple(Issue(n, f'{title} {n}', 'Old.', 'a', 'b', None, f'{title} {n}', 'New.')
+    def test_a_new_order_technical_parts_and_more_changes_are_said(self):
+        def about(old, new):
+            issue = Issue(7, 'T', old, 'a', 'b', None, 'T', new)
+            return questions.issue_changed(work(issues=(issue,)), {}).about
+        self.assertEqual(about('One. Two.', 'Two. One.'), 'It has the same sentences, in another order.')
+        self.assertEqual(about('Same. `a`.', 'Same. `b`.'), 'The new part is too technical to show here.')
+        self.assertEqual(about('Same.', 'Same. Red. Blue. Green.'), 'Now: "Red." More sentences changed: 2.')
+
+    def test_several_changed_requests_are_shown_in_full_or_asked_about_next(self):
+        def edited(count, text='New.', title='Part'):
+            return work(issues=tuple(Issue(n, f'{title} {n}', 'Old.', 'a', 'b', None, f'{title} {n}', text)
                                      for n in range(count)))
-        asked = questions.issue_changed(edited(2), 'Part 0 covers weekends.\nPart 1 covers nights.')
+        said = {0: 'Part 0 covers weekends.', 1: 'Part 1 covers nights.'}
+        asked = questions.issue_changed(edited(2), said)
         self.assertEqual(asked.question, '2 approved requests changed. Build them as they are now?')
         self.assertEqual(asked.about, 'Part 0 covers weekends. Part 1 covers nights.')
-        self.assertEqual(len(asked.issue_texts), 2)
-        for incomplete in ('', 'Part 0 covers weekends.', 'Part 0 covers weekends.\nSee `x`.'):
-            asked = questions.issue_changed(edited(2), incomplete)
-            self.assertEqual(asked.about, '"Part 0" changed. Before: "Old." Now: "New." '
-                                          '"Part 1" changed. Before: "Old." Now: "New."')
-        for said in ('', '\n'.join(['A long sentence about what is new in it now, for everyone who uses this.'] * 9)):
-            asked = questions.issue_changed(edited(9, 'A fairly long title for a request'), said)
-            self.assertRegex(asked.about, r'And \d more under Details\.$')
-            self.assertGreater(len(asked.about), 250)
+        asked = questions.issue_changed(edited(2), {0: said[0]})
+        self.assertEqual(asked.about, said[0] + ' "Part 1" changed. Before: "Old." Now: "New."')
+        for count, text, shown in ((3, 'New.', 3), (9, 'New.', 3), (9, 'It is quite long ' * 9, 2), (2, 'word ' * 99, 2)):
+            asked = questions.issue_changed(edited(count, text), {})
+            self.assertEqual([item[0] for item in asked.issue_texts], list(range(shown)), text)
+            self.assertEqual(asked.details.count('Approved:'), shown)
         with self.assertRaises(ValueError):
             questions.validate(replace(questions.more_minutes(work()), about='a ' * 150))
+
+    def test_an_unclear_request_is_decided_or_edited(self):
+        asked = questions.unclear(work(), RUN, Missing('answer', 'Say "yes"?', ''))
+        self.assertEqual(asked.question, 'A worker asks: "Say \'yes\'?"')
+        self.assertEqual([a.label for a in asked.answers], ['Decide for me', 'Drop this work'])
+        self.assertEqual(asked.if_silent, 'To say it yourself, edit the request. Forge will notice.')
+        self.assertEqual(asked.subject, 'run:r1')
+
+    def test_time_is_exact(self):
+        for used, words in ((15, '15 minutes'), (60, '1 hour'), (240, '4 hours'), (301, '5 hours and 1 minute')):
+            self.assertIn(f'has used {words} of', questions.more_minutes(work(minutes_used=used)).question)
 
     def test_an_unreadable_goal_gives_way_to_a_readable_title(self):
         self.assertEqual(questions.more_minutes(work(goal='Fix #3 in `x`')).about, 'Email sign-in')
@@ -115,7 +157,8 @@ class Builders(unittest.TestCase):
 
     def test_a_missing_tool_or_service_cannot_become_a_question(self):
         for kind in ('tool', 'service'):
-            for build in (lambda m: questions.unclear(work(), m), lambda m: questions.more_access(work(), m, ('x',))):
+            for build in (lambda m: questions.unclear(work(), RUN, m),
+                          lambda m: questions.more_access(work(), RUN, m, ('x',))):
                 with self.assertRaises(ValueError):
                     build(Missing(kind, 'sqlite', 'not there'))
 
