@@ -138,7 +138,7 @@ class DeliveryMemberProgressTests(unittest.TestCase):
         _, plan, _ = self.prepare()
         self.running_child(plan, '2')
         self.hold()
-        service = SimpleNamespace(settings=SimpleNamespace(root=Path('/unused'), clock=lambda: 100), authorize=Mock())
+        service = SimpleNamespace(settings=SimpleNamespace(root=Path('/unused'), clock=lambda: 100, database=SimpleNamespace(core=False)), authorize=Mock())
         target = {'id': 1, 'name': 'example/repo'}
         value = dict(repository=target, instance='instance', generation=1, section='delivery', number=1, page=1, after='')
         with patch('forge.client_repositories.describe', return_value={}), \
