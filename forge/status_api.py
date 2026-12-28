@@ -34,8 +34,10 @@ OLD_CORE = re.compile(r'/api/(issues|pull-requests|delivery|factory|client/(plan
 
 
 def gone(path):
-    from forge.store.runtime import required
-    return bool(OLD_CORE.fullmatch(path)) and required(WD).core
+    """Only looks which store is chosen. Whether it opens is for the request itself to say, after it checked who asks."""
+    from forge.store.runtime import selection
+    chosen = selection(WD) if OLD_CORE.fullmatch(path) else None
+    return chosen is not None and chosen[2].core
 
 
 def runtime_view(view):
@@ -679,11 +681,8 @@ class H(BaseHTTPRequestHandler):
         if not self._trusted_host() or not self._upstream():
             self.send_error(403);return
         u = urlparse(self.path)
-        try:
-            if gone(u.path):
-                self.send_error(404);return
-        except (ValueError, OSError, RuntimeError):
-            self.send_error(503);return
+        if gone(u.path):
+            self.send_error(404);return
         store = None
         if u.path in {'/api/factory', '/api/runtime', '/api/issues', '/api/delivery', '/api/pull-requests'}:
             from forge.store.runtime import required
