@@ -401,7 +401,7 @@ class WorkTests(unittest.TestCase):
         item, checks = self.get(key), self.snapshot().checks
         self.assertTrue(work.may_merge(item, checks))
         for change in (dict(head_oid=oid('c')), dict(base_oid=oid('c')), dict(scope_hash='0' * 64), dict(approval=None),
-                       dict(problem='Broken'), dict(ask=question()), dict(state='building'), dict(needs=('mac',)),
+                       dict(problem='Broken'), dict(ask=question()), dict(state='building'), dict(required=('tests', 'review', 'security', 'mac')), dict(github_tests=0),
                        dict(issues=(replace(item.issues[0], latest_hash='new'),))):
             self.assertFalse(work.may_merge(replace(item, **change), checks), change)
         for index, check in enumerate(checks):
@@ -409,6 +409,19 @@ class WorkTests(unittest.TestCase):
             self.assertFalse(work.may_merge(item, others))
             for verdict in ('pending', 'changes', 'ask'):
                 self.assertFalse(work.may_merge(item, (*others, replace(check, verdict=verdict))))
+
+    def test_only_a_person_can_say_that_a_project_has_no_tests_any_more(self):
+        key, version = self.approved(), self.snapshot().version
+        for present, required in ((False, ('review', 'security')), (True, ('tests', 'review', 'security')), (False, ('tests', 'review', 'security'))):
+            with self.store.write() as db:
+                work.know_github_tests(db, REPO, present=present, commit_oid=oid('a'))
+            self.assertEqual(self.get(key).required, required)
+        self.assertGreater(self.snapshot().version, version)
+        self.illegal('UPDATE github_tests SET present=0')
+        self.sql('UPDATE repositories SET enabled=1')  # Nothing changed.
+        self.assertEqual(self.get(key).github_tests, 1)
+        self.sql('UPDATE repositories SET enabled=0')
+        self.assertEqual((self.get(key).github_tests, self.get(key).required), (None, ('tests', 'review', 'security')))
 
     def test_a_new_base_needs_new_checks(self):
         key = self.ready_to_merge()

@@ -93,6 +93,24 @@ class SecurityTests(unittest.TestCase):
     def concern(self, raw, work=WORK):
         return forms.validate(raw, LOADED['security'], work).concern
 
+    def test_a_reviewer_says_how_the_projects_own_tests_went_where_github_runs_none(self):
+        needed = lambda name, returns, work: forms.schema(LOADED[name], work)['properties'][returns]['anyOf'][1]['required']
+        alone = replace(WORK, github_tests=0)
+        self.assertEqual(needed('reviewer', 'verdict', alone), ['verdict', 'findings', 'own_tests'])
+        self.assertEqual(needed('reviewer', 'verdict', WORK), ['verdict', 'findings'])
+        self.assertNotIn('own_tests', needed('security', 'security', alone))
+
+        def said(own_tests, verdict='pass', findings=()):
+            raw = form('reviewer', {'verdict': verdict, 'findings': list(findings), **({'own_tests': own_tests} if own_tests else {})})
+            return forms.validate(raw, LOADED['reviewer'], alone).own_tests
+        self.assertEqual(said(dict(result='passed', what='npm test: 12 passed')), ('passed', 'npm test: 12 passed'))
+        self.assertEqual(said(dict(result='failed', what='One fails'), 'changes', [FINDING]), ('failed', 'One fails'))
+        self.assertEqual(said(None), ())  # The merge rule does not count it as a pass.
+        for wrong in (dict(result='passed', what=' '), dict(result='failed', what='One fails'), dict(result='maybe', what='x'),
+                      dict(result='none')):
+            with self.subTest(wrong=wrong), self.assertRaises(forms.FormError):
+                said(wrong)
+
     def test_every_named_risk_asks_a_person_even_when_the_worker_does_not(self):
         self.assertEqual(set(forms.RISK_AREAS), {'access', 'sensitive_data', 'new_destination', 'network', 'dependencies',
                                                  'permissions', 'deletion'})

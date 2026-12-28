@@ -13,7 +13,7 @@ from forge.core.templates import match
 from forge.core.types import (
     MAX_BUILDS, MAX_FAULT_RETRIES, MAX_MAC_ROUNDS, MAX_SWAPS,
     AskNext, Concern, Finding, MergeNext, ProblemNext, RunNext, WaitNext)
-from forge.core.work import FORGE, bare, changed_issues, may_merge, question_current, refused_access, required_checks, standing
+from forge.core.work import FORGE, bare, changed_issues, may_merge, question_current, refused_access, silent_on_tests, standing
 
 MAX_EXPLAIN_TRIES = 2
 
@@ -47,8 +47,8 @@ def after(work, runs, checks, available):
         return WaitNext('publish')
 
     # GitHub's checks first: they cost no worker.
-    verdicts = {name: case.verdict(name) for name in required_checks(work.needs)}
-    if verdicts['tests'] == 'changes':
+    verdicts = {name: case.verdict(name) for name in work.required}
+    if verdicts.get('tests') == 'changes':
         return case.build('builds')
     for name in ('tests', 'mac'):
         if verdicts.get(name, 'pass') not in ('pass', 'changes'):
@@ -72,6 +72,8 @@ def after(work, runs, checks, available):
             if run is None:
                 return case.run(returns)
             if run.ending == 'done' and not run.fault:
+                if silent_on_tests(work, run):
+                    return case.again(run)
                 return WaitNext(f'verdict {name}')
             return case.recover(run)
     return MergeNext() if may_merge(work, case.checks) else WaitNext('merge')
@@ -245,7 +247,7 @@ class Case:
     def findings(self):
         """What the next builder has to put right. A person's answers reach it with the Work."""
         found = []
-        for name in required_checks(self.work.needs):
+        for name in self.work.required:
             check = self.check(name)
             if self.verdict(name) != 'changes':
                 continue
