@@ -30,5 +30,6 @@
 !forge/store/
 !forge/store/sqlite.json
 !deploy/runner/build_sqlite.py
+!deploy/runner/tools_manifest.py
 !forge/mirror/
 !forge/mirror/frontend.py
