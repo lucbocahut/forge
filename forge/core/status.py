@@ -3,6 +3,8 @@
 It says what the board says, from the same data. Nobody can answer or approve by
 replying to it.
 """
+import re
+
 from .plain import clean
 
 PLACES = {'planned': 'Planned', 'building': 'Building', 'checking': 'Checking', 'waiting': 'Waiting for a person'}
@@ -46,5 +48,9 @@ def _next(work):
 
 
 def _one_line(value):
-    """Text from an issue or a worker must not notify anyone, or pass for a marker or a part of this comment."""
-    return clean(value).replace('@', '@\u200b').replace('<', '&lt;')
+    """Text from an issue or a worker shows literally: it must not notify anyone, link anywhere, or pass for a
+    marker or a part of this comment."""
+    text = re.sub(r'([\\`*_~\[\]])', r'\\\1', clean(value).replace('&', '&amp;').replace('<', '&lt;'))
+    text = re.sub(r'^(\d*)([-+>.)]|#(?=\s|$))', r'\1\\\2', text)  # What would start a list, a heading or a quote.
+    # GitHub links these by itself, also when escaped. An invisible space keeps them apart.
+    return re.sub(r'@|[#:$](?=\S)|\bwww(?=\.)|\bGH(?=-\d)', '\\g<0>\u200b', text, flags=re.I)
