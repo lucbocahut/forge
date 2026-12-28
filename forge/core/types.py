@@ -117,7 +117,7 @@ class Result:
 @dataclass(frozen=True)
 class Run:
     id: str
-    work_id: str
+    work_id: str | None  # None for a planner that runs before any Work.
     ordinal: int
     template: str
     template_hash: str
@@ -138,6 +138,8 @@ class Run:
     minutes: float = 0
     ended_at: float | None = None
     access: tuple = ()   # What it really got: code, network, services.
+    repository_id: int = 0
+    saw: tuple = ()      # (number, latest_hash) of the changed issues when it started.
 
 
 @dataclass(frozen=True)
