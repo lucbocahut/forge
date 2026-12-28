@@ -329,8 +329,11 @@ class GitHub:
         """Verify that the current ready label approves this exact issue text."""
         return self.ready_approval(item, issue, ready_label) is not None
 
-    def ready_approval(self, item, issue, ready_label):
-        """Who put the current ready label on this exact issue text, and when; None when nobody may have."""
+    def ready_approval(self, item, issue, ready_label, person=lambda actor: actor['__typename'] == 'User'):
+        """Who put the current ready label on this exact issue text, and when; None when nobody may have.
+
+        `person(actor)` decides whether GitHub's actor, with login and __typename, counts as one.
+        """
         from ..store.remote_time import RemoteTimestampError, instant
         if ready_label not in {row['name'] if isinstance(row, dict) else row for row in issue.get('labels', [])}:
             return None
@@ -367,7 +370,7 @@ class GitHub:
                     if event['label']['name'] == ready_label:
                         # A Forge label write is separate from the revision-checked
                         # operator decision and could race with an edit.
-                        if kind != 'LabeledEvent' or event['actor']['__typename'] != 'User':
+                        if kind != 'LabeledEvent' or not person(event['actor']):
                             return None
                         applied = instant(event['createdAt'])
                         if edited is not None and instant(edited) >= applied:
