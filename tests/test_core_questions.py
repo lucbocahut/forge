@@ -30,7 +30,7 @@ BUILDERS = {
         replace(w, issues=(Issue(7, words, words, 'a', 'b', None, 'New', words + ' More.'),)), {}),
     'issues_changed': lambda w, words: questions.issue_changed(
         replace(w, issues=(Issue(7, words, words, 'a', 'b', None, words * 2, ''),) * 3), {}),
-    'risk': lambda w, words: questions.risk(w, concern(words)),
+    'risk': lambda w, words: questions.risk(w, replace(concern('It sends reports.'), details=words)),
     'more_minutes': lambda w, words: questions.more_minutes(w),
     'more_access': lambda w, words: questions.more_access(w, RUN, Missing('access', words, words), (words,)),
     'sign_in': lambda w, words: questions.sign_in(w, words),
@@ -72,18 +72,15 @@ class Builders(unittest.TestCase):
             self.assertEqual({a.label: a.do for a in asked.answers}['Yes, allow all of them'], 'accept_risk')
             self.assertEqual(asked.about, f'{about} {risk_list(areas)}')
             self.assertIn('auth/x.py', asked.details)
-        self.assertIn('Allow it?', questions.risk(work(), Concern('')).question)
+        self.assertIn('Allow it?', questions.risk(work(), concern('It sends reports.')).question)
 
-    def test_an_unreadable_risk_still_says_what_the_change_does(self):
-        for words in ('Sends `x` to a/b.py', ''):
+    def test_no_yes_is_offered_to_a_risk_that_nobody_described(self):
+        for words in ('Sends `x` to a/b.py', '', ' '):
             for areas in (('access',), ('access', 'network'), ()):
-                asked = questions.risk(work(), Concern(words, '', areas))
-                self.assertTrue(asked.about.startswith(work().goal + '. '))
-                self.assertGreater(len(asked.about), len(work().goal) + 20)
-                self.assertTrue(asked.details.strip())
-                self.assertIn(words, asked.details)
-        self.assertIn('This change lets more people see or do something.',
-                      questions.risk(work(), Concern('`x`', '', ('access',))).about)
+                with self.assertRaises(ValueError):
+                    questions.risk(work(), Concern(words, 'It wrote this.', areas))
+        for areas in (('access',), ('access', 'network'), ()):
+            self.assertTrue(questions.risk(work(), Concern('It sends reports.', '', areas)).details.strip())
 
     def test_what_only_forge_can_set_up_is_recognized(self):
         for words in ('Can you provision SQLite?', 'Could you set up the thing?', 'Who can provide it?', 'Enable it?',

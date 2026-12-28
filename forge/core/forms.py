@@ -136,7 +136,8 @@ def _said(what):
 def _concern(risks, words, work, strict):
     """Code decides that a person is asked, and writes everything but one quoted sentence.
 
-    `strict` refuses an unreadable sentence, so that the worker writes it again.
+    `strict` refuses an unreadable sentence, so that the worker writes it again. Otherwise `about`
+    stays empty: nobody is asked to allow what no one could describe.
     """
     areas = tuple(name for name in RISK_AREAS if risks[name])
     if not areas and words is None:
@@ -144,16 +145,11 @@ def _concern(risks, words, work, strict):
     what = _said(words['what']) if words else None
     if what is None and strict:
         raise UnreadableConcern('A risk needs one plain sentence about what the change does')
-    if what:
-        about = f'The security check says: "{what}"'
-    elif len(areas) == 1:
-        about = RISK_QUESTIONS[areas[0]].removesuffix(' Allow it?')
-    else:
-        about = risk_list(areas) if areas else 'The security check wants a person to look at this change.'
+    about = f'The security check says: "{what}"' if what else ''
     room = MAX_ABOUT - len(about) - 2
     goal = next((text for text in (' '.join(text.split()).rstrip('.!?') for text in (work.goal, *(i.title for i in work.issues)))
                  if text and not technical(text)), '')
-    if goal and room >= 20:
+    if about and goal and room >= 20:
         about = textwrap.shorten(goal, room, placeholder='…') + '. ' + about
     details = [RISK_QUESTIONS[name].removesuffix(' Allow it?') for name in areas]
     wrote = '\n'.join(filter(None, (words['what'].strip(), words['details'].strip()))) if words else ''
@@ -175,7 +171,7 @@ def _difference(entries, work):
 
 
 def validate(raw, template, work=None, *, last=False):
-    """`last`: this worker already ran again after an UnreadableConcern, so code's own words are used instead."""
+    """`last`: this worker already ran again after an UnreadableConcern, so the concern comes back without a description."""
     if template.returns == 'security' and work is None:
         raise ValueError('A security result is read together with its work')
     try:

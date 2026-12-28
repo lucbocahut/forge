@@ -59,10 +59,15 @@ def after(work, runs, checks, available):
     for name, returns in (('review', 'verdict'), ('security', 'security')):
         if verdicts[name] == 'changes':
             return case.build('builds')
-        if verdicts[name] == 'ask':
-            return case.ask(questions.risk(work, case.concern(case.check(name))))
         if verdicts[name] != 'pass':
-            run = case.last(returns)
+            run, check = case.last(returns), case.check(name)
+            if verdicts[name] == 'ask' and questions.describes(case.concern(check)):
+                return case.ask(questions.risk(work, case.concern(check)))
+            if verdicts[name] == 'ask' and (run is None or run.id == check.run_id):
+                if case.decided(f'run:{check.run_id}') == 'resume':
+                    return case.run(returns)  # The problem was cleared: the check gets one more run.
+                return ProblemNext(f'undescribed-risk:{check.run_id}',
+                                   'The security check could not say in plain words what this change does.')
             if run is None:
                 return case.run(returns)
             if run.ending == 'done' and not run.fault:

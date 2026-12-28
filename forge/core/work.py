@@ -307,6 +307,8 @@ def _counts(db, work, template, input_oid, base_oid, conflict):
         return 'swaps' if last['template'] != template.name else 'faults'
     if last['ending'] == 'stopped':
         return None if last['stopping'] or said in GO_ON_ANSWERS else 'faults'
+    if kind == 'security' and about and tuple(about) == ('resume', FORGE):
+        return None  # It could not describe a risk, and that problem was cleared.
     _require(kind == 'change', 'already_judged', 'This commit already has this verdict')
     if last['ordinal'] != db.execute("SELECT MAX(ordinal) FROM runs WHERE work_id=? AND returns='change'", (work.id,)).fetchone()[0]:
         return 'builds'  # An edit was made and undone: what was built since is not this.
@@ -622,16 +624,22 @@ def clear_problem(db, key, *, note=None, now=None):
 
     `asks:<template>` and `repeats:<template>` hold a worker's own question. `note`
     answers it: a Decision by Forge that lets only that blocked Run go on, once.
+    `undescribed-risk:<run>` lets the security check judge the same commit once more.
     It allows no access, scope or risk. `now` is the time of that Decision.
     """
     held = [row[0] for row in db.execute('SELECT id FROM works WHERE problem_key=?', (key,)).fetchall()]
-    asked, _, template = key.partition(':')
+    asked, _, name = key.partition(':')
     for work_id in held:
-        run = asked in ('asks', 'repeats') and db.execute(
-            'SELECT id,ending FROM runs WHERE work_id=? AND template=? ORDER BY ordinal DESC LIMIT 1', (work_id, template)).fetchone()
-        if run and run['ending'] == 'blocked':
+        run, words = None, 'Go on with your own judgment'
+        if asked in ('asks', 'repeats'):
+            run = db.execute('SELECT id,ending FROM runs WHERE work_id=? AND template=? ORDER BY ordinal DESC LIMIT 1',
+                             (work_id, name)).fetchone()
+        elif asked == 'undescribed-risk':
+            run = db.execute("SELECT id,ending FROM runs WHERE work_id=? AND id=? AND returns='security'", (work_id, name)).fetchone()
+            words = 'Judge it again, and say in one plain sentence what the change does'
+        if run and run['ending'] == ('done' if asked == 'undescribed-risk' else 'blocked'):
             _decide(db, work_id, uuid.uuid4().hex, t.Decision(
-                'run:' + run['id'], 'do', get(db, work_id).problem, note or 'Go on with your own judgment', 'resume', FORGE,
+                'run:' + run['id'], 'do', get(db, work_id).problem, note or words, 'resume', FORGE,
                 time.time() if now is None else now))
         _set(db, work_id, problem=None, problem_key=None, faults_used=0, swaps_used=0)
     return held
