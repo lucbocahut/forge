@@ -36,7 +36,9 @@ COPY --chmod=0644 deploy/runner/browser-canary.cjs /opt/forge/browser-canary.cjs
 COPY --chmod=0644 deploy/runner/gitconfig /opt/forge/gitconfig
 COPY --chmod=0644 deploy/runner/gateway.py /opt/forge/gateway.py
 COPY --chmod=0644 forge/mirror/frontend.py /opt/forge/mirror_frontend.py
-RUN ln -s /opt/forge/build_environment.py /usr/local/bin/safe-build
+COPY --chmod=0644 deploy/runner/tools_manifest.py /opt/forge/tools_manifest.py
+RUN ln -s /opt/forge/build_environment.py /usr/local/bin/safe-build \
+    && COREPACK_HOME=/opt/forge/corepack python3 /opt/forge/tools_manifest.py
 LABEL org.forge.build-environment="1" org.forge.startup-protocol="1" org.forge.exit-protocol="1" org.forge.worker-boundary="2"
 USER 1000:1000
 WORKDIR /work
