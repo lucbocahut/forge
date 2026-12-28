@@ -1,7 +1,8 @@
 """The new core as the service runs it: built from the installation, one pass at a time.
 
-Every start begins paused. Only when this host proves healthy may the engine
-start work, and only while the settings say that Forge is on.
+Every start and every change of the settings begins paused. Only when this host
+proves healthy may the engine start work, and only while the settings say that
+Forge is on.
 """
 from pathlib import Path
 import time
@@ -54,12 +55,11 @@ class Supervisor:
                                     root=self.store.root, clock=self.clock)
             effects = GitHubEffects(self.store, github, sources, containers.captures, clock=self.clock,
                                     signing_capability=SigningCapabilities(self.store, github), reliability=config['reliability'])
-            first, self.engine = self.engine is None, Engine(
+            self.engine = Engine(
                 self.store, github, containers, effects, after=recovery.after, config=lambda: load(self.root),
                 providers=self._entries, generation=digest([source_revision(), config['image']]), clock=self.clock)
-            self.built_from = built_from
-            if first:
-                self.engine.set_mode('paused')
+            self.built_from, self.healthy = built_from, False
+            self._mode('paused')  # What was healthy with other settings or another image proves nothing.
             self.engine.renew()
             if self.stopped:
                 self.engine.stop()

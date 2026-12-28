@@ -114,7 +114,14 @@ class SwitchedTests(unittest.TestCase):
                 Onboarding(self.root).save_runtime({**config, 'enabled': enabled}, active=True)
                 running.next_cycle = 0
                 running.tick()
-        self.assertEqual(modes, ['paused', 'running', 'draining'])
+            # Another worker image proves itself again before it gets work.
+            ready.side_effect = RuntimeError('The image is not there')
+            config = Onboarding(self.root).active_runtime()
+            Onboarding(self.root).save_runtime({**config, 'enabled': True, 'image': 'sha256:' + 'b' * 64}, active=True)
+            running.next_cycle = 0
+            with self.assertRaisesRegex(RuntimeError, 'image is not there'):
+                running.tick()
+        self.assertEqual(modes, ['paused', 'running', 'draining', 'paused'])
         self.assertLess(time.time() - screens.runtime_view(self.root)['observation']['at'], 60)
 
     def test_a_reset_retires_the_new_core(self):
