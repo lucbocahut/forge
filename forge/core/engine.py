@@ -84,7 +84,7 @@ class Engine:
         try:
             with self.effects.lock(), self.store.read_snapshot() as db:
                 mode = mode_in(db)
-                return mode != 'running' and not (mode == 'draining' and begun(db, self.clock())) and not any(db.execute(query).fetchone() for query in (
+                return mode != 'running' and not (mode == 'draining' and (works.unsettled(db) or begun(db, self.clock()))) and not any(db.execute(query).fetchone() for query in (
                     'SELECT 1 FROM leases WHERE released_at IS NULL', "SELECT 1 FROM effects WHERE status='sent'",
                     "SELECT 1 FROM publication_intents WHERE status='working'"))
         except BlockingIOError:
@@ -136,6 +136,8 @@ class Engine:
                 if work.state != 'finished' and work.id not in self.unseen:
                     self._try(work.id, self.advance, work.id, holds=this)
                 self._try('status:' + work.id, self.show, work.id, holds=this)
+        for work_id in self.effects.left() if self.mode() != 'paused' else ():
+            self._try('settle:' + work_id, self.effects.settle_left, work_id, holds=lambda other: other.id == work_id)
 
     def _step(self, run_id):
         waiting = self.mode() != 'running' and self.containers.job(run_id)['state'] == 'starting'

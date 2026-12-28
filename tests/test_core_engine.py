@@ -281,8 +281,131 @@ class ReviewTests(EngineCase):
         self.tick()
         self.engine.set_mode('draining')
         self.assertFalse(self.engine.drained())
-        self.sql('UPDATE repositories SET enabled=0')
+        self.switch(0)
+        self.assertFalse(self.engine.drained())  # It may still have arrived.
+        self.now += 700
+        self.tick()
         self.assertTrue(self.engine.drained())
+
+    def switch(self, on):
+        self.sql('UPDATE repositories SET enabled=?', on)
+
+    def test_what_was_sent_is_read_back_where_forge_was_switched_off(self):
+        """GitHub did it and the answer was lost. Behaviors 18 to 22 and 26, without sending anything."""
+        for lost, kind in (('comment', 'comment'), ('check', 'check'), ('merge', 'merge')):
+            with self.subTest(lost):
+                self.setUp()
+                self.upto_published()
+                self.judged_checks()
+                self.ran()
+                if lost == 'comment':
+                    self.hub.comments.clear()
+                    self.sql('DROP TRIGGER comment_stays')
+                    self.sql("UPDATE comments SET remote_id=NULL,body='old'")
+                    self.now += 400
+                self.hub.lose.add(lost)
+                real = self.hub.pr
+                if lost == 'merge':
+                    self.next = t.MergeNext()
+                    def pr(item, number):  # Nor can it be read right after.
+                        if self.hub.count('/merge'):
+                            raise GitHubUnavailable('no')
+                        return real(item, number)
+                    self.hub.pr = pr
+                self.engine.tick()
+                self.hub.pr = real
+                self.assertEqual(self.hub.lose, set())
+                state = "SELECT count(*) FROM effects WHERE status IN ('sent','uncertain')"
+                self.assertEqual(self.sql(state), [(1,)])
+                self.switch(0)
+                self.engine.set_mode('draining')
+                self.assertFalse(self.engine.drained())
+                sent = len(self.hub.writes)
+                self.now += 31
+                self.tick(2)
+                self.assertEqual((self.sql(state), self.engine.drained(), len(self.hub.writes)), ([(0,)], True, sent))
+                self.assertEqual(self.sql('SELECT status FROM effects WHERE kind=? AND attempts>0 ORDER BY rowid DESC LIMIT 1', kind), [('confirmed',)])
+                self.assertEqual(self.work().outcome, 'merged' if lost == 'merge' else None)
+
+    def test_what_never_arrived_is_given_up_after_ten_minutes_and_sent_again_when_forge_is_back(self):
+        self.upto_published()
+        self.judged_checks()
+        self.hub.refuse.update({'comments': 500, 'check-runs': 500})
+        self.sql("UPDATE comments SET body='old'")
+        self.engine.tick()
+        self.engine.tick()
+        self.now += 1000
+        self.tick(2)
+        checks, comment = len(self.hub.checks), self.hub.comments[0]['body']
+        self.switch(0)
+        self.engine.set_mode('draining')
+        self.now += 700
+        sent = len(self.hub.writes)
+        self.tick()
+        self.assertEqual((self.engine.drained(), len(self.hub.writes)), (True, sent))
+        self.hub.refuse.clear()
+        self.switch(1)
+        self.engine.set_mode('running')
+        self.tick(3)
+        self.assertEqual(checks, 0)
+        self.assertLessEqual({'forge/review', 'forge/audit'}, {c['name'] for c in self.hub.checks})
+        self.assertNotEqual(self.hub.comments[0]['body'], comment)
+
+    def test_a_publication_that_may_not_go_on_is_read_back_and_never_sent(self):
+        def problem():
+            self.do(works.set_problem, self.work().id, version=self.work().version, key='new', text='Something is wrong.')
+
+        def edit():
+            self.hub.issue_rows[1]['body'] = 'Something else.'
+        for lost in ('tree', 'ref', 'pull', 'commit'):
+            for stop in (lambda: self.switch(0), problem, edit):
+                with self.subTest(lost=lost, stop=stop):
+                    self.setUp()
+                    self.hub.issue_row(1)
+                    self.next = lambda work, runs, *_: t.RunNext('builder') if not runs else t.WaitNext('')
+                    self.tick()
+                    self.finish_build(self.last())
+                    self.hub.lose.add(lost)
+                    for _ in range(9):
+                        if not self.hub.lose:
+                            break
+                        self.tick()
+                    self.assertEqual((self.hub.lose, self.work().state), (set(), 'building'))
+                    stop()
+                    self.engine.set_mode('draining')
+                    self.assertFalse(self.engine.drained())
+                    sent = [w for w in self.hub.writes if 'comments' not in w[1]]
+                    self.tick()
+                    self.now += 700
+                    self.tick(3)
+                    self.assertTrue(self.engine.drained())
+                    self.assertEqual([w for w in self.hub.writes if 'comments' not in w[1]], sent)
+                    steps = dict(self.sql('SELECT CASE WHEN key LIKE \'tree:%\' THEN \'tree\' WHEN key=\'pr\' THEN \'pull\' ELSE key END,'
+                                          'status FROM publication_steps'))
+                    self.assertEqual(steps[lost], 'sending' if lost == 'commit' else 'confirmed')
+                    if lost == 'commit':  # No branch names it, so nobody can say. It is never sent again.
+                        continue
+                    if stop is problem:
+                        self.do(works.clear_problem, 'new')
+                    elif stop is not edit:
+                        self.switch(1)
+                    else:
+                        continue
+                    self.engine.set_mode('running')
+                    self.tick(8)
+                    self.assertEqual((self.work().state, self.hub.count('/pulls', 'POST')), ('checking', 1))
+
+    def test_nothing_is_sent_where_forge_is_switched_off_in_the_middle(self):
+        self.approve()
+        self.next = t.WaitNext('')
+        real = works.show_status
+
+        def off(db, *args, **values):
+            db.execute('UPDATE repositories SET enabled=0')
+            return real(db, *args, **values)
+        with mock.patch.object(works, 'show_status', off):
+            self.tick()
+        self.assertEqual(self.hub.writes, [])
 
     def test_a_drain_keeps_the_access_of_a_running_worker(self):
         self.approve()

@@ -202,11 +202,17 @@ class Hub(GitHub):
             if branch not in self.refs:
                 raise GitHubUnavailable('missing', status=404)
             return {'ref': 'refs/heads/' + branch, 'object': {'type': 'commit', 'sha': self.refs[branch]}}
+        if plain.startswith(('/git/blobs/', '/git/trees/')) and method == 'GET':
+            try:
+                self.object('cat-file', '-e', plain.rsplit('/', 1)[1])
+            except Exception:
+                raise GitHubUnavailable('missing', status=404) from None
+            return {'sha': plain.rsplit('/', 1)[1]}
         if path == '/git/blobs':
             return {'sha': self.object('hash-object', '-w', '--stdin', data=base64.b64decode(payload['content']))}
         if path == '/git/trees':
             rows = ''.join(f"{e['mode']} {e['type']} {e['sha']}\t{e['path']}\n" for e in payload['tree'])
-            return {'sha': self.object('mktree', data=rows.encode())}
+            return self._done('tree', {'sha': self.object('mktree', data=rows.encode())})
         if path == '/git/commits':
             parents = [part for parent in payload['parents'] for part in ('-p', parent)]
             return self._done('commit', {'sha': self.object('commit-tree', payload['tree'], *parents, '-m', payload['message'])})
