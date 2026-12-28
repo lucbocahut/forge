@@ -20,11 +20,11 @@ export default defineNuxtConfig({
       // The issue chat's prompt sits at the bottom of a 100dvh pane: let the
       // on-screen keyboard shrink the layout instead of covering it.
       viewport: 'width=device-width, initial-scale=1, interactive-widget=resizes-content',
-      htmlAttrs: { lang: 'en', class: 'dark' },
+      htmlAttrs: { lang: 'en' },
       link: [{ rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' }],
     },
   },
-  colorMode: { preference: 'dark', fallback: 'dark', classSuffix: '' },
+  colorMode: { preference: 'system', fallback: 'dark', classSuffix: '' },
   // Nuxt UI draws its own `i-lucide-*` icons (loading spinners, the
   // USelectMenu chevron and check). @nuxt/icon serves those from
   // /api/_nuxt_icon/**, and under the default `serverBundle: 'auto'` it

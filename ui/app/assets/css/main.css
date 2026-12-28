@@ -5,6 +5,7 @@
   --color-bg: #101416;
   --color-panel: #192024;
   --color-line: #303b40;
+  --color-well: #14191c;
   --color-muted: #acb7b9;
   --color-mint-50: #f1faf4; --color-mint-100: #dff3e6; --color-mint-200: #bfe6cd; --color-mint-300: #9fd9b5;
   --color-mint-400: #7fcc9d; --color-mint-500: #5fbf85; --color-mint-600: #3f9f66; --color-mint-700: #2f7f50;
@@ -25,4 +26,11 @@
 :root { --ui-bg: var(--color-bg); --ui-bg-elevated: var(--color-panel); --ui-border: var(--color-line);
         --ui-text: #edf1ee; --ui-text-muted: var(--color-muted); --ui-text-dimmed: var(--color-muted);
         --ui-primary: var(--color-mint-200); }
-body { background: var(--color-bg); color: #edf1ee; font: 15px/1.55 system-ui, -apple-system, sans-serif; }
+/* Light: the same names, so every screen follows. `white` is the ink here, as it is on dark. */
+.light {
+  --color-bg: #f3f6f4; --color-panel: #ffffff; --color-well: #e9eeec; --color-line: #c3cecb; --color-muted: #52605c; --color-white: #17211e;
+  --color-mint-200: #1f6b41; --color-sky-200: #1d5a9e; --color-amber-200: #8a5200; --color-rose-200: #a62f2f;
+  --color-bubble: #ffffff; --color-bubble-line: #c3cecb;
+  --ui-text: #17211e;
+}
+body { background: var(--color-bg); color: var(--ui-text); font: 15px/1.55 system-ui, -apple-system, sans-serif; }

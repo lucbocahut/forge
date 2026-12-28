@@ -23,6 +23,17 @@ VIEWS = ViewCache()
 # process: a 0600 file only this account (and the UI container, read-only) can
 # read. Loaded by __main__; None only when imported by tests.
 UPSTREAM_SECRET = None
+# The board's two ends in the Work store. Whoever starts the new core sets them;
+# there is no switch, file or variable that puts sample data here.
+BOARD_SNAPSHOT = None  # (root) -> forge.core.types.Snapshot
+BOARD_ANSWER = None    # (root, work_id, ask_id=, answer_id=, person=)
+ANSWER_PATH = re.compile(r'/api/works/([A-Za-z0-9_-]{1,64})/answer')
+# What the header, the settings and the setup screens need to know of the factory.
+RUNTIME_FIELDS = ('active', 'runtime', 'runtime_revision', 'coding_accounts', 'observation', 'operator', 'actions', 'deployments')
+
+
+def runtime_view(view):
+    return {key: view[key] for key in RUNTIME_FIELDS if key in view}
 
 
 def upstream_secret(path):
@@ -364,7 +375,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         from forge.store.runtime import required
         from forge.mutation_audit import MutationAudit, request_context
-        self._mutation_audit = MutationAudit(required(WD), self.path, request_id=self.headers.get('X-Forge-Request-ID'))
+        self._mutation_audit = MutationAudit(required(WD), ANSWER_PATH.sub('/api/works/answer', self.path), request_id=self.headers.get('X-Forge-Request-ID'))
         with request_context(self._mutation_audit):
             try:
                 return self._dispatch_POST()
@@ -386,7 +397,7 @@ class H(BaseHTTPRequestHandler):
         if not self._session:
             # Without configured sign-in and a session, the API offers no control.
             self.send_error(401);return
-        if self.path not in {'/api/connections/preview', '/api/connections/decide', '/api/connections/revoke', '/api/auth/logout', '/api/auth/identity', '/api/settings/sync', '/api/factory/action', '/api/runtime', '/api/onboarding', '/api/installation', '/api/accounts', '/api/repositories/check', '/api/repositories/mirror', '/api/repositories/review-scope', '/api/repositories/merge-policy', '/api/repositories/github-protection', '/api/repositories/steward', '/api/repositories/enable', '/api/repositories/disable', '/api/repositories/deployment', '/api/repositories/environment', '/api/issues/action', '/api/issues/steward', '/api/issues/delivery', '/api/issues/verify', '/api/issues/environment', '/api/issues/refresh', '/api/issues/discussion', '/api/repositories/planning'}:
+        if self.path not in {'/api/connections/preview', '/api/connections/decide', '/api/connections/revoke', '/api/auth/logout', '/api/auth/identity', '/api/settings/sync', '/api/factory/action', '/api/runtime', '/api/onboarding', '/api/installation', '/api/accounts', '/api/repositories/check', '/api/repositories/mirror', '/api/repositories/review-scope', '/api/repositories/merge-policy', '/api/repositories/github-protection', '/api/repositories/steward', '/api/repositories/enable', '/api/repositories/disable', '/api/repositories/deployment', '/api/repositories/environment', '/api/issues/action', '/api/issues/steward', '/api/issues/delivery', '/api/issues/verify', '/api/issues/environment', '/api/issues/refresh', '/api/issues/discussion', '/api/repositories/planning'} and not ANSWER_PATH.fullmatch(self.path):
             self.send_error(404);return
         # An attacker may cause a browser to send a form, but cannot read the
         # dashboard token or set this header cross-origin without CORS approval.
@@ -471,6 +482,21 @@ class H(BaseHTTPRequestHandler):
             phase=setup_phase() if self.path=='/api/runtime' else None
             if self.path == '/api/runtime' and phase is not None and phase!='active':
                 raise ValueError('Use guided setup until the factory has started')
+            answering = ANSWER_PATH.fullmatch(self.path)
+            if answering:
+                if (not isinstance(value, dict) or set(value) != {'ask_id', 'answer_id'}
+                        or not all(isinstance(part, str) and part for part in value.values())):
+                    raise ValueError('Expected a question and one of its answers')
+                if BOARD_ANSWER is None:
+                    raise RuntimeError('No Work store')
+                try:
+                    BOARD_ANSWER(WD, answering[1], **value, person=self._operator_actor())
+                except (ValueError, RuntimeError) as exc:
+                    if isinstance(exc, RuntimeError) and getattr(exc, 'code', None) != 'question_stale':
+                        raise
+                    self._mutation_audit.failed('invalid_request')
+                    self._send(json.dumps({'ok': False, 'reason': 'This question changed or was already answered.'}), status=409);return
+                self._send(json.dumps({'ok': True}));return
             if self.path == '/api/repositories/planning':
                 from forge.factory.planning_service import PlanningService
                 if not isinstance(value,dict) or set(value)!={'repository_id','operation'}:raise ValueError('Expected a repository planning operation')
@@ -550,7 +576,7 @@ class H(BaseHTTPRequestHandler):
                 if not isinstance(value, dict) or set(value) != {'config', 'revision'}:
                     raise ValueError('Expected config and revision')
                 result=save_runtime(WD, **value)
-                self._send(json.dumps({**result,'ok':True,'controls_token':self._action_token}));return
+                self._send(json.dumps({**runtime_view(result),'ok':True,'controls_token':self._action_token}));return
             if self.path == '/api/repositories/check':
                 from forge.repository_setup import RepositorySetup
                 if not isinstance(value,dict) or set(value)!={'repo_id','revision'} or (value['repo_id'] is not None and type(value['repo_id']) is not int):
@@ -640,7 +666,7 @@ class H(BaseHTTPRequestHandler):
             self.send_error(403);return
         u = urlparse(self.path)
         store = None
-        if u.path in {'/api/factory', '/api/issues', '/api/delivery', '/api/pull-requests'}:
+        if u.path in {'/api/factory', '/api/runtime', '/api/issues', '/api/delivery', '/api/pull-requests'}:
             from forge.store.runtime import required
             try:
                 store = required(WD)
@@ -853,6 +879,20 @@ class H(BaseHTTPRequestHandler):
                                                  limit=query.get('limit',[None])[0], before=query.get('before',[None])[0]))
             except (ValueError,OSError,RuntimeError):
                 self._send(json.dumps({'ok':False,'reason':'Factory state is unavailable; check the supervisor service and retry.'}))
+        elif u.path == '/api/board':
+            try:
+                if BOARD_SNAPSHOT is None:
+                    raise RuntimeError('No Work store')
+                from forge.core.board import board
+                self._send(json.dumps({'ok': True, **board(BOARD_SNAPSHOT(WD)), 'controls_token': self._action_token}))
+            except (ValueError, OSError, RuntimeError):
+                self._send(json.dumps({'ok': False, 'reason': 'The board is unavailable. It will try again by itself.'}), status=503)
+        elif u.path == '/api/runtime':
+            try:
+                from forge.factory.control import factory_view
+                self._cached(('runtime',), lambda: runtime_view(factory_view(WD, section='board')))
+            except (ValueError, OSError, RuntimeError):
+                self._send(json.dumps({'ok': False, 'reason': 'Forge cannot be read right now. Check its service and try again.'}))
         elif u.path == '/api/factory/output':
             try:
                 from forge.factory.contracts import identifier
