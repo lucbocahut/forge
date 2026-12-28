@@ -9,7 +9,7 @@ import json
 import os
 from pathlib import Path
 
-from forge.core import templates, work as works
+from forge.core import board, templates, work as works
 from forge.core.forms import RISK_AREAS, RISK_QUESTIONS, RISK_WORDS
 from forge.core.mac import JOB, LABEL, STEP, WORKFLOW
 from forge.core.types import MAX_BUILDS, MAX_FAULT_RETRIES, MAX_MAC_ROUNDS, MAX_SWAPS
@@ -18,6 +18,8 @@ from tests.core_fixture import REPO
 
 FIRST, COUNT = int(os.environ.get('FORGE_RULE_FIRST', 1)), int(os.environ.get('FORGE_RULE_WALKS', 0))
 MAC_RUNNER = 5
+SECRET = 'SECRET npm test ran.'
+NOTES = ('No tests on GitHub; the reviewer runs them', 'No tests on GitHub; the reviewer ran them', 'This project has no tests')
 JUDGES = {'verdict': 'review', 'security': 'security'}
 MISSING = (*[dict(kind='access', name='postgres', why='To test it.')] * 4, dict(kind='service', name='postgres', why='To test it.'),
            dict(kind='tool', name='git', why='To commit.'), dict(kind='answer', name='Which hours are quiet?', why='It is not said.'))
@@ -26,12 +28,17 @@ MISSING = (*[dict(kind='access', name='postgres', why='To test it.')] * 4, dict(
 class RuleCase(walk.WalkTests):
     # The world, with more of everything these rules are about.
 
-    def begin_walk(self, seed, needs=None, group=None):
+    def begin_walk(self, seed, needs=None, group=None, tested=None):
+        tested = seed // 2 % 3 > 0 if tested is None else tested  # In every third life the project has no .github/workflows.
         self.needs = needs if needs is not None else ((), ('mac',), ('postgres',), (), ('mac', 'postgres'))[seed % 5]
+        if not tested:  # The Mac build would be a workflow too.
+            self.needs = tuple(need for need in self.needs if need != 'mac')
         self.group = group if group is not None else seed % 3 == 0
         # By (commit, scope), on any base: open risks, what a person accepted, and which checks wanted changes.
         self.flagged, self.accepted, self.rejected = defaultdict(set), defaultdict(set), set()
         self.kept_texts, self.given = set(), {}
+        self.own_tests = None                                # The fixture's reviewer keeps silent: this one speaks for itself.
+        self.told, self.heads = {}, set()                    # What the last review of (commit, scope) said about own tests.
         self.said, self.judged = {}, set()                   # What a worker said, by run. Judged: (check, commit, base, scope).
         self.refused = defaultdict(set)                      # Access, by scope.
         self.supplied = defaultdict(set)                     # Services a kind of worker had, or lacked as a tool or service.
@@ -42,7 +49,6 @@ class RuleCase(walk.WalkTests):
         builder = (templates.DIRECTORY / 'builder.toml').read_text()
         self.loaded = (*templates.load(), templates.parse(builder.replace('"builder"', '"database"').replace(
             'services = []', 'services = ["postgres"]').encode(), 'database'))
-        self.sources.git_store.refresh_seconds = float('inf')  # By the real clock it would soon ask the real GitHub.
         run, call = self.docker.run, self.hub.call
 
         def watched(argv, **values):
@@ -56,6 +62,7 @@ class RuleCase(walk.WalkTests):
             return call(role, item, method, path, *args, **values)
         self.docker.run, self.hub.call = watched, with_mac
         super().begin_walk(seed)
+        self.tested = tested
         if self.group:
             for number in self.numbers:
                 self.hub.issue_row(number, title=f'Part {number}', labels=())
@@ -100,7 +107,8 @@ class RuleCase(walk.WalkTests):
             return None
         if run.returns == 'plan':
             return self.finish(run, 'plan', {'difference': [dict(issue=n, sentence='Now it also covers weekends.') for n, _ in run.saw]})
-        self.judge_says(run, *self.opinion(run))
+        verdict, areas, concern = self.opinion(run)  # `failed` with a pass is a form that Forge must refuse.
+        self.judge_says(run, verdict, areas, concern, self.pick(*['passed'] * 5, 'none', 'none', 'failed', None))
 
     def opinion(self, run):
         """-> verdict, risk areas, and a concern in words."""
@@ -111,40 +119,47 @@ class RuleCase(walk.WalkTests):
         what = self.pick('It opens a page to everyone.', 'It opens a page to everyone.', 'See `x`.')
         return verdict, areas, dict(what=what, details='') if areas or self.pick(True, False, False, False) else None
 
-    def judge_says(self, run, verdict, areas=(), concern=None):
+    def judge_says(self, run, verdict, areas=(), concern=None, own='passed'):
+        """`own`: a reviewer that is asked how the project's own tests went says so, or with None forgets it."""
         payload = dict(verdict=verdict, findings=[dict(file='README', line=1, problem='Say more.')] if verdict == 'changes' else [])
         if run.returns == 'security':
             payload.update(risks={area: area in areas for area in RISK_AREAS}, concern=concern)
-        self.said[run.id] = verdict, set(areas) or ({'other'} if concern else set())
+        elif own and 'own_tests' in json.dumps(self.given[run.id]['result_schema']):
+            payload['own_tests'] = dict(result=own, what=SECRET)
+        self.said[run.id] = verdict, set(areas) or ({'other'} if concern else set()), payload.get('own_tests', {}).get('result')
         self.finish(run, run.returns, payload)
 
     def outside(self):
         work = self.work()
         self.settle_said()
+        self.words()
         before = (work.scope_hash, self.hub.refs['main'], len(work.decisions), work.problem_key)
         if work.state == 'finished':
             return
         live = next((r for r in self.snapshot().runs if r.state == 'running'), None)
         if live and any(w['State'].get('Running') for w in self.docker.workers().values()) and self.pick(True, True, False):
             self.worker_ends(live, work)
-        if work.state == 'checking' and ('tests', work.head_oid) not in self.truth:
+        if work.state == 'checking' and work.head_oid not in self.heads:
+            self.heads.add(work.head_oid)
+            self.hub.mergeable = True  # A new version has no conflict yet.
+        if self.tested and work.state == 'checking' and ('tests', work.head_oid) not in self.truth:
             self.truth['tests', work.head_oid] = verdict = self.pick('pass', 'pass', 'pass', 'changes')
             self.ran('success' if verdict == 'pass' else 'failure')
-            self.hub.mergeable = True
         if work.state == 'waiting':
             self.answer(work)
         elif work.problem:
             self.repair(work)
         if self.stories < 6 and self.random.random() < 0.1:
             self.stories += 1
-            event = self.pick('edit', 'undo', 'base', 'base', 'base', 'lose', 'conflict')
+            event = self.pick('edit', 'undo', 'base', 'base', 'base', 'lose', 'conflict', *[] if self.tested else ['workflows'])
             if event in ('edit', 'undo'):
                 issue = self.pick(*work.issues)
                 self.hub.issue_rows[issue.number]['body'] = f'Text {self.stories}.' if event == 'edit' else issue.body
                 self.quiet = []
-            elif event in ('base', 'conflict'):
+            elif event in ('base', 'conflict', 'workflows'):
+                self.tested = self.tested or event == 'workflows'  # From this commit on GitHub runs tests.
                 self.hub.refs['main'] = self.commit(self.hub.refs['main'], f'other {self.stories}')
-                self.hub.mergeable = event == 'base'
+                self.hub.mergeable = event != 'conflict'
             else:
                 self.hub.lose.add(self.pick('ref', 'pull', 'merge'))
         self.docker.broken = self.stories > 0 and self.random.random() < 0.02
@@ -164,12 +179,14 @@ class RuleCase(walk.WalkTests):
         for run in sorted(self.snapshot().runs, key=lambda r: r.ordinal):
             if run.id not in self.said or run.state != 'ended':
                 continue
-            verdict, areas = self.said.pop(run.id)
+            verdict, areas, own = self.said.pop(run.id)
             if run.ending != 'done':
                 continue
             this = run.input_oid, run.scope_hash
             self.judged.add((run.returns, run.input_oid, run.base_oid, run.scope_hash))
             self.flagged[this] |= areas - (self.accepted[this] - {'other'})
+            if run.returns == 'verdict':
+                self.told[this] = own
             if verdict == 'changes':
                 self.rejected.add((run.returns, *this))
             self.seen['flagged'] += bool(areas)
@@ -183,9 +200,28 @@ class RuleCase(walk.WalkTests):
         for returns in JUDGES:
             self.rule((returns, *this) not in self.rejected, f'merged what the {returns} worker refused')
             self.rule((returns, head, base, work.scope_hash) in self.judged, f'merged without a {returns} on this base')
-        self.rule(self.truth.get(('tests', head)) == 'pass', 'merged without tests')
+        if self.tested:
+            self.rule(self.truth.get(('tests', head)) == 'pass', 'merged without tests')
+        else:
+            self.rule(self.told.get(this) in ('passed', 'none'), f'merged though the review said this of its own tests: {self.told.get(this)}')
+            self.words()
+        self.seen['merged, ' + ('GitHub runs the tests' if self.tested else f'own tests {self.told.get(this)}')] += 1
         self.rule('mac' not in work.needs or self.mac.get(head) == 'pass' and self.holds(base, head), 'merged without the Mac')
         self.rule(all(self.hub.issue_rows[i.number]['body'] in (i.body, *self.kept_texts) for i in work.issues), 'merged an edited request')
+
+    def words(self):
+        """Where GitHub runs no tests, nothing that Forge shows may say that they passed there."""
+        shown = [c['body'] for c in self.hub.comments] + [json.dumps(self.hub.checks), json.dumps(self.hub.pull)]
+        self.rule(SECRET not in ' '.join(shown), "showed a worker's words on GitHub")
+        if self.tested:
+            return
+        lines = [line for text in shown for line in text.splitlines() if line.startswith('- Tests')]
+        self.rule(all(line.removeprefix('- Tests: ') in NOTES for line in lines), f'said of tests on GitHub: {lines}')
+        done = [c for c in self.hub.checks if c.get('conclusion') == 'success' and 'required check' in json.dumps(c)]
+        self.rule(all(any(note in json.dumps(c) for note in NOTES) for c in done), f'a check hides that GitHub ran no tests: {done}')
+        for view in board.board(self.snapshot())['works']:
+            self.rule(view['tests_note'] in NOTES or view['tests_note'] is None and not self.heads, f"the board says {view['tests_note']}")
+            self.rule(view['checks'].get('tests') is None, 'the board shows tests')
 
     def holds(self, base, head):
         return self.hub._compare(f'/compare/{base}...{head}')['status'] != 'diverged'
@@ -280,8 +316,10 @@ class RuleWalkTests(RuleCase):
         run = self.running(template)
         self.authors[self.hub.show('%T', self.finish_build(run, f'version {self.count}'))] = self.given[run.id]['provider']
         self.until(lambda: self.work().state == 'checking')
-        self.truth['tests', self.work().head_oid] = 'pass'
-        self.ran()
+        self.heads.add(self.work().head_oid)
+        if self.tested:
+            self.truth['tests', self.work().head_oid] = 'pass'
+            self.ran()
 
     def lacks_access(self):
         run = self.running('builder')
@@ -302,7 +340,7 @@ class RuleWalkTests(RuleCase):
         self.hub.refs['main'] = self.commit(self.hub.refs['main'], f'other {self.stories}')
 
     def test_what_was_refused_or_flagged_is_never_lost(self):
-        self.tell(needs=(), group=True)
+        self.tell(needs=(), group=True, tested=True)
         self.lacks_access()
         self.says('resume')
         self.lacks_access()
@@ -329,7 +367,7 @@ class RuleWalkTests(RuleCase):
         self.assertEqual((self.work().outcome, self.hub.count('/merge')), ('merged', 1))
 
     def test_work_that_needs_a_mac_and_a_database(self):
-        self.tell(needs=('mac', 'postgres'), group=False)
+        self.tell(needs=('mac', 'postgres'), group=False, tested=True)
         self.pick = lambda *options: options[0]
         self.builds('database')
         self.judge_says(self.running('reviewer'), 'pass')
@@ -339,6 +377,19 @@ class RuleWalkTests(RuleCase):
         self.judge_says(self.running('security'), 'pass')
         self.until(lambda: self.work().state == 'finished')
         self.assertEqual(self.work().outcome, 'merged')
+
+
+    def test_a_project_without_tests_on_github(self):
+        self.tell(needs=(), group=False, tested=False)
+        self.builds()
+        self.judge_says(self.running('reviewer'), 'pass', own=None)
+        self.judge_says(self.running('reviewer'), 'pass', own='passed')
+        self.judge_says(self.running('security'), 'pass')
+        self.until(lambda: self.work().state == 'finished')
+        self.tick()  # The last words on GitHub.
+        self.words()
+        self.assertEqual((self.work().outcome, self.wrong), ('merged', []))
+        self.assertIn('- Tests: ' + NOTES[1], self.hub.comments[0]['body'])
 
 
 TOTAL = Counter()
