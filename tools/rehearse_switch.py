@@ -15,20 +15,23 @@ import argparse
 import http.client
 import json
 import os
+import secrets
 from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+import time
 
 SOURCE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SOURCE))
 
 from forge.core import screens, switch  # noqa: E402
-from forge.operator_auth import OperatorAuth  # noqa: E402
+from forge.operator_auth import SESSION_COOKIE, OperatorAuth, digest  # noqa: E402
 from forge.status_api import upstream_secret  # noqa: E402
+from forge.store.db import StoreError  # noqa: E402
 from forge.store import runtime  # noqa: E402
 
-SECRET = 'state/ui-upstream.secret'
+SECRET = switch.SECRET
 # The real handler and server of either version, without the thread that asks GitHub for repositories.
 SERVE = '''import socket, sys
 def refuse(*_):
@@ -77,6 +80,17 @@ def checksums(root):
     return {str(path): switch.checksum(root / path) for path in (database, *files)}
 
 
+def sign_in(root):
+    """The cookie of a new session in the store that this copy uses."""
+    token = secrets.token_urlsafe(32)
+    with runtime.required(root).write() as db:
+        made = db.execute('INSERT INTO operator_sessions(id,operator_id,token_hash,authorization_epoch,created_at,expires_at,csrf,operator_login) '
+                          'SELECT ?,id,?,authorization_epoch,?,?,?,login FROM operator_identities WHERE enabled=1 LIMIT 1',
+                          (digest(token), digest(token), time.time(), time.time() + 600, secrets.token_urlsafe(32))).rowcount
+    check(made == 1, 'an operator can sign in')
+    return SESSION_COOKIE + '=' + token
+
+
 def ask(root, source, version):
     """Start the status API of the checkout `source` on this copy and ask it as the operator UI does."""
     environment = {**{key: value for key, value in os.environ.items() if not key.startswith('FORGE_')},
@@ -105,6 +119,9 @@ def ask(root, source, version):
                   f'the {version} version gives a real answer')
             check(get('/api/auth/session', Host='elsewhere.example')[0] == 403, 'it refuses another host name')
             check(get('/api/runtime')[0] == 401, 'it shows nothing to someone who is not signed in')
+            if config:
+                status, body = get('/api/repositories', Cookie=sign_in(root))
+                check(status == 200 and json.loads(body)['ok'] is True, f'the {version} version shows the repositories to a signed-in operator')
         finally:
             process.terminate()
 
@@ -121,12 +138,22 @@ def make_backup(root, backup):
         raise SystemExit('Put the backup outside the installation, which is only read')
     switch.back_up(root, backup)
     check(True, f'a verified backup of {len(switch.verify(backup))} files was made')
+    try:
+        switch.check_free(root)
+    except StoreError as error:
+        check(False, f'the switch will refuse: {error}')
+    check(True, 'there is room for the new store')
 
 
 def rehearse(root, backup, old_source):
     root, old_source = Path(root).absolute(), Path(old_source).resolve()
+    if runtime.instance_root(root) != root:
+        raise SystemExit(f'A directory called {root.name} belongs to the installation around it. Choose another name')
     if not (old_source / 'forge/status_api.py').is_file() or (old_source / 'forge/core/switch.py').exists():
         raise SystemExit('--old-source must be a checkout of the version from before the switch')
+    commit = subprocess.run(['git', '-C', str(old_source), 'describe', '--always', '--dirty', '--abbrev=40', '--exclude', '*'],
+                            capture_output=True, text=True).stdout.strip()
+    print('the old version is commit ' + (commit or 'unknown'), flush=True)
     switch.restore(backup, root)
     check(True, 'the backup is complete and restored')
     adopt(root)
@@ -134,7 +161,7 @@ def rehearse(root, backup, old_source):
     check(not old.core, 'the old store opens')
     before = checksums(root)
 
-    saved, _ = switch.switch(NoServices(root), services=[], update=lambda: None)
+    saved = switch.switch(NoServices(root), services=[], update=lambda: None)
     check(len(switch.verify(saved)) == len(before), f'the switch made a verified backup of {len(before)} files')
     new = runtime.required(root)
     check(new.core and new.instance_id == old.instance_id, 'the new store is in use, for the same installation')

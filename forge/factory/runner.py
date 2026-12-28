@@ -354,10 +354,12 @@ class ContainerRunner:
         if old:
             return old['id']
         config = self.config
+        if not self.installation():
+            raise RunnerError('A worker must carry the name of its installation')
         boundary = self.prepare_source(job)
         args = ['create', '--pull=never', '--name', self.name(job), '--label', 'forge.execution=' + job['id'],
                 '--label', 'forge.slot=' + job['slot'],
-                *(['--label', 'forge.installation=' + self.installation()] if self.installation() else []), '--init', '--read-only',
+                '--label', 'forge.installation=' + self.installation(), '--init', '--read-only',
                 '--user', '1000:1000', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
                 '--pids-limit', str(config['pids_limit']), '--memory', config['memory'],
                 '--memory-swap', config['memory'], '--cpus', str(config['cpus']),

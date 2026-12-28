@@ -4,11 +4,12 @@ The old store, its marker and its secrets are only read. One rename selects the
 new store. Until then the old version starts as if nothing had happened, and
 after a kill at any point the same command finishes what it began.
 """
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -23,15 +24,15 @@ from ..store.runtime import selection
 from .importer import import_locked, read_old
 from .store import DIRECTORY, MARKER as NEW, dated, deselect, set_aside
 
-MARKER, CHECKSUMS, DATABASE = 'state/storage', 'checksums.json', 'state/forge.sqlite3'
+MARKER, SECRET = 'state/storage', 'state/ui-upstream.secret'
+CHECKSUMS, DATABASE = 'checksums.json', 'state/forge.sqlite3'
 AGAIN = 'then run the same command again'
 
 
 def switch(host, *, services, update):
     """Stop, back up, import and select, then `update()` brings everything up on the new store.
 
-    -> (backup directory, the store of an interrupted switch that was moved aside or
-    None), or None when the new store was selected already and only the rest was left.
+    -> the backup, or None when the new store was selected already and only the rest was left.
     One lock is held over all of it. A failure before the selection starts the
     old version's `services` again.
     """
@@ -41,8 +42,7 @@ def switch(host, *, services, update):
             update()
             return None
         check_old(root)
-        if (root / DIRECTORY).exists() and not set_aside(root, look=True):
-            raise StoreError('store_exists', f'{root / DIRECTORY} is a new store that was in use before. Move it away, {AGAIN}')
+        check_free(root)
         _idle(host)
         try:
             _stop(host)
@@ -50,27 +50,25 @@ def switch(host, *, services, update):
                 _idle(host)  # Something may have started before the services stopped.
                 backup = root / 'backups' / dated('old-store')
                 back_up(root, backup)
-                aside = set_aside(root)
+                set_aside(root)
                 import_locked(root)
         except BaseException:
             if not os.path.lexists(root / 'state' / NEW):
                 host.command('systemctl', '--user', 'start', *services)
             raise
         update()
-    return backup, aside
+    return backup
 
 
 def switch_back(host):
     """Stop, remove the new version's workers and select the old store again.
 
     The new store is not opened, because it may be the reason to go back, and it
-    stays on disk. The services stay stopped until the old version is checked out.
+    stays on disk. All of it also happens when its marker is gone already, since
+    workers may still run. The services stay stopped until the old version is checked out.
     """
     root = host.root
     with _alone(root):
-        if not os.path.lexists(root / 'state' / NEW):
-            raise StoreError('not_switched', 'The old store is in use already. Check out the version from before the switch, '
-                                             'then run bin/forge update --no-pull')
         check_old(root)
         _stop(host)
         with controller_lock(root):
@@ -90,6 +88,12 @@ def _alone(root):
         if error.code != 'migration_busy':
             raise
         raise StoreError('busy', f'Another command is changing this installation. Wait until it ends, {AGAIN}') from error
+
+
+def check_free(root):
+    """There is room for the new store. This only looks."""
+    if os.path.lexists(root / DIRECTORY) and not set_aside(root, look=True):
+        raise StoreError('store_exists', f'{root / DIRECTORY} is a new store that was in use before. Move it away, {AGAIN}')
 
 
 def check_old(root):
@@ -201,7 +205,8 @@ def back_up(root, backup):
 
 
 def verify(backup):
-    """The backup holds exactly the files it lists, each as it was recorded -> {path: checksum}."""
+    """The backup holds exactly the files it lists, each as it was recorded, and every secret
+    the old version needs -> {path: checksum}."""
     backup = Path(backup)
     found = {str(path.relative_to(backup)) for path in _tree(backup)}
     sums = json.loads((backup / CHECKSUMS).read_text()) if CHECKSUMS in found else {}
@@ -212,7 +217,33 @@ def verify(backup):
     for name, expected in sums.items():
         if checksum(backup / name) != expected:
             raise StoreError('backup_invalid', 'A file of the backup does not match its checksum')
+    missing = _needed(backup, [name for name in sums if name.endswith('/' + DATABASE)]) - set(sums)
+    if missing:
+        raise StoreError('secret_missing', 'The old store needs what is not there: ' + ', '.join(sorted(missing)))
     return sums
+
+
+def _needed(backup, databases):
+    """The secrets that the database of the backup refers to, as paths, and the one the operator UI needs.
+
+    A reference that the list of accounts does not know stands for itself, so it counts as missing.
+    """
+    if len(databases) != 1:
+        raise StoreError('backup_invalid', 'The backup must hold one database')
+    base = PurePosixPath(databases[0]).parents[1]
+    with closing(sqlite3.connect((backup / databases[0]).as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
+        files = {str(base / row[0]) for row in db.execute(
+            'SELECT credential_ref FROM configuration WHERE active=1 AND credential_ref IS NOT NULL '
+            'UNION SELECT credential_ref FROM operator_auth_configuration')}
+        settings = [row[0] for row in db.execute(
+            'SELECT settings_json FROM configuration WHERE active=1 UNION ALL SELECT settings_json FROM setup_instances')]
+    names = set(re.findall(r'"(FORGE_SETUP_[A-Z_]+)"', '\n'.join(settings)))
+    for account in (account for text in settings for account in json.loads(text).get('provider_pool') or ()):
+        names.update(filter(None, (account.get('provider_auth_file_env'), *(account.get('provider_environment') or ()))))
+    index = backup / 'credentials/index.json'
+    known = json.loads(index.read_text()) if index.is_file() else {}
+    known = {name: 'credentials/' + record['name'] for name, record in known.items()}
+    return {SECRET, *files, *known.values(), *(known.get(name, name) for name in names)}
 
 
 def restore(backup, root):

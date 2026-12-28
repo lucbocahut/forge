@@ -137,14 +137,14 @@ def undo_store_change(root):
 
 def switch_store(root, bind=None, assume_yes=False):
     """Move this installation to the new core. The old store is backed up before anything else happens, then only read."""
+    from .core.store import unused
     from .core.switch import switch
     from .store.migration.host import Host
-    done = switch(Host(root, SOURCE), services=[name + '.service' for name in host_update.SERVICES],
-                  update=lambda: update(root, bind, assume_yes))
-    if done:
-        backup, aside = done
-        if aside:
-            print('An earlier, interrupted switch left ' + str(aside) + '. It is not used.')
+    backup = switch(Host(root, SOURCE), services=[name + '.service' for name in host_update.SERVICES],
+                    update=lambda: update(root, bind, assume_yes))
+    for path in unused(root):
+        print('An interrupted switch left ' + str(path) + '. It is not used, and Forge does not remove it.')
+    if backup:
         print('The old store is unchanged, and a verified backup of it is in ' + str(backup) + '.')
     print('Forge uses its new store. To go back: bin/forge update --switch-back')
 
