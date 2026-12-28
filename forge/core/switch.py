@@ -1,8 +1,8 @@
 """Switch an installation from the old store to the new one, and back.
 
 The old store, its marker and its secrets are only read, until the way back ends
-the sign-ins in it. One rename selects the
-new store. Until then the old version starts as if nothing had happened, and
+the sign-ins in it. One rename selects the new store. Until then the old version
+starts as if nothing had happened, and
 after a kill at any point the same command finishes what it began.
 """
 from contextlib import closing, contextmanager
@@ -16,6 +16,7 @@ import sqlite3
 import subprocess
 import time
 
+from ..app_access import missing_permissions
 from ..factory.control import controller_lock
 from ..harnesses.accounts import owner
 from ..store import db as storage
@@ -45,6 +46,7 @@ def switch(host, *, services, update):
             return None
         check_old(root)
         check_free(root)
+        check_granted(root)
         _idle(host)
         try:
             _stop(host)
@@ -67,7 +69,8 @@ def switch_back(host):
 
     The new store is not opened, because it may be the reason to go back, and it
     stays on disk. All of it also happens when its marker is gone already, since
-    workers may still run. In the end everyone is signed out. The services stay stopped until the old version is checked out.
+    workers may still run. Everyone is signed out before the old store is selected.
+    The services stay stopped until the old version is checked out.
     """
     root = host.root
     with _alone(root):
@@ -76,13 +79,13 @@ def switch_back(host):
         with controller_lock(root):
             remove_workers(host)
             check_old(root)
+            try:
+                sign_out(root)  # First: once the old store is chosen, its earlier sign-ins would count again.
+            except (OSError, sqlite3.Error, StoreError) as error:
+                raise StoreError('still_signed_in', 'The earlier sign-ins of the old store could not be ended, so the store in use '
+                                                    'was not changed. Run the same command again before you start the old version') from error
             if os.path.lexists(root / 'state' / NEW):
                 deselect(root)
-            try:
-                sign_out(root)
-            except (OSError, sqlite3.Error, StoreError) as error:
-                raise StoreError('still_signed_in', 'The old store is in use again, but its earlier sign-ins could not be ended. '
-                                                    'Run the same command again before you start the old version') from error
 
 
 def sign_out(root):
@@ -110,6 +113,17 @@ def check_free(root):
     """There is room for the new store. This only looks."""
     if os.path.lexists(root / DIRECTORY) and not set_aside(root, look=True):
         raise StoreError('store_exists', f'{root / DIRECTORY} is a new store that was in use before. Move it away, {AGAIN}')
+
+
+def check_granted(root):
+    """The GitHub App had every permission this version needs when the old version last looked."""
+    with read_old(root) as (_, db):
+        rows = db.execute("SELECT role,details_json FROM access_role_observations WHERE scope='live'").fetchall()
+    seen = [(role, json.loads(details).get('permissions')) for role, details in rows]
+    missing = sorted({name for role, granted in seen if granted is not None for name in missing_permissions(role, granted)})
+    if missing:
+        raise StoreError('permission_missing', f"The GitHub App lacks {', '.join(missing)}, which this version needs. Nothing was changed. "
+                                               f'Grant it on GitHub, choose Refresh access in Settings, {AGAIN}')
 
 
 def check_old(root):

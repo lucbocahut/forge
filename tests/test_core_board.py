@@ -5,6 +5,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
+import forge.client_connections  # noqa: F401  Before a test puts something in place of OperatorAuth.
 from forge.core import work as operations
 from forge.core.board import board
 from forge.core.store import create

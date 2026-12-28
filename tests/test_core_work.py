@@ -7,8 +7,11 @@ import tempfile
 import unittest
 
 from forge.core import setup_issue, types as t, work
+from forge.core.board import board
 from forge.core.people import Actor
+from forge.core.recovery import after
 from forge.core.store import CoreStore
+from forge.core.types import WaitNext
 from forge.store.canonical import _json
 from forge.store.db import StoreError
 
@@ -76,8 +79,8 @@ class WorkTests(unittest.TestCase):
             self.sql(statement, *values)
 
     def propose(self, *numbers, **values):
-        return self.do(work.propose, repository_id=REPO, issues=[(n, f'Title {n}', f'Body {n}') for n in numbers or (1,)],
-                       **{**dict(goal='Alerts work', done_when=['An alert arrives'], risk='normal', needs=[],
+        return self.do(work.propose, issues=[(n, f'Title {n}', f'Body {n}') for n in numbers or (1,)],
+                       **{**dict(repository_id=REPO, goal='Alerts work', done_when=['An alert arrives'], risk='normal', needs=[],
                                  base_branch='main'), **values})
 
     def label(self, key, **values):
@@ -590,6 +593,40 @@ class WorkTests(unittest.TestCase):
         self.judged(key, 'd', vague)
         self.assertEqual(self.judged(key, 'c', vague)[0], 'ask')
         self.no_start('already_judged', key, SECURITY, 'two')
+
+    def test_a_repeat_that_fails_takes_nothing_back(self):
+        """A finished verdict stays while the same version is judged again."""
+        vague = replace(SAID['ask'], concern=t.Concern('', areas=('access',)))
+        key = self.built(self.approved())
+        self.judged(key, 'c', SAID['pass'], REVIEWER)
+        self.judged(key, 'c', SAID['pass'])
+        self.github(key)
+        self.judged(key, 'd', SAID['pass'], REVIEWER)
+        self.github(key)
+        self.judged(key, 'd', vague)
+        repeat = self.start(key, SECURITY, 'two')
+        self.assertFalse(self.record(repeat, 'security', verdict='pending'))
+        seen = self.snapshot()
+        self.assertEqual(work.standing(self.get(key), seen.checks)['security'].verdict, 'ask')
+        self.assertEqual(board(seen)['works'][0]['checks']['security'], 'ask')
+        available = t.Available((BUILDER, REVIEWER, SECURITY), ('one', 'two'))
+        self.assertEqual(after(self.get(key), seen.runs, seen.checks, available), WaitNext('worker'))
+        self.end(repeat, 'failed', fault='forge')
+        seen = self.snapshot()
+        self.assertEqual(after(self.get(key), seen.runs, seen.checks, available).template, SECURITY.name)
+        self.do(work.published, key, **self.publish(key, oid('a'), base_oid=oid('c')))
+        self.assertFalse(self.may_merge(key))
+        self.assertEqual(self.judged(key, 'd', SAID['pass'])[0], 'ask')  # A finished repeat does count.
+
+    def test_a_label_from_before_a_reset_does_not_count(self):
+        self.sql("INSERT INTO repositories VALUES(8,'owner/other',1)")
+        labeled = self.clock
+        self.do(work.reset)
+        for repository in (REPO, 8):
+            key = self.propose(repository, repository_id=repository)
+            known = dict(scope_hash=self.get(key).scope_hash, actor=WRITER, edited_at=None)
+            self.refused('edited_after_ready', work.approve, key, labeled_at=labeled, **known)
+            self.do(work.approve, key, labeled_at=self.clock + 1, **known)
 
     def test_changes_stay_for_that_commit(self):
         for template in (SECURITY, REVIEWER):

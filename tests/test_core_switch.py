@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+from forge.app_access import APP_PERMISSIONS, ROLE_PERMISSIONS
 from forge.core import store as core, switch
 from forge.credentials import Credentials
 from forge.harnesses.accounts import owner
@@ -186,6 +187,22 @@ class SwitchTests(unittest.TestCase):
         index.chmod(0o600)
         switch.restore(self.saved, self.copy)
 
+    def test_a_missing_permission_of_the_app_is_named_before_anything_stops(self):
+        def observed(**permissions):
+            Settings(self.root).save_observation({'observed_at': 1, 'roles': {role: {
+                'status': 'ok', 'observed_at': 1, 'permissions': {**APP_PERMISSIONS, **permissions}} for role in ROLE_PERMISSIONS}})
+            self.before = rehearse_switch.checksums(self.root)
+        observed(actions='none')
+        with self.assertRaisesRegex(StoreError, 'lacks actions: read') as caught:
+            self.switch()
+        self.assertEqual(caught.exception.code, 'permission_missing')
+        self.assertEqual(self.host.calls, [])
+        self.assertFalse((self.root / 'backups').exists())
+        self.assert_old()
+        observed()
+        self.switch()
+        self.assertEqual(self.host.running, ['started on sqlite-v2'])
+
     def test_running_work_blocks_it(self):
         with patch.object(switch.Upgrade, 'blockers', return_value=['uncleaned_jobs']):
             self.refused('jobs_running', self.switch)
@@ -217,7 +234,7 @@ class SwitchTests(unittest.TestCase):
     def kill_everywhere(self, run, after):
         """Kill the process before each step of `run` in turn, call `after` each time -> the number of steps."""
         steps = [(os, 'rename'), (os, 'link'), (shutil, 'rmtree'), (core.storage, '_new_file'), (core.storage, '_fsync_directory'),
-                 (Path, 'unlink'), (self.host, 'command')]
+                 (Path, 'unlink'), (self.host, 'command'), (switch, 'sign_out'), (switch, 'deselect')]
         for killed_at in range(500):
             left, dead = [killed_at], []
 
@@ -305,12 +322,12 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual((self.host.running, self.host.docker), ([], self.foreign))
         self.assert_old()
 
-    def sign_in(self):
+    def sign_in(self, name='s'):
         """An operator session and a client connection in the store in use."""
         with runtime.required(self.root).write() as db:
-            db.execute("INSERT INTO operator_sessions(id,operator_id,token_hash,authorization_epoch,created_at,expires_at) VALUES('s','42','s',1,1,4102444800)")
+            db.execute("INSERT INTO operator_sessions(id,operator_id,token_hash,authorization_epoch,created_at,expires_at) VALUES(?,'42',?,1,1,4102444800)", (name, name))
             db.execute("INSERT INTO client_connections(id,operator_id,token_hash,client_name,authorization_epoch,scopes_json,created_at,expires_at) "
-                       "VALUES('c','42','c','laptop',1,'[]',1,4102444800)")
+                       "VALUES(?,'42',?,'laptop',1,'[]',1,4102444800)", (name, name))
 
     def test_the_way_back_signs_everyone_out_and_changes_nothing_else(self):
         self.sign_in()
@@ -320,13 +337,33 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(rehearse_switch.checksums(self.root), files)
         with patch.object(switch, 'sign_out', side_effect=sqlite3.OperationalError('disk I/O error')):
             self.refused('still_signed_in', switch.switch_back, self.host)
-        self.assertEqual(runtime.required(self.root).root, self.old.root)  # The way back itself stays.
+        self.assertTrue(runtime.required(self.root).core)  # Nobody can use the old store before they are signed out.
         self.assertEqual((self.host.running, rehearse_switch.signed_in(self.root)), ([], 2))
         switch.switch_back(self.host)
         self.assertEqual(rehearse_switch.signed_in(self.root), 0)
         self.assertEqual(rehearse_switch.contents(self.root), before)
         after = rehearse_switch.checksums(self.root)
         self.assertEqual({name for name in files if after[name] != files[name]}, {'sqlite/state/forge.sqlite3'})
+
+    def test_a_killed_way_back_never_chooses_the_old_store_with_its_sign_ins(self):
+        seen = set()
+
+        def begin():
+            self.sign_in(core.dated('person'))
+            self.switch()
+
+        def after():
+            chosen, left = runtime.required(self.root).core, rehearse_switch.signed_in(self.root)
+            seen.add((chosen, left))
+            self.assertTrue(chosen or not left)
+            switch.switch_back(self.host)
+            self.assertEqual((runtime.required(self.root).core, rehearse_switch.signed_in(self.root)), (False, 0))
+            (self.root / 'sqlite-v2').rename(self.root / core.dated('used'))
+            begin()
+
+        begin()
+        self.kill_everywhere(lambda: switch.switch_back(self.host), after)
+        self.assertEqual(seen, {(True, 2), (True, 0), (False, 0)})
 
     def test_a_damaged_old_store_stops_the_way_back(self):
         self.switch()
