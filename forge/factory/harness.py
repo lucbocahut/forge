@@ -281,10 +281,16 @@ def export_child(note, directory, inputs, git, *, result_path=Path('/work/result
     template = 'template' in note
     if not isinstance(report, dict) or report.get('outcome') not in {'pass', 'needs_human_verification', 'done'}:
         return True
+    if template and (not isinstance(report.get('change'), dict) or not isinstance(report['change'].get('commit'), str)):
+        return False  # As above: retained as it is.
     try:
         head = git('-C', str(directory), 'rev-parse', 'HEAD').stdout.strip()
         if (report['change']['commit'] if template else report.get('output_commit')) != head:
             raise PreparationError('Task result does not name its checkout head')
+        if template:
+            if head == note['input_oid']:
+                raise PreparationError('The worker changed nothing')
+            git('-C', str(directory), 'merge-base', '--is-ancestor', note['input_oid'], head)
         base = note['input_manifest']['base_oid']
         git('-C', str(directory), 'merge-base', '--is-ancestor', base, head)
         for output in inputs:
