@@ -29,7 +29,7 @@ def validate_prefix(store, db):
     legacy = baseline_rebase.legacy(rows)
     if not legacy:
         if not rows or len(rows) > len(migrations):
-            raise storage.StoreError('schema_newer' if rows else 'schema_incomplete', 'Cannot upgrade this schema')
+            raise storage.StoreError(*(('schema_newer', storage.NEWER) if rows else ('schema_incomplete', 'Cannot upgrade this schema')))
         if rows != [(version, checksum) for version, checksum, _ in migrations[:len(rows)]]:
             raise storage.StoreError('schema_checksum', 'Applied migration checksums do not match this release')
     metadata = dict(db.execute("SELECT key,value FROM store_metadata WHERE key IN ('instance_id','schema_version')"))

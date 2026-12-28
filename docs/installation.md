@@ -266,6 +266,31 @@ To go back, run `bin/forge update --switch-back`, check out the version from bef
 and run `bin/forge update --no-pull`. This works without the new store. It removes
 the workers of this installation and leaves the new store on disk, unused.
 
+### When a later version changes the new store
+
+`bin/forge update` does it. While a worker runs it refuses and changes nothing: turn
+Forge off in Settings, wait until no worker is left, and run it again. It then stops
+the services, saves a verified copy of the database in `backups/`, changes the store in
+one transaction, and starts the services. After any interruption, run the same command
+again. An older version refuses a store that a newer one changed.
+
+The command prints the place of the backup. To go back from such a change, turn Forge
+off, wait until no worker is left, and do this by hand. `STORE-BACKUP` is the folder
+that the update named. Everything Forge did or you entered since the change is then
+only in `sqlite-v2-changed`, also what it already did on GitHub.
+
+```sh
+systemctl --user stop forge-supervisor forge-ui forge-status forge-registry forge-mirror
+cd ~/.local/share/forge
+mv sqlite-v2 sqlite-v2-changed
+cp -Rp sqlite-v2-changed sqlite-v2
+rm sqlite-v2/state/forge.sqlite3*
+install -m 600 backups/STORE-BACKUP/forge.sqlite3 sqlite-v2/state/forge.sqlite3
+cd -
+git checkout VERSION-FROM-BEFORE
+bin/forge update --no-pull
+```
+
 ## Resume or reconnect
 
 The default private runtime is `~/.local/share/forge`. Use `--root` consistently
