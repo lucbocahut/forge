@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from forge.core import setup_issue, types as t, work
+from forge.core.people import Actor
 from forge.core.store import CoreStore
 from forge.store.canonical import _json
 from forge.store.db import StoreError
@@ -15,6 +16,8 @@ BUILDER = t.Template('builder', 'Build it.', (), 'write', 'packages', (), (), 'a
 REVIEWER = t.Template('reviewer', 'Judge it.', (), 'read', 'packages', (), (), 'other', 20, 'verdict', 'h2')
 SECURITY = replace(REVIEWER, name='security', returns='security')
 PLANNER = replace(REVIEWER, name='planner', returns='plan', model='any')
+OPERATOR = Actor('octo', 'operator')
+WRITER = Actor('octo', 'github', 'User', 'write')
 DONE = t.Result('done', 'Finished.')
 
 
@@ -73,8 +76,7 @@ class WorkTests(unittest.TestCase):
                                  base_branch='main'), **values})
 
     def label(self, key, **values):
-        return dict(scope_hash=self.get(key).scope_hash, person='octo', person_type='User', permission='write',
-                    labeled_at=20, edited_at=10, **values)
+        return dict(scope_hash=self.get(key).scope_hash, actor=WRITER, labeled_at=20, edited_at=10, **values)
 
     def approved(self, *numbers, **values):
         key = self.propose(*numbers, **values)
@@ -142,8 +144,8 @@ class WorkTests(unittest.TestCase):
         return self.do(work.ask, key, question(*actions, **values), version=self.get(key).version)
 
     def merge(self, key, person_type='User', **values):
-        return self.do(work.merged, key, **{**dict(pull_number=5, head_oid=oid('a'), merge_oid=oid('e'), person='octo',
-                                                   person_type=person_type), **values})
+        return self.do(work.merged, key, **{**dict(pull_number=5, head_oid=oid('a'), merge_oid=oid('e'),
+                                                   actor=Actor('octo', 'github', person_type)), **values})
 
     def moves(self, key):
         return self.sql('SELECT from_state,to_state FROM moves WHERE work_id=? ORDER BY sequence', key)
@@ -169,8 +171,8 @@ class WorkTests(unittest.TestCase):
     def test_only_a_person_with_write_access_approves(self):
         key = self.propose()
         label = self.label(key)
-        for wrong in (dict(person_type='Bot'), dict(permission='read'), dict(person='')):
-            self.refused('not_a_person', work.approve, key, **{**label, **wrong})
+        for wrong in (dict(type='Bot'), dict(permission='read'), dict(login='')):
+            self.refused('not_a_person', work.approve, key, **{**label, 'actor': replace(WRITER, **wrong)})
         self.refused('edited_after_ready', work.approve, key, **{**label, 'edited_at': 20})
         self.refused('stale', work.approve, key, **{**label, 'scope_hash': '0' * 64})
         self.refused('not_approved', work.start_run, key, version=1, template=BUILDER, provider='one', model=None,
@@ -270,7 +272,7 @@ class WorkTests(unittest.TestCase):
             self.start(key)
         self.assertEqual(caught.exception.code, 'minutes_used_up')
         self.ask(key, 'more_minutes', 'drop', value=300)
-        self.do(work.answer, key, ask_id=self.get(key).ask.id, answer_id='more_minutes', person='octo')
+        self.do(work.answer, key, ask_id=self.get(key).ask.id, answer_id='more_minutes', actor=OPERATOR)
         self.assertEqual(self.start(key).minutes_reserved, 60)
         self.illegal('UPDATE works SET minutes_used=0')
 
@@ -362,12 +364,12 @@ class WorkTests(unittest.TestCase):
         key = self.approved()
         first = self.ask(key)
         second = self.ask(key)
-        self.refused('question_stale', work.answer, key, ask_id=first, answer_id='resume', person='octo')
-        self.refused('answer_unknown', work.answer, key, ask_id=second, answer_id='other', person='octo')
-        self.refused('not_a_person', work.answer, key, ask_id=second, answer_id='resume', person='')
-        self.do(work.answer, key, ask_id=second, answer_id='resume', person='octo')
+        self.refused('question_stale', work.answer, key, ask_id=first, answer_id='resume', actor=OPERATOR)
+        self.refused('answer_unknown', work.answer, key, ask_id=second, answer_id='other', actor=OPERATOR)
+        self.refused('not_a_person', work.answer, key, ask_id=second, answer_id='resume', actor=Actor('app', 'github', 'Bot', 'admin'))
+        self.do(work.answer, key, ask_id=second, answer_id='resume', actor=OPERATOR)
         self.assertEqual(self.get(key).state, 'planned')
-        self.refused('question_stale', work.answer, key, ask_id=second, answer_id='resume', person='octo')
+        self.refused('question_stale', work.answer, key, ask_id=second, answer_id='resume', actor=OPERATOR)
 
     def test_a_yes_to_a_risk_counts_for_that_commit_only(self):
         key = self.built(self.approved())
@@ -378,7 +380,7 @@ class WorkTests(unittest.TestCase):
         self.judge(key, 'security', 'ask')
         self.assertFalse(self.may_merge(key))
         self.ask(key, 'accept_risk', 'drop')
-        self.do(work.answer, key, ask_id=self.get(key).ask.id, answer_id='accept_risk', person='octo')
+        self.do(work.answer, key, ask_id=self.get(key).ask.id, answer_id='accept_risk', actor=OPERATOR)
         self.assertTrue(self.may_merge(key))
         self.judge(key, 'security', 'changes')  # A later Run still speaks louder.
         self.assertFalse(self.may_merge(key))
@@ -389,11 +391,11 @@ class WorkTests(unittest.TestCase):
         key = self.approved()
         self.end(self.start(key, counts='builds'), 'failed')
         self.ask(key, 'retry', 'drop')
-        self.do(work.answer, key, ask_id=self.get(key).ask.id, answer_id='retry', person='octo')
+        self.do(work.answer, key, ask_id=self.get(key).ask.id, answer_id='retry', actor=OPERATOR)
         self.assertEqual((self.get(key).builds_used, self.get(key).minutes_used), (0, 5))
         old = self.get(key).scope_hash
         self.ask(key, 'allow_access', 'drop', value=['mac'])
-        self.do(work.answer, key, ask_id=self.get(key).ask.id, answer_id='allow_access', person='octo')
+        self.do(work.answer, key, ask_id=self.get(key).ask.id, answer_id='allow_access', actor=OPERATOR)
         item = self.get(key)
         self.assertTrue(item.approved and item.scope_hash != old and 'mac' in item.required)
 
@@ -412,9 +414,9 @@ class WorkTests(unittest.TestCase):
         self.edit(2, 'Third')
         self.assertFalse(work.question_current(self.get(key)))
         for choice in ('use_new_text', 'keep_text'):
-            self.refused('question_stale', work.answer, key, ask_id=first, answer_id=choice, person='octo')
+            self.refused('question_stale', work.answer, key, ask_id=first, answer_id=choice, actor=OPERATOR)
         again = self.ask(key, 'use_new_text', 'keep_text')
-        self.do(work.answer, key, ask_id=again, answer_id='use_new_text', person='octo')
+        self.do(work.answer, key, ask_id=again, answer_id='use_new_text', actor=OPERATOR)
         item = self.get(key)
         self.assertEqual((item.state, item.issues[1].body, item.approval.source, item.approved),
                          ('building', 'Third', 'board', True))
@@ -424,7 +426,7 @@ class WorkTests(unittest.TestCase):
         key = self.ready_to_merge()
         self.edit(1, 'Second')
         self.assertFalse(self.may_merge(key))
-        self.do(work.answer, key, ask_id=self.ask(key, 'use_new_text', 'keep_text'), answer_id='keep_text', person='octo')
+        self.do(work.answer, key, ask_id=self.ask(key, 'use_new_text', 'keep_text'), answer_id='keep_text', actor=OPERATOR)
         self.assertTrue(self.may_merge(key))
         self.edit(1, 'Third')
         self.assertFalse(self.may_merge(key))
@@ -488,9 +490,9 @@ class WorkTests(unittest.TestCase):
         for state in ('building', 'checking', 'waiting'):
             with self.subTest(state):
                 key = self.in_state(state)
-                for wrong in (dict(pull_number=6), dict(pull_number=None), dict(merge_oid=None), dict(person='')):
+                for wrong in (dict(pull_number=6), dict(pull_number=None), dict(merge_oid=None), dict(actor=replace(WRITER, login=''))):
                     self.refused('not_merged', work.merged, key, **{**dict(
-                        pull_number=5, head_oid=oid('a'), merge_oid=oid('e'), person='octo', person_type='User'), **wrong})
+                        pull_number=5, head_oid=oid('a'), merge_oid=oid('e'), actor=WRITER), **wrong})
                 self.assertTrue(self.merge(key, head_oid=oid('f')))
                 item = self.get(key)
                 self.assertEqual((item.outcome, item.ask), ('merged', None))
@@ -499,8 +501,7 @@ class WorkTests(unittest.TestCase):
                 self.assertEqual(self.sql("SELECT merge_oid FROM works WHERE id=?", key), [(oid('e'),)])
                 self.assertEqual(self.sql("SELECT COUNT(*) FROM runs WHERE state!='ended'"), [(0,)])
                 self.assertEqual(self.sql('SELECT COUNT(*) FROM effects'), [(0,)])
-        self.refused('finished', work.merged, key, pull_number=5, head_oid=oid('a'), merge_oid=oid('e'), person='octo',
-                     person_type='User')
+        self.refused('finished', work.merged, key, pull_number=5, head_oid=oid('a'), merge_oid=oid('e'), actor=WRITER)
 
     def test_a_bot_merge_without_our_intent_is_a_problem(self):
         for state in ('building', 'checking', 'waiting'):
@@ -571,7 +572,7 @@ class WorkTests(unittest.TestCase):
         self.judge('w', 'security')
         self.assertFalse(self.may_merge('w'))
         self.ask('w')
-        self.do(work.answer, 'w', ask_id=self.get('w').ask.id, answer_id='resume', person='octo')
+        self.do(work.answer, 'w', ask_id=self.get('w').ask.id, answer_id='resume', actor=OPERATOR)
         self.assertEqual(self.get('w').state, 'checking')
 
 
