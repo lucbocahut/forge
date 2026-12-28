@@ -1066,6 +1066,31 @@ class WorkTests(unittest.TestCase):
         item = self.get(key)
         self.assertEqual((item.needs, item.scope_hash, item.approval), (before.needs, before.scope_hash, before.approval))
 
+    def test_a_refused_risk_asks_for_a_build_on_any_base(self):
+        key = self.built(self.approved())
+        self.judged(key, 'c', SAID['ask'])
+        asked = replace(question('retry', 'accept_risk'), kind='risk', subject='check:security:' + oid('a'))
+        shown = self.do(work.ask, key, asked, version=self.get(key).version)
+        self.do(work.answer, key, ask_id=shown, answer_id='retry', actor=OPERATOR)
+        self.assertEqual(self.judged(key, 'd', SAID['pass'])[0], 'ask')  # The base moved before the build.
+        self.start(key)
+        self.assertEqual(self.get(key).builds_used, 1)
+
+    def test_clearing_a_question_is_about_the_run_of_this_scope(self):
+        key = self.approved()
+        stuck = self.start(key)
+        self.end(stuck, 'blocked', result=t.Result('blocked', 'Stuck.', missing=(t.Missing('answer', 'Which?', ''),)))
+        self.edit(1, 'Second')
+        self.answer(key, 'use_new_text')
+        self.end(self.start(key), output_oid=oid('9'))
+        self.edit(1, 'Body 1')  # Back to the first text, and so to the first scope.
+        self.answer(key, 'use_new_text')
+        self.assertEqual(self.get(key).scope_hash, stuck.scope_hash)
+        self.do(work.set_problem, key, version=self.get(key).version, key='asks:builder', text='It asks.')
+        self.do(work.clear_problem, 'asks:builder')
+        self.assertEqual(self.get(key).decisions[-1].subject, 'run:' + stuck.id)
+        self.start(key)
+
     def test_clearing_any_other_problem_decides_nothing(self):
         key = self.approved()
         self.end(self.start(key), 'failed', fault='forge')
