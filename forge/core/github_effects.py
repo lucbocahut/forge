@@ -284,6 +284,8 @@ class GitHubEffects:
                 work = works.get(db, work_id)
                 if work.pull_number and not owned(db, work):
                     return  # Not a pull request of Forge.
+                if work.state == 'finished' and self.clock() - work.moved_at > STATUS_SECONDS:
+                    return  # Read under the lock: `drained` does not count it any more.
             item = dict(repo=work.repository, repo_id=work.repository_id)
             newest = {self._subject(row): row['id'] for row in rows}
             for row in rows:
@@ -347,17 +349,22 @@ class GitHubEffects:
             known = db.execute('SELECT remote_id FROM comments WHERE work_id=?', (work.id,)).fetchone()[0]
             if mine is None and known is None and sent_at is not None and asked_at < sent_at + COMMENT_SECONDS:
                 return
-            claimed = works.claim_status(db, work.id, found=mine and mine['id'], now=self.clock())
+            claimed = self._claim_text(db, work, mine and mine['id'])
             if claimed is None:
                 return
-        # Saving that took time. What anyone can read now gets the text for everyone.
-        if claimed[1] != render(True) and self._public(item):
-            with self.store.write() as db:  # The first text never left.
-                works.show_status(db, work.id, body=render(True), now=self.clock())
-                claimed = works.claim_status(db, work.id, found=claimed[2], now=self.clock())
-        revision, text, known = claimed
-        with self.store.read_snapshot() as db:
-            effect_id = db.execute('SELECT id FROM effects WHERE key=?', (f'status:{work.id}:{revision}',)).fetchone()[0]
+        everyone = render(True)
+        # Saving that took time. What anyone can read now gets the text for everyone. Nothing comes between this read and the request.
+        if claimed[1] != everyone and self._public(item):
+            try:
+                with self.store.write() as db:
+                    writable(db)
+                    admit(db, begun=True, repository_id=work.repository_id)
+                    works.show_status(db, work.id, body=everyone, now=self.clock())
+                    claimed = self._claim_text(db, work, claimed[2])
+            except Paused:
+                self._settle(claimed[3], 'uncertain')  # Nothing left, and nobody is sending it now.
+                raise
+        revision, text, known, effect_id = claimed
         body = text + '\n\n' + marker
         with self._unclear(effect_id):
             if known is None:
@@ -369,6 +376,11 @@ class GitHubEffects:
                 raise GitHubUnavailable('The comment is not there yet')
         with self.store.write() as db:
             works.status_shown(db, work.id, revision=revision, remote_id=mine['id'], now=self.clock())
+
+    def _claim_text(self, db, work, found):
+        """(revision, text, comment id, effect id), or None when GitHub already shows it."""
+        claimed = works.claim_status(db, work.id, found=found, now=self.clock())
+        return claimed and (*claimed, db.execute('SELECT id FROM effects WHERE key=?', (f'status:{work.id}:{claimed[0]}',)).fetchone()[0])
 
     def find_comment(self, work, item):
         """(Forge's comment about this Work or None, its marker)."""
@@ -520,7 +532,7 @@ class GitHubEffects:
 
     def _summary(self, work, item, key):
         with self.store.read_snapshot() as db:
-            admit(db)  # Whoever pauses waits for the lock before it counts as drained.
+            admit(db, repository_id=work.repository_id)  # Whoever pauses waits for the lock before it counts as drained.
         self.github.check(item, 'controller', {'head': work.head_oid, 'pr': work.pull_number}, key, 'success',
                           'Every required check passed for this exact version.')
 

@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 
 from forge.core import work as works
-from forge.core.github_effects import announce, owned
+from forge.core.github_effects import STATUS_SECONDS, Paused, announce, owned
 from forge.core.types import RunNext, WaitNext
 from forge.factory.github import GitHubUnavailable
 from forge.publication_artifacts import PublicationClaim
@@ -234,6 +234,48 @@ class AnnounceTests(CoreCase):
         self.assertNotIn('SECRET', str(self.hub.writes))
         self.assertEqual(self.sql("SELECT status FROM effects WHERE kind='comment' ORDER BY rowid"), [('refused',), ('confirmed',)])
 
+    def test_a_switch_off_while_the_visibility_is_read_again_stops_the_public_text_too(self):
+        for stop in (lambda: self.sql('UPDATE repositories SET enabled=0'), lambda: self.engine.set_mode('paused')):
+            with self.subTest(stop):
+                self.setUp()
+                self.approve()
+                texts = {True: 'For everyone', False: 'SECRET'}
+                self.announce(texts[False])
+                reads = []
+
+                def public(item):
+                    reads.append(1)
+                    if len(reads) == 2:
+                        stop()
+                    return len(reads) == 2
+                with mock.patch.object(self.effects, '_public', public), self.assertRaises(Paused):
+                    self.effects.flush(self.work().id, texts.get)
+                self.assertEqual((len(reads), self.hub.writes), (2, []))
+                self.assertEqual(self.sql("SELECT status FROM effects WHERE kind='comment'"), [('uncertain',)])  # It holds up no drain.
+
+    def test_the_visibility_is_the_last_thing_read_before_a_private_text_leaves(self):
+        self.approve()
+        self.announce('SECRET')
+        seen = []
+        self.hub.on_call = lambda method, path: seen.append((method, path))
+        for name in ('read_snapshot', 'write'):
+            real = getattr(self.store, name)
+            self.enterContext(mock.patch.object(self.store, name, lambda real=real: seen.append('store') or real()))
+        self.effects.flush(self.work().id, {True: 'For everyone', False: 'SECRET'}.get)
+        sent = next(i for i, call in enumerate(seen) if call[0] == 'POST')
+        self.assertEqual(seen[sent - 1], ('GET', ''))
+
+    def test_nothing_is_sent_about_a_work_that_ended_a_day_ago(self):
+        """The time is read under the lock, so nothing leaves after drained() did not count it any more."""
+        self.approve()
+        self.announce('First')
+        self.do(works.drop, self.work().id, version=self.work().version, why='No', now=self.now)
+        self.now += STATUS_SECONDS + 1
+        self.engine.set_mode('draining')
+        self.assertTrue(self.engine.drained())
+        self.flush()
+        self.assertEqual(self.hub.writes, [])
+
     def test_nothing_is_written_about_a_pull_request_forge_did_not_open(self):
         self.published()
         self.judge('reviewer')
@@ -326,6 +368,15 @@ class MergeTests(CoreCase):
         edit = lambda: self.do(works.observe_issue, 1, 1, title='Add alerts', body='No.', closed=False, now=self.now)
         self.assertEqual(self.merge(edit), 'changed')
         self.assertEqual(self.hub.count('/merge'), 0)
+
+    def test_no_summary_is_sent_where_forge_was_switched_off_during_the_refresh(self):
+        self.judged()
+        off = lambda: self.sql('UPDATE repositories SET enabled=0') or None
+        for send in (lambda: self.merge(off), lambda: self.effects.summarize(self.work().id, lambda: off() is None)):
+            self.sql('UPDATE repositories SET enabled=1')
+            with self.assertRaises(Paused):
+                send()
+        self.assertEqual(self.hub.checks, [])
 
     def test_26_a_success_code_is_not_a_merge(self):
         self.judged()
