@@ -57,8 +57,8 @@ class Concern:
     an answer does. A concern never turns `changes` into a pass.
     """
     about: str
-    question: str
     details: str = ''
+    areas: tuple = ()    # Set by code from the risks answered yes: keys of forms.RISK_QUESTIONS.
 
 
 @dataclass(frozen=True)

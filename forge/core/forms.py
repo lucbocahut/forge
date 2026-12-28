@@ -3,26 +3,35 @@ import json
 import re
 
 from ..harnesses.schema import schema_check
+from .plain import technical
 from .types import MISSING, RISKS, Concern, Finding, Missing, Result
 
 # A yes to any of these asks a person, whatever else the worker says. Owned by
-# code, so no template can drop one. Name: (question to the worker, words for the person).
+# code, so no template can drop one. Area: what the worker answers yes or no to.
 RISK_AREAS = {
-    'access': ('Loosens who can access or do something?', 'loosens who can access or do something'),
-    'sensitive_data': ('Changes how secrets, personal data or payments are handled?',
-                       'changes how secrets, personal data or payments are handled'),
-    'new_destination': ('Sends data somewhere new?', 'sends data somewhere new'),
-    'network': ('Opens or widens network exposure?', 'opens it up more to the network'),
-    'dependencies': ('Adds a dependency or changes where one comes from?',
-                     'adds outside code or changes where it comes from'),
-    'permissions': ('Changes CI, deployment or sandbox permissions?',
-                    'changes what the automated build, release or sandbox may do'),
-    'deletion': ('Changes how stored data is deleted or irreversibly altered?', 'changes how stored data is deleted'),
+    'access': 'Loosens who can access or do something?',
+    'sensitive_data': 'Changes how secrets, personal data or payments are handled?',
+    'new_destination': 'Sends data somewhere new?',
+    'network': 'Opens or widens network exposure?',
+    'dependencies': 'Adds a dependency or changes where one comes from?',
+    'permissions': 'Changes CI, deployment or sandbox permissions?',
+    'deletion': 'Changes how stored data is deleted or irreversibly altered?',
 }
+# What the person is asked for each area. Yes always means allow.
+RISK_QUESTIONS = {
+    'access': 'This change lets more people see or do something. Allow it?',
+    'sensitive_data': 'This change handles secrets, personal data or payments in a new way. Allow it?',
+    'new_destination': 'This change sends data to a new place. Allow it?',
+    'network': 'This change makes more of the system reachable from outside. Allow it?',
+    'dependencies': 'This change adds code from others, or gets it from a new place. Allow it?',
+    'permissions': 'This change alters what automatic builds and releases may do. Allow it?',
+    'deletion': 'This change alters how saved data is deleted or overwritten. Allow it?',
+}
+# A tool or service, such as postgres or sqlite>=3.51.3. Bounded: a worker writes these too.
+REQUIREMENT = re.compile(r'([a-z][a-z0-9_-]{0,63})(?:>=([0-9]{1,9}(?:\.[0-9]{1,9}){0,5}))?\Z')
+MAX_DIFFERENCE = 120
 MAX_BYTES = 65536
 SHA = re.compile(r'[0-9a-f]{40}(?:[0-9a-f]{24})?\Z')
-# What a question may not contain outside its details: code marks, commit ids, issue numbers, paths.
-TECHNICAL = re.compile(r'[`{}]|#\d|\b(?=[0-9a-f]*\d)[0-9a-f]{7,64}\b|\w*/[\w.-]+/|/\w+\.\w+|\b[\w-]+\.(?:py|[cm]?[jt]sx?|json|ya?ml|toml|sql|sh|vue|swift)\b')
 
 
 class FormError(ValueError):
@@ -49,9 +58,12 @@ def _optional(spec):
     return {'anyOf': [{'type': 'null'}, spec]}
 
 
-def _payload(returns):
+def _payload(returns, work):
     if returns == 'change':
         return _obj(commit=_text('git rev-parse HEAD'))
+    if returns == 'plan' and work is not None:
+        return _obj(difference=_text('What the new text changes: one everyday sentence, at most 120 characters, '
+                                     'with the title of the request in it'))
     if returns == 'plan':
         return _obj(works=_list(_obj(issues=_list({'type': 'integer'}), goal=_text(), done_when=_list(_text()), risk=_enum(*RISKS),
                                      needs=_list(_text(), 'Beyond a normal Linux toolchain: postgres, redis, mongodb, mac, '
@@ -61,14 +73,17 @@ def _payload(returns):
                                   'What must change. Empty for pass.'))
     if returns == 'security':
         verdict['risks'] = {**_obj(**{name: {'type': 'boolean', 'description': question}
-                                      for name, (question, _) in RISK_AREAS.items()}), 'description': 'Yes when unsure.'}
-        verdict['concern'] = {**_optional(_obj(about=_text(), question=_text('Yes or no, at most 160 characters'), details=_text())),
-                              'description': 'For any yes: what a person without technical knowledge should decide.'}
+                                      for name, question in RISK_AREAS.items()}), 'description': 'Yes when unsure.'}
+        verdict['concern'] = {**_optional(_obj(about=_text('One sentence, at most 200 characters'), details=_text())),
+                              'description': 'For any yes: explain it to a person without technical knowledge.'}
     return _obj(**verdict)
 
 
-def schema(template):
-    """Root object, every field required: the subset both providers' structured output accepts."""
+def schema(template, work=None):
+    """A planner on a Work says what changed in its requests; without one it plans.
+
+    Root object, every field required: the subset both providers' structured output accepts.
+    """
     return _obj(
         outcome={**_enum('done', 'blocked', 'failed'),
                  'description': 'blocked: something the job needs is not here. List it in missing; do not work around it.'},
@@ -76,7 +91,7 @@ def schema(template):
         missing=_list(_obj(kind=_enum(*MISSING), name=_text('Such as sqlite>=3.51.3, or the question to answer'), why=_text()),
                       'Only when blocked'),
         why={**_optional(_text()), 'description': 'Only when failed'},
-        **{template.returns: {**_optional(_payload(template.returns)), 'description': 'Only when done'}})
+        **{template.returns: {**_optional(_payload(template.returns, work)), 'description': 'Only when done'}})
 
 
 def _need(condition, message):
@@ -93,23 +108,32 @@ def _filled(value):
 
 
 def _concern(risks, words):
-    """Code decides that a person is asked. The worker's words are used only when a person can read them."""
-    areas = [phrase for name, (_, phrase) in RISK_AREAS.items() if risks[name]]
+    """Code decides that a person is asked. The worker explains; it never writes the question."""
+    areas = tuple(name for name in RISK_AREAS if risks[name])
     if not areas and words is None:
         return None
-    words = words or dict(about='', question='', details='')
-    details = [words['details'], *(f'This change {phrase}.' for phrase in areas)]
-    about, question = words['about'].strip(), words['question'].strip()
-    if not (about and question and len(about) <= 200 and len(question) <= 160 and not TECHNICAL.search(about + '\n' + question)):
-        details = [about, question, *details]
-        about = f'This change {areas[0]}.' if areas else 'The security check wants a person to look at this change.'
-        question = 'Is that all right?'
-    return Concern(about, question, '\n'.join(part for part in details if part.strip()))
+    about, details = (words['about'].strip(), words['details']) if words else ('', '')
+    if not about or len(about) > 200 or technical(about):
+        details = about + '\n' + details
+        about = (RISK_QUESTIONS[areas[0]].removesuffix(' Allow it?') if areas
+                 else 'The security check wants a person to look at this change.')
+    details = [details.strip(), *(RISK_QUESTIONS[name].removesuffix(' Allow it?') for name in areas)]
+    return Concern(about, '\n'.join(filter(None, details)), areas)
 
 
-def validate(raw, template):
+def _difference(text, work):
+    """One sentence a person can read, naming a changed request by its old or new title."""
+    text = text.strip()
+    titles = [title.casefold() for issue in work.issues if issue.changed for title in (issue.title, issue.latest_title) if title.strip()]
+    _need(len(text) <= MAX_DIFFERENCE and re.fullmatch(r'(?:[^.!?]|[.!?](?!\s|\Z))+\.', text) and not technical(text),
+          'A difference is one short everyday sentence')
+    _need(any(title in text.casefold() for title in titles), 'A difference names the request by its title')
+    return text
+
+
+def validate(raw, template, work=None):
     try:
-        schema_check(raw, schema(template))
+        schema_check(raw, schema(template, work))
         size = len(json.dumps(raw))
     except (ValueError, TypeError) as error:
         raise FormError('The result does not fit its form') from error
@@ -126,9 +150,12 @@ def validate(raw, template):
     if template.returns == 'change':
         _need(SHA.match(payload['commit']), 'A change names its exact commit')
         return Result(**result, commit=payload['commit'])
+    if template.returns == 'plan' and work is not None:
+        return Result(**result, difference=_difference(payload['difference'], work))
     if template.returns == 'plan':
         numbers = [number for work in payload['works'] for number in work['issues']]
         _need(_filled(payload) and all(w['issues'] and w['done_when'] for w in payload['works']), 'A planned work has an empty part')
+        _need(all(REQUIREMENT.match(need) for w in payload['works'] for need in w['needs']), 'A need is a tool or service')
         _need(len(set(numbers)) == len(numbers) and all(n > 0 for n in numbers), 'An issue belongs to one planned work')
         return Result(**result, works=tuple(payload['works']))
     _need((payload['verdict'] == 'changes') == bool(payload['findings']) and _filled(payload['findings']),
