@@ -14,6 +14,8 @@ def board(snapshot):
 def _work(work, snapshot):
     page = 'https://github.com/' + work.repository
     runs = [run for run in snapshot.runs if run.work_id == work.id]
+    # The store counts all runs of a Work; people count builds and reviews apart.
+    nth = {run.id: sum(other.template == run.template and other.ordinal <= run.ordinal for other in runs) for run in runs}
     live = next((run for run in runs if run.state != 'ended'), None)
     return {
         'id': work.id,
@@ -23,8 +25,8 @@ def _work(work, snapshot):
         'approved': work.approval.source if work.approved else None,
         'issues': [{'number': issue.number, 'title': issue.title, 'url': f'{page}/issues/{issue.number}',
                     'changed': issue.changed} for issue in work.issues],
-        'run': live and {'template': live.template, 'ordinal': live.ordinal, 'started_at': live.started_at},
-        'runs': [{'template': run.template, 'ordinal': run.ordinal, 'ending': run.ending,
+        'run': live and {'template': live.template, 'ordinal': nth[live.id], 'started_at': live.started_at},
+        'runs': [{'template': run.template, 'ordinal': nth[run.id], 'ending': run.ending,
                   'started_at': run.started_at, 'ended_at': run.ended_at} for run in runs],
         'checks': _checks(work, snapshot.checks),
         'problem': work.problem,

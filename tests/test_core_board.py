@@ -60,7 +60,7 @@ class PaperTest(unittest.TestCase):
         ended = {'state': 'ended', 'ending': 'done', 'ended_at': 20}
         built = work(state='building', head_oid='c', base_oid='b')
         verdicts = (check('tests'), check('review', 'changes'))
-        view = shown(built, (run('builder', 2), run('reviewer', **ended), run('builder', **ended)), verdicts)
+        view = shown(built, (run('builder', 3), run('reviewer', 2, **ended), run('builder', 1, **ended)), verdicts)
         self.assertEqual(view['run'], {'template': 'builder', 'ordinal': 2, 'started_at': 10})
         self.assertEqual([(r['template'], r['ordinal'], r['ending']) for r in view['runs']],
                          [('builder', 2, None), ('reviewer', 1, 'done'), ('builder', 1, 'done')])
@@ -69,6 +69,10 @@ class PaperTest(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertEqual(shown(replace(built, state='checking', **change), (), verdicts)['checks'],
                                  {'tests': 'pending', 'review': 'pending', 'security': 'pending', 'mac': None})
+
+    def test_an_accepted_risk_shows_as_passed(self):
+        accepted = (check('security', 'pass'),)
+        self.assertEqual(shown(work(state='checking', head_oid='c', base_oid='b'), (), accepted)['checks']['security'], 'pass')
 
     def test_a_missing_tool_stays_in_its_place_and_asks_nothing(self):
         view = shown(work(state='checking', problem='The reviewer lacks a tool.'))
