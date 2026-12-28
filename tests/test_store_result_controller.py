@@ -465,6 +465,16 @@ class ResultControllerTests(unittest.TestCase):
         self.assertEqual(self.view()['state'], 'merging')
         self.assertEqual(self.view()['reason_code'], 'approval_required')
 
+    def test_undecided_audit_pass_opens_human_gate(self):
+        self.build()
+        review = self.reserve('review')
+        self.capture(review, self.report(review))
+        self.controller.step(review)
+        audit = self.reserve('audit')
+        self.capture(audit, self.report(audit, human_required='unknown', human_reason='Cannot tell who can read the export'))
+        self.assertTrue(self.controller.step(audit)['accepted'])
+        self.assertEqual(self.view()['reason_code'], 'approval_required')
+
     def test_build_human_verification_binds_gate_to_published_candidate(self):
         job = self.reserve()
         self.publish(job)

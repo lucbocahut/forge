@@ -384,6 +384,21 @@ class WorkerContractTests(unittest.TestCase):
         self.assertIn('no GitHub credential', build)
         self.assertIn('Forge verifies and publishes', publication({'role': 'build', 'builder_stage': 'integration'}))
 
+    def test_only_audit_receives_the_security_review_and_human_approval_rules(self):
+        from forge.factory.contracts import assignment_note, security_audit
+        rules = security_audit()
+        for topic in ('authentication', 'permissions', 'secrets', 'personal data', 'payments', 'dependencies', 'data loss'):
+            self.assertIn(topic, rules)
+        for decision in ('set human_required to required', 'set not_required', 'set unknown'):
+            self.assertIn(decision, rules)
+        self.assertIn('Human approval never replaces fixing a known vulnerability', rules)
+        for extra in ({}, {'review_only': True, 'review_source': {}}):
+            for role in ('build', 'review', 'audit', 'recovery'):
+                if extra and role not in ('review', 'audit'):
+                    continue
+                job = {**self.note(role), **extra, 'review_policy': {}, 'ci_evidence': None}
+                self.assertEqual(rules in assignment_note(job)['instructions'], role == 'audit', role)
+
     def test_assignment_instructions_teach_the_tone_with_examples(self):
         from forge.factory.contracts import assignment_note
         instructions = assignment_note({**self.note('build'), 'review_policy': {}, 'ci_evidence': None})['instructions']

@@ -118,6 +118,8 @@ A green worker result alone is not merge permission. Forge checks its App-bound 
 
 Merge policy is set per repository and defaults to `human`, which requires one counted approval. Explicit `auto` permits a merge after CI, Review and Audit pass; Audit or verification can still require human approval. Change it in **Settings → Repositories → repository → Automation → Merging**, then choose **Save**. A counted review must come from an eligible person with repository write access (and the configured reviewer list, if any); bots and the pull request author do not count.
 
+Audit is a security review. It rejects vulnerabilities, and asks for a person when a passing change affects access boundaries, secrets, personal data, payments, data destinations, network exposure, new dependencies, CI, deployment or sandbox permissions, or data deletion. An undecided Audit (`unknown`) also waits for a counted approval.
+
 The approval must follow acceptance of the current candidate and match its exact head commit. The issue panel shows the reviews found and whether each counted.
 
 Changes to the head, base, requirements or policy invalidate earlier candidate evidence. Forge reads approvals again just before merging and sends GitHub the expected head SHA, so a new commit cannot slip through using an old approval.

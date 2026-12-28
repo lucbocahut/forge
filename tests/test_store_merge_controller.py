@@ -185,7 +185,7 @@ class MergeControllerTests(unittest.TestCase):
                                        input_manifest=manifest, candidate_id=identity['id'])['job_id']
             report = {'candidate': identity['id'], 'outcome': 'pass'}
             if role == 'audit':
-                report['human_required'] = 'required' if audit_required else 'not_required'
+                report['human_required'] = audit_required if isinstance(audit_required, str) else 'required' if audit_required else 'not_required'
             gates = [{'code': 'approval_required', 'details': {'source': 'audit'}}] if role == 'audit' and audit_required else []
             self.life.finish_job(self.command(), job, execution_fence=role + '-fence', input_manifest=manifest,
                 evidence={'candidate_id': identity['id'], 'verdict': 'pass', 'report': report, 'check': {'check_id': check}}, gates=gates)
@@ -286,6 +286,43 @@ class MergeControllerTests(unittest.TestCase):
         restarted = MergeController(self.store, admission=self.authorize, clock=lambda: self.now)
         self.assertEqual(restarted.step('u')['effect_id'], queued['effect_id'])
         self.assertEqual(len(EffectQueries(self.store).pending()), 1)
+
+    def test_undecided_audit_waits_for_a_person_and_their_approval_releases_it(self):
+        effect = self.prepare_candidate(human_required=False, audit_required='unknown')
+        self.assertIsNone(self.admission(effect))
+        self.assertEqual(self.controller.step('u')['pending'], 'authorization')
+        self.remote.approve(commit='d' * 40)
+        self.assertIsNone(self.admission(effect))
+        with self.store.read_snapshot() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM external_effects').fetchone()[0], 0)
+        self.remote.approve(identifier=2)
+        self.now += 30
+        self.assertTrue(self.admission(effect)['human_approved'])
+        queued = self.controller.step('u')
+        self.assertEqual(EffectQueries(self.store).get(queued['effect_id'])['kind'], 'github_merge')
+        with self.store.read_snapshot() as db:
+            self.assertIsNotNone(db.execute("SELECT resolved_at FROM unit_gates WHERE code='approval_required'").fetchone()[0])
+
+    def test_missing_or_malformed_audit_decision_never_merges_even_with_approval(self):
+        effect = self.prepare_candidate(human_required=False)
+        self.remote.approve()
+        self.assertIsNotNone(self.admission(effect))
+        for decision in ({}, {'human_required': None}, {'human_required': 'maybe'}, {'human_required': ['required']}):
+            def snapshot(*args, **kwargs):
+                item = candidate_snapshot(*args, **kwargs)
+                audit = {key: value for key, value in item['evidence']['audit'].items() if key != 'human_required'}
+                item['evidence'] = {**item['evidence'], 'audit': {**audit, **decision}}
+                return item
+            with self.subTest(decision=decision), patch('forge.factory.merge_controller.candidate_snapshot', snapshot):
+                self.assertIsNone(self.admission(effect))
+
+    def test_undecided_audit_approval_dismissed_before_merge_blocks(self):
+        effect = self.prepare_candidate(human_required=False, audit_required='unknown')
+        self.remote.approve()
+        self.now += 30
+        self.controller.step('u')
+        self.remote.approve(identifier=2, state='DISMISSED')
+        self.assertIsNone(self.admission(effect))
 
     def test_dismissed_approval_and_any_latest_requested_changes_block(self):
         effect = self.prepare_candidate(human_required=True)

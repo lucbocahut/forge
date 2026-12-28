@@ -118,10 +118,11 @@ class MergeAdmission:
         if pr.get('mergeable') is not True:
             return result(None)
         audit = item['evidence'].get('audit', {})
-        if (audit.get('human_required') not in {'required', 'not_required'}
+        if (audit.get('human_required') not in ('required', 'not_required', 'unknown')
                 or any(type(item['evidence'].get(role, {}).get('check_id')) is not int for role in ('review', 'audit'))):
             return result(None)
-        required = effective_policy['human_required'] or audit['human_required'] == 'required'
+        # An undecided audit is a request for a person, never permission to merge.
+        required = effective_policy['human_required'] or audit['human_required'] != 'not_required'
         ci = {}
         for gate in item['gates']:
             if gate['code'] in {'verification_ci', 'verification_human'}:
