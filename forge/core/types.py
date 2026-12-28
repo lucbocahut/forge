@@ -127,7 +127,8 @@ class Run:
     state: str
     started_at: float
     minutes_reserved: int
-    output_oid: str | None = None
+    output_oid: str | None = None      # The worker's own commit.
+    published_oid: str | None = None   # GitHub's signed commit of the same tree, from the receipt.
     ending: str | None = None
     fault: str | None = None
     result: Result | None = None
