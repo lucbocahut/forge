@@ -221,7 +221,8 @@ class RuleCase(walk.WalkTests):
         self.rule(all(any(note in json.dumps(c) for note in NOTES) for c in done), f'a check hides that GitHub ran no tests: {done}')
         for view in board.board(self.snapshot())['works']:
             self.rule(view['tests_note'] in NOTES or view['tests_note'] is None and not self.heads, f"the board says {view['tests_note']}")
-            self.rule(view['checks'].get('tests') is None, 'the board shows tests')
+            tests = view['checks'].get('tests')  # Until Forge has looked for workflows, it takes tests for required.
+            self.rule(tests is None or tests == 'pending' and not self.heads, f'the board shows tests: {tests}')
 
     def holds(self, base, head):
         return self.hub._compare(f'/compare/{base}...{head}')['status'] != 'diverged'
