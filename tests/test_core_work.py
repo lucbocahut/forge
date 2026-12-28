@@ -149,6 +149,13 @@ class WorkTests(unittest.TestCase):
         self.judge(key, 'security')
         return key
 
+    def ready_to_merge_both(self):
+        key = self.built(self.approved(1, 2))
+        self.github(key)
+        self.judge(key, 'review')
+        self.judge(key, 'security')
+        return key
+
     def may_merge(self, key):
         return work.may_merge(self.get(key), self.snapshot().checks)
 
@@ -156,7 +163,15 @@ class WorkTests(unittest.TestCase):
         return self.do(work.observe_issue, REPO, number, title=f'Title {number}', body=text, closed=closed)
 
     def ask(self, key, *actions, **values):
-        return self.do(work.ask, key, question(*actions, **values), version=self.get(key).version)
+        return self.do(work.ask, key, self.about(key, question(*actions, **values)), version=self.get(key).version)
+
+    def about(self, key, asked, *numbers):
+        """The question, with the changed texts it shows: all of them, or only these."""
+        if not {'use_new_text', 'keep_text'} & {item.do for item in asked.answers}:
+            return asked
+        return replace(asked, issue_texts=tuple(
+            (issue.number, issue.latest_title, issue.latest_body, issue.latest_hash)
+            for issue in self.get(key).issues if issue.changed and (not numbers or issue.number in numbers)))
 
     def merge(self, key, person_type='User', **values):
         return self.do(work.merged, key, **{**dict(pull_number=5, head_oid=oid('a'), merge_oid=oid('e'),
@@ -172,7 +187,7 @@ class WorkTests(unittest.TestCase):
 
     def answer(self, key, do, *others, value=None, about='work'):
         asked = replace(question(do, *(others or ('drop',)), value=value), subject=about if about == 'work' else 'run:' + about.id)
-        shown = self.do(work.ask, key, asked, version=self.get(key).version)
+        shown = self.do(work.ask, key, self.about(key, asked), version=self.get(key).version)
         return self.do(work.answer, key, ask_id=shown, answer_id=do, actor=OPERATOR)
 
     def moves(self, key):
@@ -701,6 +716,44 @@ class WorkTests(unittest.TestCase):
                          ('building', 'Third', 'board', True))
         self.refused('not_published', work.published, key, **self.publish(key, oid('a')))
 
+    def test_an_answer_covers_only_the_texts_that_were_shown(self):
+        for do, body in (('use_new_text', 'New 1'), ('keep_text', 'Body 1')):
+            with self.subTest(do):
+                key = self.ready_to_merge_both()
+                for number in (1, 2):
+                    self.edit(number, f'New {number}')
+                asked = question('use_new_text', 'keep_text')
+                number, title, _, digest = self.about(key, asked, 1).issue_texts[0]
+                for texts in ((), ((number, title, 'Other', digest),), ((3, title, 'New 1', digest),), ((number, title, 'New 1', '0' * 64),),
+                              self.about(key, asked, 1).issue_texts * 2):
+                    self.refused('issue_changed', work.ask, key, replace(asked, issue_texts=texts), version=self.get(key).version)
+                shown = self.do(work.ask, key, self.about(key, asked, 1), version=self.get(key).version)
+                self.assertEqual([text[0] for text in self.get(key).ask.issue_texts], [1])
+                self.edit(2, 'Newer 2')  # Not what is asked about here.
+                self.do(work.answer, key, ask_id=shown, answer_id=do, actor=OPERATOR)
+                item = self.get(key)
+                self.assertEqual(([issue.body for issue in item.issues], [issue.changed for issue in item.issues], item.approved),
+                                 ([body, 'Body 2'], [False, True], True))
+                self.no_start('issue_changed', key)
+                self.assertFalse(self.may_merge(key))
+                self.answer(key, 'keep_text')
+                self.start(key)
+                self.do(work.drop, key, version=self.get(key).version, why='No')
+
+    def test_a_build_from_before_an_undone_edit_does_not_count(self):
+        key = self.built(self.approved())
+        first = self.get(key).scope_hash
+        self.edit(1, 'Second')
+        self.answer(key, 'use_new_text')
+        self.end(self.start(key), output_oid=oid('8'))
+        self.edit(1, 'Body 1')
+        self.answer(key, 'use_new_text')
+        self.assertEqual(self.get(key).scope_hash, first)
+        self.answer(key, 'more_minutes', value=300)
+        self.end(self.start(key), output_oid=oid('7'))
+        self.assertEqual(self.get(key).builds_used, 1)
+        self.no_start('nothing_to_build', key)
+
     def test_keeping_the_approved_text_ignores_that_text_only(self):
         key = self.ready_to_merge()
         self.edit(1, 'Second')
@@ -807,6 +860,38 @@ class WorkTests(unittest.TestCase):
         self.assertEqual(self.moves(keys[0]), before)
         self.assertEqual(self.do(work.clear_problem, 'tool:x'), keys)
         self.assertEqual((self.get(keys[0]).problem, self.get(keys[0]).faults_used), (None, 0))
+
+    def test_clearing_what_a_worker_asked_lets_that_run_go_on_once(self):
+        def stuck(name, *kinds):
+            run = self.start(key)
+            self.end(run, 'blocked', result=t.Result('blocked', 'Stuck.', missing=tuple(
+                t.Missing(kind, 'Which colour', 'Needed.') for kind in kinds)))
+            self.do(work.set_problem, key, version=self.get(key).version, key=f'{name}:builder', text='A worker keeps asking.')
+            return run
+        key = self.approved()
+        before = self.get(key)
+        for name, note, words in (('asks', None, 'Go on with your own judgment'), ('repeats', 'Use blue.', 'Use blue.')):
+            run = stuck(name, 'answer')
+            self.assertEqual(self.do(work.clear_problem, f'{name}:builder', note=note, now=50), [key])
+            item = self.get(key)
+            self.assertEqual((item.problem, item.decisions[-1]), (None, t.Decision(
+                'run:' + run.id, 'do', 'A worker keeps asking.', words, 'resume', 'forge', 50)))
+        run = stuck('asks', 'answer', 'access')
+        self.do(work.clear_problem, 'asks:builder', now=60)
+        self.no_start('needs_answer', key)  # Only a person allows more, or going on without it.
+        self.answer(key, 'resume', about=run)
+        self.start(key)
+        item = self.get(key)
+        self.assertEqual((item.needs, item.scope_hash, item.approval, len(item.decisions)),
+                         (before.needs, before.scope_hash, before.approval, 4))
+
+    def test_clearing_any_other_problem_decides_nothing(self):
+        key = self.approved()
+        self.end(self.start(key), 'failed', fault='forge')
+        for name in ('tool:x', 'asks:builder'):
+            self.do(work.set_problem, key, version=self.get(key).version, key=name, text='A tool is missing.')
+            self.do(work.clear_problem, name, note='Fixed.')
+            self.assertEqual((self.get(key).problem, self.get(key).decisions), (None, ()))
 
     def test_effects_are_intended_once_and_with_the_change(self):
         key = self.built(self.approved())
