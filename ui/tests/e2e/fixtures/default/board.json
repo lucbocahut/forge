@@ -156,12 +156,12 @@
     }
    ],
    "checks": {
-    "tests": "pass",
+    "tests": null,
     "review": "pending",
     "security": "pending",
     "mac": "pending"
    },
-   "tests_note": null,
+   "tests_note": "No tests on GitHub; the reviewer runs them",
    "why": null,
    "problem": "The reviewer needs a newer database than it was given.",
    "ask": null,

@@ -34,6 +34,19 @@ describe('one Work', () => {
     expect(wrapper.findAll('[data-frame-inside] li').map(row => row.text())).toEqual(['builder · 2nd run1 min', 'reviewerdone · 10 min', 'builderdone · 40 min'])
     expect(wrapper.get('[data-frame-inside] a').attributes('href')).toBe('https://github.com/example/shop/pull/34')
   })
+  it('says in words, never as a passed check, that GitHub runs no tests', async () => {
+    const work = sample().works.find(work => work.id === 'w-2')!
+    const note = 'No tests on GitHub; the <b>reviewer</b> ran them'
+    const without = await frame('w-2', { open: true, work: { ...work, checks: { ...work.checks, tests: null }, tests_note: note } })
+    expect(without.find('[data-check="tests"]').exists()).toBe(false)
+    expect(without.get('[data-untested]').text()).toBe('no tests on GitHub')
+    expect(without.get('[data-untested]').element.nextElementSibling!.getAttribute('data-check')).toBe('review')
+    expect(without.get('[data-tests-note]').text()).toBe(note)
+    for (const shown of ['[data-untested]', '[data-tests-note]']) expect(without.get(shown).html()).not.toMatch(/mint|<b>/)
+    const tested = await frame('w-2', { open: true })
+    expect(tested.get('[data-check="tests"]').text()).toBe('testspassed')
+    expect(tested.find('[data-untested], [data-tests-note]').exists()).toBe(false)
+  })
   it('says Forge is fixing a missing tool, and never asks about it', async () => {
     const wrapper = await frame('w-3')
     expect(wrapper.text()).toContain('Forge is fixing this')

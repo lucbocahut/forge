@@ -16,6 +16,7 @@ export interface BoardWork {
   run: Pick<BoardRun, 'template' | 'ordinal' | 'started_at'> | null
   runs: BoardRun[]
   checks: Record<CheckName, Verdict | null>
+  tests_note: string | null // Stands in for checks.tests where GitHub runs none.
   why?: string | null
   problem: string | null
   ask: BoardAsk | null
