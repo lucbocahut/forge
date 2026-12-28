@@ -48,6 +48,55 @@ class WorkerGatewayTests(unittest.TestCase):
                     self.assertIn(b'HTTP/1.1 403 Forbidden\r\n',result)
             connect.assert_not_called()
 
+    def ask(self, server, request):
+        with socket.create_connection(server.server_address, timeout=2) as peer:
+            peer.sendall(request)
+            result = b''
+            while data := peer.recv(65536): result += data
+            return result
+
+    def test_blocked_addresses_hear_forbidden_and_only_allowed_ones_hear_busy(self):
+        cases = (('provider', b'CONNECT www.sqlite.org:443 HTTP/1.1\r\n\r\n', b'CONNECT api.openai.com:443 HTTP/1.1\r\n\r\n'),
+                 ('registry', b'GET /www.sqlite.org/a HTTP/1.1\r\n\r\n', b'GET /pypi.org/simple/ HTTP/1.1\r\n\r\n'),
+                 ('inference', b'POST /v1/files HTTP/1.1\r\nContent-Length: 0\r\n\r\n',
+                  b'POST /v1/messages HTTP/1.1\r\nContent-Length: 0\r\n\r\n'))
+        for mode, blocked, allowed in cases:
+            with self.subTest(mode=mode), patch.object(gateway, 'connect_public') as connect, \
+                    gateway.Server(('127.0.0.1', 0), mode) as server:
+                thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}); thread.start()
+                try:
+                    for _ in range(gateway.MAX_ACTIVE): self.assertTrue(server.slots.acquire(blocking=False))
+                    self.assertIn(b'403 Forbidden', self.ask(server, blocked))
+                    self.assertIn(b'429 Too Many Requests', self.ask(server, allowed))
+                    connect.assert_not_called()
+                    # Refusals never release a slot they did not take.
+                    self.assertFalse(server.slots.acquire(blocking=False))
+                finally:
+                    server.shutdown(); thread.join()
+
+    def test_unread_requests_beyond_the_connection_limit_get_no_misleading_answer(self):
+        with gateway.Server(('127.0.0.1', 0), 'provider') as server:
+            thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}); thread.start()
+            try:
+                for _ in range(gateway.MAX_CONNECTIONS): self.assertTrue(server.connections.acquire(blocking=False))
+                try: answer = self.ask(server, b'CONNECT www.sqlite.org:443 HTTP/1.1\r\n\r\n')
+                except (ConnectionResetError, BrokenPipeError): answer = b''
+                self.assertEqual(answer, b'')
+                for _ in range(gateway.MAX_CONNECTIONS): server.connections.release()
+                self.assertIn(b'403 Forbidden', self.ask(server, b'CONNECT www.sqlite.org:443 HTTP/1.1\r\n\r\n'))
+            finally:
+                server.shutdown(); thread.join()
+
+    def test_an_allowed_request_returns_its_slot_after_failure(self):
+        with patch.object(gateway, 'connect_public', side_effect=OSError('unreachable')), \
+                gateway.Server(('127.0.0.1', 0), 'provider') as server:
+            thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}); thread.start()
+            try:
+                for _ in range(gateway.MAX_ACTIVE + 2):
+                    self.assertIn(b'502 Bad Gateway', self.ask(server, b'CONNECT api.openai.com:443 HTTP/1.1\r\n\r\n'))
+            finally:
+                server.shutdown(); thread.join()
+
     def test_registry_paths_and_redirects_cannot_escape_allowlist(self):
         for target in ('/github.com/a','//pypi.org/a','/pypi.org:443/a','/pypi.org@github.com/a',
                        '/pypi.org/a\r\nX: bad','/pypi.org\\github.com/a'):

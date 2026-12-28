@@ -151,6 +151,16 @@ def safe_build(argv):
             child.wait()
 
 
+def check_sqlite(pin='/opt/forge/sqlite.json'):
+    # Ask a fresh interpreter in this sandbox, so the answer is the library a
+    # worker's own Python loads.
+    wanted = json.loads(Path(pin).read_text())['version']
+    found = subprocess.run(['python3', '-I', '-c', 'import sqlite3; print(sqlite3.sqlite_version)'],
+                           check=True, timeout=30, capture_output=True, text=True).stdout.strip()
+    if found != wanted:
+        raise RuntimeError('Python links SQLite ' + found + '; this image must provide ' + wanted)
+
+
 def check():
     """Executed inside the native tool sandbox, without provider/API calls."""
     for argv in (["node", "-e", "const before=process.memoryUsage().rss; global.buffer=Buffer.alloc(64*1024*1024,7); if(process.memoryUsage().rss-before<32*1024*1024)process.exit(1)"],
@@ -159,6 +169,7 @@ def check():
         # From an image-owned directory: a sandbox may place placeholder files
         # (an empty package.json) in the checkout that break Corepack shims.
         subprocess.run(argv, check=True, timeout=30, stdout=subprocess.DEVNULL, cwd='/opt/forge')
+    check_sqlite()
     if safe_build(['node', '-e', 'console.log("bounded-build-ok")']):
         raise RuntimeError('Bounded build failed')
     subprocess.run(['node', '/opt/forge/browser-canary.cjs'], check=True, timeout=45)

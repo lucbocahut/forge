@@ -158,8 +158,9 @@ recreate its bytes. The SQLite supervisor schedules bounded retention.
 The linked standard-library SQLite must contain the WAL reset fix: upstream
 3.51.3 or later, or the qualified 3.44.6/3.50.7 patch series. Installation of the
 runtime library is prepared by `bin/forge setup initialize`, and managed launchers
-select it. CI builds checksum-pinned
-SQLite 3.51.3 and verifies the Python module actually links it.
+select it. The server, CI and the worker image all build the version and checksum
+pinned in `deploy/runner/sqlite.json`, and each verifies that Python actually links
+it. In a worker, that check runs before every job starts.
 
 ```sh
 python3 -c 'import sqlite3; print(sqlite3.sqlite_version)'

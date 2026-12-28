@@ -27,5 +27,7 @@
 !deploy/runner/browser-canary.cjs
 !deploy/runner/gitconfig
 !deploy/runner/gateway.py
+!deploy/runner/sqlite.json
+!deploy/runner/build_sqlite.py
 !forge/mirror/
 !forge/mirror/frontend.py

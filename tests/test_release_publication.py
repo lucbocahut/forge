@@ -67,7 +67,8 @@ class PublicationTests(unittest.TestCase):
         rules = (root / '.dockerignore').read_text().splitlines()
         # These files are needed after COPY: Docker's successful source tests
         # cannot reveal that an allowlisted build context omitted them.
-        for filename in ('forge/factory/startup.py', 'forge/harnesses/claude/prepare_launch.py'):
+        for filename in ('forge/factory/startup.py', 'forge/harnesses/claude/prepare_launch.py',
+                         'deploy/runner/sqlite.json', 'deploy/runner/build_sqlite.py'):
             self.assertIn('!' + filename, rules)
             self.assertTrue((root / filename).is_file())
 

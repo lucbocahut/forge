@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -25,6 +26,18 @@ class BlockerContractTests(unittest.TestCase):
 
 
 class BuildToolsTests(unittest.TestCase):
+    def test_environment_check_rejects_an_unpinned_sqlite_before_work_starts(self):
+        pin = Path(__file__).resolve().parents[1] / 'deploy/runner/sqlite.json'
+        wanted = json.loads(pin.read_text())['version']
+        for found, accepted in ((wanted, True), ('3.46.1', False)):
+            answer = subprocess.CompletedProcess([], 0, found + '\n', '')
+            with self.subTest(found=found), patch.object(build.subprocess, 'run', return_value=answer):
+                if accepted:
+                    build.check_sqlite(pin)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, '3.46.1.*' + wanted):
+                        build.check_sqlite(pin)
+
     def test_native_tool_environment_is_explicit_and_excludes_provider_credentials(self):
         import tomllib
         from forge.harnesses.codex import adapter

@@ -31,6 +31,8 @@ INFERENCE_PATHS = frozenset({'/v1/messages', '/v1/messages?beta=true',
 MAX_INFERENCE_BODY = 8 * 1024**2
 MAX_INFERENCE_RESPONSE = 64 * 1024**2
 INFERENCE_SECONDS = 600
+MAX_ACTIVE = 2
+MAX_CONNECTIONS = 8
 
 
 def provider(host):
@@ -143,6 +145,12 @@ class Handler(socketserver.StreamRequestHandler):
             self.wfile.write((name+': '+value+'\r\n').encode())
         self.wfile.write(b'\r\n'+body);self.wfile.flush()
 
+    def admit(self):
+        """Take an upstream slot. Only an allowed request may be told to retry."""
+        self.admitted=self.server.slots.acquire(blocking=False)
+        if not self.admitted:self.reply(429)
+        return self.admitted
+
     def read_request(self):
         line=self.rfile.readline(4097)
         if len(line)>4096:raise ValueError('request too long')
@@ -167,6 +175,7 @@ class Handler(socketserver.StreamRequestHandler):
 
     def handle(self):
         self.connection.settimeout(20)
+        self.admitted = False
         timer = None
         if self.server.mode == 'inference':
             def expire():
@@ -184,21 +193,22 @@ class Handler(socketserver.StreamRequestHandler):
                 if method!='CONNECT':self.reply(403);return
                 host,separator,port=target.rpartition(':')
                 if not separator or port!='443' or not provider(host.lower()):self.reply(403);return
-                self.tunnel(host.lower())
+                if self.admit():self.tunnel(host.lower())
             elif self.server.mode == 'inference':
                 if method != 'POST' or target not in INFERENCE_PATHS:
                     self.reply(403); return
-                self.inference(target, headers)
+                if self.admit(): self.inference(target, headers)
             else:
                 if method not in {'GET','HEAD'}:self.reply(403);return
                 host,path=registry_target(target)
-                self.registry(method,host,path,headers)
+                if self.admit():self.registry(method,host,path,headers)
         except (ValueError,UnicodeError):
             self.reply(403)
         except (OSError,http.client.HTTPException):
             self.reply(502)
         finally:
             if timer: timer.cancel()
+            if self.admitted:self.server.slots.release()
 
     def inference(self, path, headers):
         """Stream the job's fixed host broker; no provider key enters this process."""
@@ -311,16 +321,18 @@ class Server(socketserver.ThreadingTCPServer):
     daemon_threads=True
     request_queue_size=16
     def __init__(self,address,mode):
-        self.mode=mode;self.slots=threading.BoundedSemaphore(2)
+        self.mode=mode;self.slots=threading.BoundedSemaphore(MAX_ACTIVE)
+        # Spare connections let a refused address hear 403 while both slots are busy.
+        self.connections=threading.BoundedSemaphore(MAX_CONNECTIONS)
         super().__init__(address,Handler)
     def process_request(self,request,address):
-        if not self.slots.acquire(blocking=False):
-            request.sendall(b'HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');request.close();return
+        if not self.connections.acquire(blocking=False):
+            request.close();return  # Unread, so neither "busy" nor "forbidden" would be known to be true.
         try:super().process_request(request,address)
-        except BaseException:self.slots.release();raise
+        except BaseException:self.connections.release();raise
     def process_request_thread(self,request,address):
         try:super().process_request_thread(request,address)
-        finally:self.slots.release()
+        finally:self.connections.release()
     def handle_error(self,request,address):
         pass  # Never log worker headers, paths or provider bytes.
 

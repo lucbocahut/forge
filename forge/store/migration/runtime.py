@@ -12,11 +12,12 @@ import urllib.request
 from ..db import _new_file, _private, _fsync_directory
 from .snapshot import MigrationError, digest, operation_lock, read_regular
 
-# Same upstream source and checksum as the Linux regression-test runtime.
-VERSION='3.51.3'
-SOURCE_URL='https://www.sqlite.org/2026/sqlite-autoconf-3510300.tar.gz'
-SOURCE_SHA='81f5be397049b0cae1b167f2225af7646fc0f82e4a9b3c48c9ea3a533e21d77a'
-DIRECTORY='sqlite-autoconf-3510300'
+# One pin for the server, the worker image and CI.
+PIN=json.loads((Path(__file__).resolve().parents[3]/'deploy/runner/sqlite.json').read_text())
+VERSION=PIN['version']
+SOURCE_URL=PIN['url']
+SOURCE_SHA=PIN['sha256']
+DIRECTORY=SOURCE_URL.rsplit('/',1)[1].removesuffix('.tar.gz')
 PROBE='''import json,sqlite3,tempfile,pathlib
 with tempfile.TemporaryDirectory() as directory:
  db=sqlite3.connect(str(pathlib.Path(directory)/"qualification.sqlite3"))
