@@ -15,10 +15,10 @@ from ..store.canonical import _json, manifest_hash
 from ..store.db import StoreError
 from . import setup_issue
 from . import types as t
+from .people import is_person
 
 COUNTERS = {'builds': ('builds_used', t.MAX_BUILDS), 'faults': ('faults_used', t.MAX_FAULT_RETRIES),
             'swaps': ('swaps_used', t.MAX_SWAPS), 'mac': ('mac_rounds', t.MAX_MAC_ROUNDS)}
-WRITERS = ('admin', 'maintain', 'write')
 JUDGES = {'review': 'verdict', 'security': 'security'}  # Check -> what its Run returns.
 FINISHED_SHOWN = 50
 FOREIGN_MERGE = 'foreign-merge:'  # Problem key: a bot merged without Forge.
@@ -229,15 +229,13 @@ def _approve(db, work, scope, person, source, now):
         _set(db, work.id, approval_json=_json(asdict(t.Approval(person, source, scope, now))))
 
 
-def approve(db, work_id, *, scope_hash, person, person_type, permission, labeled_at, edited_at, now):
-    """The `ready` label. GitHub's user type and permission; for a group,
-    `edited_at` is the latest edit of the parent, its list and every issue
-    (None: never edited).
+def approve(db, work_id, *, scope_hash, actor, labeled_at, edited_at, now):
+    """The `ready` label, added by `actor` (people.Actor). For a group, `edited_at`
+    is the latest edit of the parent, its list and every issue (None: never edited).
     """
-    _require(person and person_type == 'User' and permission in WRITERS, 'not_a_person',
-             'Only a person with write access can approve')
+    _require(is_person(actor), 'not_a_person', 'Only a person with write access can approve')
     _require(edited_at is None or labeled_at > edited_at, 'edited_after_ready', 'An issue was edited after `ready`')
-    _approve(db, get(db, work_id), scope_hash, person, 'ready', now)
+    _approve(db, get(db, work_id), scope_hash, actor.login, 'ready', now)
 
 
 def approve_setup(db, work_id, *, now):
@@ -449,19 +447,19 @@ def ask(db, work_id, question, *, version, now):
     return question.id
 
 
-def answer(db, work_id, *, ask_id, answer_id, person, now):
-    """A signed-in person answers the exact open question -> types.Answer.
+def answer(db, work_id, *, ask_id, answer_id, actor, now):
+    """A person (people.Actor) answers the exact open question -> types.Answer.
 
     Refuses `question_stale` when the question, scope, commit or issue texts are
     no longer the ones shown.
     """
     work = get(db, work_id)
-    _require(isinstance(person, str) and person, 'not_a_person', 'An answer needs a signed-in person')
+    _require(is_person(actor), 'not_a_person', 'Only a person can answer')
     _require(work.ask and work.ask.id == ask_id and question_current(work), 'question_stale',
              'This question changed or was already answered')
     chosen = next((item for item in work.ask.answers if item.id == answer_id), None)
     _require(chosen, 'answer_unknown', 'This is not one of the answers')
-    why, to, fields = f'{person} answered: {chosen.label}', work.back_to, {}
+    why, to, fields = f'{actor.login} answered: {chosen.label}', work.back_to, {}
     if chosen.do == 'drop':
         _finish(db, work, 'dropped', why, now)
         return chosen
@@ -469,7 +467,7 @@ def answer(db, work_id, *, ask_id, answer_id, person, now):
         for number, title, body, digest in work.ask.issue_texts:
             db.execute('UPDATE work_issues SET title=?,body=?,text_hash=?,seen_hash=NULL WHERE work_id=? AND number=?',
                        (title, body, digest, work_id, number))
-        fields = _rescope(db, work, now, person)
+        fields = _rescope(db, work, now, actor.login)
         to = 'building' if to == 'checking' else to
     elif chosen.do == 'keep_text':
         for number, _, _, digest in work.ask.issue_texts:
@@ -483,7 +481,7 @@ def answer(db, work_id, *, ask_id, answer_id, person, now):
     elif chosen.do == 'more_minutes':
         fields = dict(minutes_limit=chosen.value)
     elif chosen.do == 'allow_access':
-        fields = _rescope(db, work, now, person, sorted({*work.needs, *chosen.value}))
+        fields = _rescope(db, work, now, actor.login, sorted({*work.needs, *chosen.value}))
     elif chosen.do == 'retry':
         fields = dict(builds_used=0, mac_rounds=0)
     _move(db, work, to, why, now, ask_json=None, back_to=None, **fields)
@@ -537,19 +535,19 @@ def observe_issue(db, repository_id, number, *, title, body, closed, now):
     return work.id
 
 
-def merged(db, work_id, *, pull_number, head_oid, merge_oid, person, person_type, now):
+def merged(db, work_id, *, pull_number, head_oid, merge_oid, actor, now):
     """A fresh read of GitHub shows this Work's pull request merged -> True.
 
-    `person` and `person_type` are GitHub's `merged_by`. A person may merge in any
-    open state. A bot's merge counts only when Forge sent it, for this head;
+    `actor` is GitHub's `merged_by`; having merged proves write access. A person
+    may merge in any open state. A bot's merge counts only when Forge sent it, for this head;
     otherwise the Work gets a problem -> False.
     """
     work = get(db, work_id)
     _require(work.state != 'finished', 'finished', 'This Work is finished')
-    _require(pull_number and work.pull_number == pull_number and merge_oid and person, 'not_merged',
+    _require(pull_number and work.pull_number == pull_number and merge_oid and actor.login, 'not_merged',
              "This does not show the merge of this Work's pull request")
-    if person_type == 'User':
-        why = f'merged by {person} on GitHub'
+    if is_person(replace(actor, permission='write')):
+        why = f'merged by {actor.login} on GitHub'
     elif _merge_sent(db, work_id) and work.state == 'checking' and head_oid == work.head_oid:
         why = 'GitHub shows the merge'
     else:
