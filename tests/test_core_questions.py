@@ -3,7 +3,7 @@ import unittest
 from dataclasses import replace
 
 from forge.core import questions
-from forge.core.forms import RISK_QUESTIONS
+from forge.core.forms import RISK_QUESTIONS, risk_list
 from forge.core.plain import technical
 from forge.core.types import Answer, Concern, Finding, Issue, Missing, Work
 
@@ -58,17 +58,15 @@ class Builders(unittest.TestCase):
         about = 'Agents stay signed in for 30 days instead of one.'
         for area, sentence in RISK_QUESTIONS.items():
             asked = questions.risk(work(), concern(about, area))
-            self.assertEqual((asked.about, asked.question), (work().goal, sentence))
+            self.assertEqual((asked.about, asked.question), (about, sentence))
             self.assertEqual({a.label: a.do for a in asked.answers}['Yes, allow it'], 'accept_risk')
         for areas in (('access', 'network'), tuple(RISK_QUESTIONS)):
             asked = questions.risk(work(), concern(about, *areas))
             self.assertEqual(asked.question,
                              f'This change needs your yes for {len(areas)} things. Allow all of them?')
             self.assertEqual({a.label: a.do for a in asked.answers}['Yes, allow all of them'], 'accept_risk')
-            self.assertIn('This change lets more people see or do something.', asked.about)
-            for text in (*(RISK_QUESTIONS[area].removesuffix(' Allow it?') for area in areas), 'auth/x.py'):
-                self.assertIn(text, asked.details)
-        self.assertTrue(asked.about.endswith('And 5 more.'))
+            self.assertEqual(asked.about, f'{about} {risk_list(areas)}')
+            self.assertIn('auth/x.py', asked.details)
         self.assertIn('Allow it?', questions.risk(work(), Concern('')).question)
 
     def test_a_changed_request_says_what_changed(self):
@@ -133,7 +131,7 @@ class Validate(unittest.TestCase):
             'no if_silent': replace(good, if_silent=''),
             'details': replace(good, details=None),
             'long question': replace(good, question='a' * 161),
-            'long about': replace(good, about='a ' * 101),
+            'long about': replace(good, about='a ' * 201),
             'long label': replace(good, answers=(replace(yes, label='a' * 41), no)),
             'one answer': replace(good, answers=(yes,)),
             'four answers': replace(good, answers=(yes, no, drop, Answer('x', 'x', 'x', 'drop'))),

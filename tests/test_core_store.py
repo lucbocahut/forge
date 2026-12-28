@@ -77,6 +77,12 @@ class CoreStoreTests(unittest.TestCase):
             core.create(self.root)
         self.assertEqual(self.names(), set())
 
+    def test_a_store_that_cannot_be_read_back_leaves_nothing(self):
+        with patch.object(core, 'required', side_effect=OSError('gone')), self.assertRaises(OSError):
+            core.create(self.root)
+        self.assertEqual(self.names(), set())
+        core.create(self.root)
+
     def test_an_unselected_store_is_never_touched(self):
         new = core.create(self.root)
         with new.write() as db:

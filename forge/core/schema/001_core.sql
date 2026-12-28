@@ -26,6 +26,8 @@ CREATE TABLE works (
     head_oid TEXT,
     base_oid TEXT,
     merge_oid TEXT,
+    foreign_merge_json TEXT CHECK (json_type(foreign_merge_json) = 'object'), -- A program merged without Forge.
+    go_ahead TEXT, -- The last answer, until a run used it.
     minutes_used REAL NOT NULL DEFAULT 0 CHECK (minutes_used >= 0),
     minutes_limit INTEGER NOT NULL DEFAULT 240 CHECK (minutes_limit > 0),
     builds_used INTEGER NOT NULL DEFAULT 0,
@@ -83,7 +85,7 @@ CREATE TABLE runs (
     access_json TEXT NOT NULL CHECK (json_type(access_json) = 'array'),
     saw_json TEXT NOT NULL DEFAULT '[]' CHECK (json_type(saw_json) = 'array'),
     fence TEXT NOT NULL UNIQUE,
-    stopping INTEGER NOT NULL DEFAULT 0 CHECK (stopping IN (0,1)), -- An issue changed: it can only end as stopped.
+    stopping INTEGER NOT NULL DEFAULT 0 CHECK (stopping IN (0,1)), -- An issue changed: new fence, and it can only end as stopped.
     minutes_reserved INTEGER NOT NULL CHECK (minutes_reserved > 0),
     log_ref TEXT,
     state TEXT NOT NULL CHECK (state IN ('starting','running','ended')),
@@ -128,6 +130,21 @@ CREATE TABLE moves (
     at REAL NOT NULL
 ) STRICT;
 
+-- What people answered, once per question.
+CREATE TABLE decisions (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id TEXT NOT NULL UNIQUE,
+    work_id TEXT NOT NULL REFERENCES works(id),
+    subject TEXT NOT NULL CHECK (subject != ''),
+    kind TEXT NOT NULL,
+    question TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    action TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    at REAL NOT NULL
+) STRICT;
+CREATE INDEX decisions_by_work ON decisions(work_id, sequence);
+
 CREATE TABLE effects (
     id TEXT PRIMARY KEY NOT NULL,
     work_id TEXT REFERENCES works(id),
@@ -139,10 +156,21 @@ CREATE TABLE effects (
     attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
-    uncertain_at REAL -- It may once have happened: a commit or merge is never sent again.
+    uncertain_at REAL, -- It may once have happened: a commit or merge is never sent again.
+    proof_json TEXT CHECK (json_type(proof_json) = 'object') -- The pull request, read when this merge could no longer happen.
 ) STRICT;
 CREATE UNIQUE INDEX one_merge_per_work ON effects(work_id) WHERE kind = 'merge' AND status != 'refused';
 CREATE INDEX open_effects ON effects(status, created_at) WHERE status IN ('intended','sent','uncertain');
+
+-- The status comment of a work: the text it should show. Each revision is
+-- delivered by its own effect; `shown` is the newest one GitHub has.
+CREATE TABLE comments (
+    work_id TEXT PRIMARY KEY NOT NULL REFERENCES works(id),
+    body TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    shown INTEGER NOT NULL DEFAULT 0 CHECK (shown BETWEEN 0 AND revision),
+    remote_id TEXT
+) STRICT;
 
 -- A container belongs to one run until it is proven gone.
 CREATE TABLE leases (
@@ -185,17 +213,24 @@ WHEN NEW.work_id != OLD.work_id OR NEW.repository_id != OLD.repository_id OR NEW
 BEGIN SELECT RAISE(ABORT,'an issue is active as long as its work'); END;
 CREATE TRIGGER work_finished_stays BEFORE UPDATE ON works WHEN OLD.state = 'finished'
 BEGIN SELECT RAISE(ABORT,'a finished work never changes'); END;
+CREATE TRIGGER work_repository_stays BEFORE UPDATE OF id, repository_id ON works
+BEGIN SELECT RAISE(ABORT,'a work stays in its repository'); END;
 CREATE TRIGGER work_minutes_only_grow BEFORE UPDATE OF minutes_used, minutes_limit ON works
 WHEN NEW.minutes_used < OLD.minutes_used OR NEW.minutes_limit < OLD.minutes_limit
 BEGIN SELECT RAISE(ABORT,'minutes never go back'); END;
 CREATE TRIGGER work_no_delete BEFORE DELETE ON works BEGIN SELECT RAISE(ABORT,'works are kept'); END;
 CREATE TRIGGER moves_no_update BEFORE UPDATE ON moves BEGIN SELECT RAISE(ABORT,'moves are append-only'); END;
 CREATE TRIGGER moves_no_delete BEFORE DELETE ON moves BEGIN SELECT RAISE(ABORT,'moves are append-only'); END;
+CREATE TRIGGER decisions_no_update BEFORE UPDATE ON decisions BEGIN SELECT RAISE(ABORT,'decisions are append-only'); END;
+CREATE TRIGGER decisions_no_delete BEFORE DELETE ON decisions BEGIN SELECT RAISE(ABORT,'decisions are append-only'); END;
 CREATE TRIGGER run_ended_stays BEFORE UPDATE ON runs WHEN OLD.state = 'ended'
 BEGIN SELECT RAISE(ABORT,'an ended run never changes'); END;
 CREATE TRIGGER run_inputs_stay BEFORE UPDATE OF id, repository_id, work_id, ordinal, returns, template, template_hash, provider, model,
-    input_oid, base_oid, scope_hash, access_json, saw_json, fence, minutes_reserved, started_at ON runs
+    input_oid, base_oid, scope_hash, access_json, saw_json, minutes_reserved, started_at ON runs
 BEGIN SELECT RAISE(ABORT,'the inputs of a run never change'); END;
+CREATE TRIGGER run_fenced_once BEFORE UPDATE OF fence, stopping ON runs
+WHEN OLD.stopping OR NOT NEW.stopping OR NEW.fence = OLD.fence
+BEGIN SELECT RAISE(ABORT,'a run gets a new fence once, when it must stop'); END;
 CREATE TRIGGER run_no_delete BEFORE DELETE ON runs BEGIN SELECT RAISE(ABORT,'runs are kept'); END;
 CREATE TRIGGER effect_stays BEFORE UPDATE OF id, work_id, key, kind, payload_json, created_at ON effects
 BEGIN SELECT RAISE(ABORT,'an intended effect never changes'); END;
@@ -205,14 +240,21 @@ CREATE TRIGGER effect_status_legal BEFORE UPDATE OF status, attempts ON effects 
     NEW.status = OLD.status AND (NEW.attempts = OLD.attempts OR OLD.kind NOT IN ('commit','merge'))
     OR OLD.status = 'intended' AND NEW.status IN ('sent','refused')
     OR OLD.status = 'sent' AND NEW.status IN ('uncertain','confirmed','refused')
-    OR OLD.status = 'uncertain' AND NEW.status IN ('confirmed','refused')
+    OR OLD.status = 'uncertain' AND NEW.status = 'confirmed'
+    OR OLD.status = 'uncertain' AND NEW.status = 'refused' AND (OLD.kind NOT IN ('commit','merge') OR OLD.kind = 'merge'
+        AND NEW.proof_json ->> '$.pull_number' IS OLD.payload_json ->> '$.pull_number'
+        AND typeof(NEW.proof_json ->> '$.head_oid') = 'text'
+        AND (NEW.proof_json ->> '$.head_oid' IS NOT OLD.payload_json ->> '$.head_oid'
+            OR NEW.proof_json ->> '$.state' IS 'closed' AND NEW.proof_json ->> '$.merged' IS 0))
     OR OLD.status IN ('uncertain','refused') AND NEW.status = 'sent'
-        AND (OLD.kind NOT IN ('commit','merge') OR OLD.uncertain_at IS NULL))
+        AND (OLD.kind NOT IN ('commit','merge') OR OLD.uncertain_at IS NULL AND OLD.proof_json IS NULL))
 BEGIN SELECT RAISE(ABORT,'this effect cannot take this status'); END;
 CREATE TRIGGER effect_was_uncertain AFTER UPDATE OF status ON effects WHEN NEW.status = 'uncertain' AND OLD.uncertain_at IS NULL
 BEGIN UPDATE effects SET uncertain_at = NEW.updated_at WHERE id = NEW.id; END;
 CREATE TRIGGER effect_uncertain_stays BEFORE UPDATE OF uncertain_at ON effects WHEN OLD.uncertain_at IS NOT NULL
 BEGIN SELECT RAISE(ABORT,'an uncertain effect stays known as one'); END;
+CREATE TRIGGER effect_proof_stays BEFORE UPDATE OF proof_json ON effects WHEN OLD.proof_json IS NOT NULL
+BEGIN SELECT RAISE(ABORT,'the proof is kept'); END;
 CREATE TRIGGER effect_no_delete BEFORE DELETE ON effects BEGIN SELECT RAISE(ABORT,'effects are kept'); END;
 CREATE TRIGGER lease_only_releases BEFORE UPDATE ON leases WHEN OLD.released_at IS NOT NULL
     OR NEW.run_id IS NOT OLD.run_id OR NEW.container IS NOT OLD.container OR NEW.slot IS NOT OLD.slot
