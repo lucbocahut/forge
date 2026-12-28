@@ -47,6 +47,19 @@ class Question:
     scope_hash: str = ''
     commit_oid: str | None = None
     issue_texts: tuple = ()  # (number, title, body, hash) as shown, when an issue changed.
+    subject: str = 'work'    # What it is about, as in Decision. Set by the code that builds it.
+
+
+@dataclass(frozen=True)
+class Decision:
+    """A question that a person answered. Only an answer makes one."""
+    subject: str         # 'run:<id>', 'check:<name>:<commit>', 'issues:<hash>' or 'work'.
+    kind: str            # The question's kind.
+    question: str
+    answer: str          # The label that was chosen.
+    do: str
+    actor: str
+    at: float
 
 
 @dataclass(frozen=True)
@@ -117,7 +130,7 @@ class Result:
 @dataclass(frozen=True)
 class Run:
     id: str
-    work_id: str
+    work_id: str | None  # None for a planner that runs before any Work.
     ordinal: int
     template: str
     template_hash: str
@@ -138,6 +151,9 @@ class Run:
     minutes: float = 0
     ended_at: float | None = None
     access: tuple = ()   # What it really got: code, network, services.
+    repository_id: int = 0
+    saw: tuple = ()      # (number, latest_hash) of the changed issues when it started.
+    returns: str = ''    # What its template returned: change, verdict, security or plan.
 
 
 @dataclass(frozen=True)
@@ -189,6 +205,7 @@ class Work:
     version: int = 1
     created_at: float = 0
     moved_at: float = 0
+    decisions: tuple = ()  # Oldest first.
 
     @property
     def approved(self):

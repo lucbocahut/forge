@@ -6,6 +6,7 @@ import re
 import time
 
 from forge_client.contracts import digest, fields, repository, require
+from .core import setup_issue
 from .factory.config import load, validate
 from .factory.control import ControllerBusy, controller_lock
 from .factory.first_merge import proof
@@ -77,9 +78,11 @@ class InstallationSmoke:
         require(prior is None or prior['settings']['binding'] == binding, 'smoke_changed')
         github = self.github()
         item = {'repo': target['name'], 'repo_id': target['id']}
-        require(github.call('controller', item, 'GET', '').get('id') == target['id'], 'repository_changed')
+        metadata = github.call('controller', item, 'GET', '')
+        require(metadata.get('id') == target['id'], 'repository_changed')
+        base = prior['settings'].get('base_branch') if prior else metadata.get('default_branch')
         number = params['number'] or ((prior or {}).get('settings') or {}).get('number')
-        marker = '<!-- forge-install-smoke:' + digest(binding) + ' -->'
+        marker = setup_issue.marker(binding)
         if number is None:
             matches = [row for row in github.pages('controller', item, '/issues?state=all')
                        if 'pull_request' not in row and marker in (row.get('body') or '')]
@@ -91,13 +94,9 @@ class InstallationSmoke:
                 return {'status': 'write_unconfirmed', 'repository': target,
                         'reason': 'The smoke issue creation was sent but its marker is not observable. It will not be repeated.'}
             else:
-                self.save({'binding': binding, 'number': None}, None, 'installation_smoke_issue')
+                self.save({'binding': binding, 'number': None, 'base_branch': base}, None, 'installation_smoke_issue')
                 prior = self.saved('installation_smoke_issue')
-                body = (marker + '\n\nCreate `.forge/smoke/' + params['intent_digest'][:12] + '.md` documenting that this '
-                        'Forge installation completed its normal issue-to-merge pipeline. Keep this change documentation-only. '
-                        'Acceptance: the file exists, explains the smoke check in a short paragraph, and contains no credentials. '
-                        'Use the repository\'s normal checks, independent Review and Audit, and configured merge approval policy.')
-                number = github.file_issue(item, 'Verify Forge installation with a documentation change', body, [])
+                number = github.file_issue(item, setup_issue.TITLE, setup_issue.body(binding), [])
         remote = github.call('controller', item, 'GET', '/issues/' + str(number))
         require(remote.get('number') == number and not remote.get('pull_request')
                 and remote.get('state') in ('open', 'closed'), 'smoke_issue_changed')
@@ -105,7 +104,7 @@ class InstallationSmoke:
             require(marker in (remote.get('body') or '') and (remote.get('user') or {}).get('login') == github.publisher('controller'),
                     'smoke_issue_changed')
         if prior is None or prior['settings'].get('number') != number:
-            self.save({'binding': binding, 'number': number}, prior, 'installation_smoke_issue')
+            self.save({'binding': binding, 'number': number, 'base_branch': base}, prior, 'installation_smoke_issue')
         return {'status': 'smoke_issue_ready', 'repository': target, 'number': number}
 
     def bind(self, binding):
