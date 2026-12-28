@@ -54,6 +54,7 @@ class Docker(BoundaryEngine):
     def __init__(self):
         super().__init__()
         self.files, self.broken, self.log, self.before, self.facts = {}, False, [], lambda args: None, FACTS
+        self.services, self.printed = '', 'output'
 
     def run(self, argv, **kwargs):
         args = argv[3:]
@@ -95,7 +96,7 @@ class Docker(BoundaryEngine):
             assert name not in self.resources['container']
             self.resources['container'][name] = dict(
                 Id=hashlib.sha256(name.encode()).hexdigest(), Name='/' + name, Image=IMAGE, Args=args, HostConfig={'Memory': 4 * 1024 ** 3},
-                Config={'Labels': {**labels, 'org.forge.exit-protocol': '1', 'org.forge.startup-protocol': '1'}},
+                Config={'Labels': {**labels, 'org.forge.services': self.services, 'org.forge.exit-protocol': '1', 'org.forge.startup-protocol': '1'}},
                 State=dict(Status='created', Running=False, ExitCode=0, OOMKilled=False, StartedAt='0001-01-01T00:00:00Z',
                            FinishedAt='0001-01-01T00:00:00Z'))
             return ''
@@ -108,7 +109,7 @@ class Docker(BoundaryEngine):
             identifier, path = args[1].split(':')
             return tar(Path(path).name, self.files[identifier, path])
         if args[0] == 'logs':
-            return 'output'
+            return self.printed
         if args[0] == 'start' and len(args[1]) == 64:
             self.by_id(args[1])[1]['State'].update(Status='running', Running=True, StartedAt='1970-01-01T00:20:00Z')
             return ''
