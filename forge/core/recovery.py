@@ -5,46 +5,46 @@ no database, clock, network or randomness. Running again without changing anythi
 is not recovery, so every way back is counted and ends in a question about the goal
 or in a problem for Forge, never in a question about a fault of Forge.
 """
-import math
 import re
 from dataclasses import dataclass
 
 from forge.core import questions
 from forge.core.templates import match
-from forge.core.work import changed_issues, difference, may_merge, question_current, required_checks
 from forge.core.types import (
     MAX_BUILDS, MAX_FAULT_RETRIES, MAX_MAC_ROUNDS, MAX_SWAPS,
     AskNext, Concern, Finding, MergeNext, ProblemNext, RunNext, WaitNext)
+from forge.core.work import changed_issues, may_merge, question_current, required_checks
 
 MAX_EXPLAIN_TRIES = 2
 
 
 def after(work, runs, checks, available):
+    """The next step. A WaitNext starts with one fixed word, so that the engine can put a deadline on it."""
     case = Case(work, tuple(sorted((r for r in runs if r.work_id == work.id), key=lambda r: r.ordinal)),
                 tuple(c for c in checks if c.work_id == work.id), available)
 
     if work.state == 'finished':
-        return WaitNext('nothing: finished')
-    if (work.state == 'waiting' or work.ask) and (not work.ask or question_current(work)):
-        return WaitNext('an answer')
+        return WaitNext('finished')
+    if work.ask and question_current(work):
+        return WaitNext('answer')
     if not work.approved:
         return WaitNext('approval')
     if work.problem:
-        return WaitNext('Forge to be fixed')
+        return WaitNext('problem')
     if changed_issues(work):
         return case.explain_change()  # Also while a worker runs: whatever comes next, it must stop first.
     if any(run.state != 'ended' for run in case.runs):
-        return WaitNext('the worker')
+        return WaitNext('worker')
 
     build = case.last('change')
     if build is None:
         return case.build('builds')
     if build.ending != 'done' or build.fault or not build.output_oid:
-        return case.recover(build, 'change')
-    if build is not case.history('change', any_scope=True)[-1]:
+        return case.recover(build)
+    if build is not [run for run in case.runs if run.returns == 'change'][-1]:
         return case.build('builds')  # An edit was made and undone: what was built since is not this.
     if work.state != 'checking' or build.published_oid is None or build.published_oid != work.head_oid:
-        return WaitNext('the commit to be published')
+        return WaitNext('publish')
 
     # GitHub's checks first: they cost no worker.
     verdicts = {name: case.verdict(name) for name in required_checks(work.needs)}
@@ -52,7 +52,7 @@ def after(work, runs, checks, available):
         return case.build('builds')
     for name in ('tests', 'mac'):
         if verdicts.get(name, 'pass') not in ('pass', 'changes'):
-            return WaitNext(f'the {name} check')
+            return WaitNext(f'check {name}')
     if verdicts.get('mac') == 'changes':
         return case.build('builds' if 'changes' in (verdicts['review'], verdicts['security']) else 'mac')
 
@@ -60,15 +60,15 @@ def after(work, runs, checks, available):
         if verdicts[name] == 'changes':
             return case.build('builds')
         if verdicts[name] == 'ask':
-            return AskNext(questions.risk(work, case.concern(case.check(name)) or Concern('')))
+            return case.ask(questions.risk(work, case.concern(case.check(name))))
         if verdicts[name] != 'pass':
             run = case.last(returns)
             if run is None:
                 return case.run(returns)
             if run.ending == 'done' and not run.fault:
-                return WaitNext(f'the {name} verdict to be recorded')
-            return case.recover(run, returns)
-    return MergeNext() if may_merge(work, case.checks) else WaitNext('the merge rule')
+                return WaitNext(f'verdict {name}')
+            return case.recover(run)
+    return MergeNext() if may_merge(work, case.checks) else WaitNext('merge')
 
 
 @dataclass(frozen=True)
@@ -77,190 +77,166 @@ class Case:
     work: object
     runs: tuple      # Oldest first.
     checks: tuple
-    available: object = None
+    available: object
 
     # What happened.
 
-    def history(self, returns, any_scope=False):
-        """The runs of this kind that still count: same scope, and for a check the same commit."""
-        kinds = {t.name: t.returns for t in self.available.templates}
-        return [r for r in self.runs if kinds.get(r.template) == returns
-                and (any_scope or r.scope_hash == self.work.scope_hash)
-                and (returns == 'change' or (r.input_oid, r.base_oid) == (self.work.head_oid, self.work.base_oid))]
-
-    def template(self, run):
-        return next(t for t in self.available.templates if t.name == run.template)
-
     def last(self, returns):
-        return next(reversed(self.history(returns)), None)
+        """The newest run of this kind that still counts: same scope, and for a check the same commit."""
+        exact = (self.work.head_oid, self.work.base_oid)
+        return next((r for r in reversed(self.runs) if r.returns == returns and r.scope_hash == self.work.scope_hash
+                     and (returns == 'change' or (r.input_oid, r.base_oid) == exact)), None)
 
     def check(self, name):
         exact = (name, self.work.head_oid, self.work.base_oid, self.work.scope_hash)
-        found = [c for c in self.checks if (c.name, c.commit_oid, c.base_oid, c.scope_hash) == exact]
-        return max(found, key=lambda c: c.at, default=None)
+        return next((c for c in self.checks if (c.name, c.commit_oid, c.base_oid, c.scope_hash) == exact), None)
 
     def verdict(self, name):
-        """pass, changes, ask or pending. A security `ask` that a person said no to is a `changes`."""
+        """pass, changes, ask or pending. A risk that a person said no to is a `changes`; a yes made it a pass."""
         check = self.check(name)
-        if check and check.verdict == 'ask' and self.refused(check):
+        if check and check.verdict == 'ask' and self.decided(questions.risk_subject(self.work)) == 'retry':
             return 'changes'
         return check.verdict if check else 'pending'
 
-    def refused(self, check):
-        """A no sets the builds back to 0, and a new build follows. A yes makes the check a pass."""
-        judged = next((r.ordinal for r in self.runs if r.id == check.run_id), math.inf)
-        no = self.work.builds_used == 0 and self.work.moved_at > check.at
-        return no or any(r.ordinal > judged for r in self.history('change'))
-
     def concern(self, check):
         run = next((r for r in self.runs if r.id == check.run_id), None)
-        return run.result.concern if run and run.result else None
+        return run.result.concern if run and run.result and run.result.concern else Concern('')
 
-    def answered(self, run):
-        """A Work moves after a run stops only when a person answers."""
-        return self.work.moved_at > (math.inf if run.ended_at is None else run.ended_at)
+    def decided(self, subject):
+        """What a person answered to the newest question about this, or None."""
+        return next((d.do for d in reversed(self.work.decisions) if d.subject == subject), None)
 
     # What to do about it.
 
     def explain_change(self):
         """The planner says what changed, from the newest text. After two tries Forge shows it itself."""
-        tries = [r for r in self.runs if r.saw == changed_issues(self.work)]
+        changed, said = changed_issues(self.work), {}
+        tries = [r for r in self.runs if r.returns == 'plan' and set(changed) <= set(r.saw)]
         if tries and tries[-1].state != 'ended':
-            return WaitNext('the worker')
-        said = difference(self.work, self.runs)
-        planner = self.choose('plan', set())
-        if said or len(tries) >= MAX_EXPLAIN_TRIES or not (planner and self.available.providers and self.has_time()):
+            return WaitNext('worker')
+        for run in tries:
+            lines = run.result.difference.splitlines() if run.result else ()
+            if len(lines) == len(run.saw):
+                said.update({number: line for (number, _), line in zip(run.saw, lines) if questions.explains(line)})
+        planner = self.choose('plan', ())
+        if (all(number in said for number, _ in changed) or len(tries) >= MAX_EXPLAIN_TRIES
+                or not (planner and self.available.providers and self.has_time())):
             return AskNext(questions.issue_changed(self.work, said))
         return RunNext(planner.name)
 
-    def recover(self, run, returns):
+    def recover(self, run):
         """The recovery table: a run ended without what it was for."""
-        if run.ending == 'stopped' and not run.fault and self.answered(run):
-            return self.run(returns)
-        if run.fault or run.ending == 'stopped':
-            return self.again(run, returns)
+        if run.ending == 'stopped':
+            return self.run(run.returns)  # Only an edit stops a run, and the edit has been settled.
         if run.ending == 'blocked':
-            return self.unblock(run, returns)
-        if returns == 'change':
+            return self.unblock(run)
+        if run.returns == 'change' and not run.fault:
             return self.build('builds')
-        return self.again(run, returns)  # A check that failed says nothing about the code.
+        return self.again(run)  # A check that failed says nothing about the code.
 
-    def again(self, run, returns):
+    def again(self, run):
         if self.work.faults_used < MAX_FAULT_RETRIES:
-            return self.run(returns, 'faults')
+            return self.run(run.returns, 'faults')
         if run.fault == 'provider':
             return ProblemNext(f'provider:{run.provider}', 'The connection to an AI provider keeps failing.')
         return ProblemNext(f'run:{run.template}', 'A worker keeps stopping before it is done.')
 
-    def lacking(self, run):
-        """What a blocked run lacked: tools for Forge to supply, or things to ask a person about.
-
-        Tools come first. Both are empty when the template already offers it all: it was promised, or added since.
-        """
+    def unblock(self, run):
+        """Tools are for Forge to supply. Then a person is asked one thing, and only once."""
         missing = run.result.missing if run.result else ()
-        known = {requirement(name).split('>=')[0] for t in self.available.templates for name in t.tools + t.services}
-        # A tool is Forge's to supply, also when the worker calls it a missing answer.
-        tools = {requirement(m.name) for m in missing if m.kind in ('tool', 'service') or m.kind == 'answer'
-                 and requirement(m.name).split('>=')[0] in known and ONLY_A_TOOL.fullmatch(m.name.strip())}
-        access = tuple(m for m in missing if m.kind == 'access')
-        names = tools | {requirement(m.name) for m in access}
-        if names and offers(self.template(run), names):
-            return set(), ()
-        return tools, () if tools else access or missing[:1]  # One question at a time.
+        same = next((t for t in self.available.templates if t.name == run.template), None)
+        allowed = set(map(requirement, self.work.needs))
+        answers = [m for m in missing if m.kind == 'answer']
+        access = {requirement(m.name): m for m in missing if m.kind == 'access'}
+        if same and offers(same, access):
+            access = {}  # It was promised, or has been added since.
+        needed = {requirement(m.name) for m in missing if m.kind in ('tool', 'service')} | allowed & set(access)
+        swap = None
+        if needed and not (same and offers(same, needed)):
+            swap = self.choose(run.returns, needed, no_wider_than=None if allowed & set(access) else run)
+            if swap is None or self.work.swaps_used >= MAX_SWAPS:
+                return self.lacks(needed)
 
-    def unblock(self, run, returns):
-        tools, ask = self.lacking(run)
-        if tools:
-            swap = self.choose(returns, tools, no_wider_than=self.template(run))
-            if swap and self.work.swaps_used < MAX_SWAPS:
-                return self.run(returns, 'swaps', swap)
-            return self.lacks(tools)
-        if not ask:
-            return self.again(run, returns)
-        if ask[0].kind == 'access':
-            names = {requirement(m.name) for m in ask}
-            template = self.choose(returns, names)
-            if template is None:
-                return self.lacks(names)
-            if names <= set(map(requirement, self.work.needs)):
-                return self.run(returns, 'swaps', template) if self.work.swaps_used < MAX_SWAPS else self.lacks(names)
-            if not self.answered(run):
-                return AskNext(questions.more_access(self.work, ask[0], sorted(names)))
-        elif not self.answered(run):
-            return AskNext(questions.unclear(self.work, ask[0]))
-        return self.run(returns)
+        question = None
+        if asked := set(access) - allowed:
+            if self.choose(run.returns, asked) is None:
+                return self.lacks(asked)
+            question = questions.more_access(self.work, run, access[min(asked)], sorted(asked))
+        elif answers and questions.is_upkeep(self.work, answers[0], self.available.templates):
+            return ProblemNext(f'asks:{run.template}', 'A worker needs something that only Forge can set up.')
+        elif answers:
+            question = questions.unclear(self.work, run, answers[0])
+        if question and not self.decided(question.subject):
+            if questions.answered_before(self.work, question):
+                return ProblemNext(f'repeats:{run.template}', 'A worker keeps asking what was already answered.')
+            return self.ask(question)
+        if swap:
+            return self.run(run.returns, 'swaps', swap)
+        return self.run(run.returns) if question else self.again(run)
 
     def lacks(self, names):
         return ProblemNext('missing:' + ','.join(sorted(names)), 'No worker has everything this work needs.')
+
+    def ask(self, question):
+        """Time first: an answer allows one run, which must then be able to start."""
+        return AskNext(question if self.has_time() else questions.more_minutes(self.work))
 
     def build(self, counts):
         """Build, or build again with what was wrong, until the tries are used up."""
         used, limit = ((self.work.mac_rounds, MAX_MAC_ROUNDS) if counts == 'mac'
                        else (self.work.builds_used, MAX_BUILDS))
         if used >= limit:
-            return AskNext(questions.goal_not_reached(self.work, self.findings('change')))
+            return self.ask(questions.goal_not_reached(self.work, self.findings()))
         return self.run('change', counts)
 
     def run(self, returns, counts=None, template=None):
         """Every start goes through here: time, template and provider are settled in one place."""
         if not self.has_time():
             return AskNext(questions.more_minutes(self.work))
-        needs = set(self.work.needs)
-        template = template or self.choose(returns, needs)
+        template = template or self.choose(returns, self.work.needs)
         if template is None and returns != 'change':
-            template = self.choose(returns, set())  # A check may do without, and says so if not.
+            template = self.choose(returns, ())  # A check may do without, and says so if not.
         if template is None:
-            return self.lacks(needs or {returns})
+            return self.lacks(self.work.needs or (returns,))
         avoid = self.avoid(returns)
         if not set(self.available.providers) - {avoid}:
-            return WaitNext('a free AI provider')
-        return RunNext(template.name, avoid, self.findings(returns), counts)
+            return WaitNext('provider')
+        return RunNext(template.name, avoid, self.findings() if returns == 'change' else (), counts)
 
     def has_time(self):
         return self.work.minutes_limit - self.work.minutes_used >= 1  # A run gets whole minutes.
 
     def choose(self, returns, names, no_wider_than=None):
         """The loaded template with the least access that offers these names, or the one already in use."""
-        fits = [t for t in match((), self.available.templates) if t.returns == returns and offers(t, names)]
-        if no_wider_than:
-            return next((t for t in fits if no_wider(t, no_wider_than, names)), None)
-        last = next((r.template for r in reversed(self.runs) if r.template in {t.name for t in fits}), None)
-        return next((t for t in fits if t.name == last), fits[0] if fits else None)
+        fits = [t for t in match((), self.available.templates) if t.returns == returns and offers(t, names)
+                and (no_wider_than is None or no_wider(t, no_wider_than, names))]
+        used = next((r.template for r in reversed(self.runs) if r.template in {t.name for t in fits}), None)
+        return next((t for t in fits if used in (None, t.name)), None)
 
     def avoid(self, returns):
         """A verdict never comes from the provider that built the head. A new build prefers another one."""
         if returns != 'change':
             return next(r.provider for r in reversed(self.runs) if r.published_oid == self.work.head_oid)
-        tried = [r.provider for r in self.runs if r.ending in ('done', 'failed') and not r.fault
-                 and r.template in {t.name for t in self.available.templates if t.returns == 'change'}]
+        tried = [r.provider for r in self.runs
+                 if r.returns == 'change' and r.ending in ('done', 'failed') and not r.fault]
         return tried[-1] if tried and set(self.available.providers) - {tried[-1]} else None
 
-    def findings(self, returns):
-        """What the next worker has to know: what the checks said, and how the last run ended."""
+    def findings(self):
+        """What the next builder has to put right. A person's answers reach it with the Work."""
         found = []
-        for name in required_checks(self.work.needs) if returns == 'change' else ():
+        for name in required_checks(self.work.needs):
             check = self.check(name)
             if self.verdict(name) != 'changes':
                 continue
             if check.verdict == 'ask':
                 concern = self.concern(check)
-                risk = f'{concern.about} {concern.details}'.strip() if concern else 'see the security check'
-                found.append(Finding('', None, f'The operator chose the safer way. Avoid this risk: {risk}'))
+                found.append(Finding('', None, f'Do it without this risk: {concern.about} {concern.details}'.strip()))
             else:
                 found += check.findings or [Finding('', None, f'The {name} check failed. {check.url or ""}'.strip())]
-        needs = set(map(requirement, self.work.needs))
-        ended = [r for r in self.history(returns) if not r.fault and r.ending != 'stopped']
-        for run in ended:
-            if run.ending == 'blocked' and self.answered(run):
-                found += [Finding('', None, f'Go on without this, using your own judgment: {m.name}')
-                          for m in self.lacking(run)[1] if requirement(m.name) not in needs]
-        if ended and ended[-1].ending == 'failed' and ended[-1].result:
-            found.append(Finding('', None, ended[-1].result.why))
-        return tuple(dict.fromkeys(found))
-
-
-ONLY_A_TOOL = re.compile(  # Such as "sqlite 3.51.3 is not installed".
-    r'[a-z][a-z0-9_-]*[\sv\d.<>=~]*((is |was )?(missing|unavailable|not (found|installed|available)))?', re.I)
+        tried = [r for r in self.runs if r.returns == 'change' and r.scope_hash == self.work.scope_hash and not r.fault]
+        if tried and tried[-1].ending == 'failed' and tried[-1].result:
+            found.append(Finding('', None, tried[-1].result.why))
+        return tuple(found)
 
 
 def requirement(name):
@@ -276,8 +252,8 @@ def offers(template, names):
     return bool(match(names, (template,)))
 
 
-def no_wider(new, old, missing):
-    """A swap may add the missing service itself, and no other access."""
-    return (new.name != old.name and (old.code == 'write' or new.code == 'read')
-            and (old.network == 'packages' or new.network == 'none')
-            and set(new.services) <= set(old.services) | missing)
+def no_wider(new, run, missing):
+    """A swap may add the missing service, which lives inside the worker's own sandbox, and no other access."""
+    code, network, services = run.access
+    return (new.name != run.template and (code == 'write' or new.code == 'read')
+            and (network == 'packages' or new.network == 'none') and set(new.services) <= {*services, *missing})

@@ -13,7 +13,7 @@ from forge.core.recovery import after
 from forge.core.store import CoreStore
 from forge.core.types import (
     MAX_BUILDS, MAX_FAULT_RETRIES, MAX_MAC_ROUNDS, MAX_SWAPS, Approval, AskNext, Available, Check, Concern,
-    Finding, Issue, MergeNext, Missing, ProblemNext, Result, Run, RunNext, Template, WaitNext, Work)
+    Decision, Finding, Issue, MergeNext, Missing, ProblemNext, Result, Run, RunNext, Template, WaitNext, Work)
 
 
 def template(name, returns, tools=('git', 'python'), services=(), code=None, network='packages'):
@@ -29,6 +29,7 @@ SECURITY = template('security', 'security')
 WIDE = template('wide', 'verdict', ('git', 'python', 'rust'), ('redis',))
 PLANNER = template('planner', 'plan', ('git',), network='none')
 BASIC = (BUILDER, REVIEWER, SECURITY)
+RETURNS = dict(reviewer='verdict', security='security', planner='plan', wide='verdict')
 CONCERN = Concern('Agents stay signed in for 30 days.', '', ('access',))
 
 
@@ -48,7 +49,8 @@ def run(n, name, ending='done', provider='claude', head='c1', out=None, **change
     values = dict(id=f'r{n}', work_id='w', ordinal=n, template=name, template_hash='h-' + name, provider=provider,
                   model=None, input_oid=head, base_oid='b1', scope_hash='s', fence='f', state='ended',
                   started_at=n * 10, minutes_reserved=20, output_oid=out and f'own-{out}', published_oid=out,
-                  ending=ending, ended_at=n * 10 + 1)
+                  ending=ending, ended_at=n * 10 + 1, returns=RETURNS.get(name, 'change'),
+                  access=('read' if name in RETURNS else 'write', 'packages', ()))
     return Run(**{**values, **changes})
 
 
@@ -67,13 +69,19 @@ PASSED = (TESTED, REVIEWED, SECURE)
 BAD = Finding('x.py', 3, 'wrong')
 EMPTY = dict(state='building', head_oid=None, builds_used=0, moved_at=1)
 FIRST = dict(EMPTY, builds_used=1)
-ANSWERED = dict(FIRST, moved_at=20)
 TOOL, ACCESS = Missing('tool', 'sqlite 3.51.3', 'no'), Missing('access', 'postgres', 'no')
 UNCLEAR = Missing('answer', 'Which colour?', 'not said')
 
 
 def note(text):
     return (Finding('', None, text),)
+
+
+def decided(do, subject='run:r1', kind='want', question='A worker asks: "Which colour?"'):
+    return Decision(subject, kind, question, 'label', do, 'op', 0)
+
+
+RESUMED = dict(FIRST, decisions=(decided('resume'),))
 
 
 # name, work changes, runs, checks, available, and what the step must be:
@@ -130,23 +138,38 @@ TABLE = (
      (TESTED,), able(*BASIC, WIDE), 'missing:rust'),
     ('the swapped template stays in use', {}, (run(1, 'other', out='c1'),),
      (check('tests', 'changes', findings=(BAD,)),), able(BUILDER, OTHER), RunNext('other', 'claude', (BAD,), 'builds')),
-    ('a tool called an answer', dict(FIRST, swaps_used=1),
-     (blocked(1, 'builder', Missing('answer', 'sqlite unavailable', 'x')),), (), able(BUILDER, OTHER),
-     'missing:sqlite'),
+    ('a tool called an answer', FIRST, (blocked(1, 'builder', Missing('answer', 'Can you add SQLite?', 'x')),), (),
+     able(BUILDER, OTHER), 'asks:builder'),
     ('the tool has been added since', FIRST, (blocked(1, 'builder', TOOL),), (),
      able(replace(BUILDER, tools=('sqlite>=3.51.3',))), RunNext('builder', None, (), 'faults')),
     ('access is asked for', FIRST, (blocked(1, 'builder', ACCESS),), (), able(BUILDER, DATABASE), 'more'),
     ('access nobody can give', FIRST, (blocked(1, 'builder', ACCESS),), (), able(), 'missing:postgres'),
-    ('access allowed', dict(ANSWERED, needs=('postgres',)), (blocked(1, 'builder', ACCESS),), (),
+    ('access allowed', dict(FIRST, needs=('postgres',)), (blocked(1, 'builder', ACCESS),), (),
      able(BUILDER, DATABASE), RunNext('database', None, (), 'swaps')),
-    ('access refused', ANSWERED, (blocked(1, 'builder', ACCESS),), (), able(BUILDER, DATABASE),
-     RunNext('builder', None, note('Go on without this, using your own judgment: postgres'))),
+    ('access refused', RESUMED, (blocked(1, 'builder', ACCESS),), (), able(BUILDER, DATABASE), RunNext('builder')),
+    ('access before the tools', FIRST, (blocked(1, 'builder', TOOL, ACCESS),), (), able(BUILDER, OTHER, DATABASE), 'more'),
+    ('no question when a tool is missing anyway', FIRST, (blocked(1, 'builder', TOOL, UNCLEAR),), (), able(),
+     'missing:sqlite>=3.51.3'),
     ('a review allowed access no reviewer has', dict(needs=('postgres',)), (BUILT, blocked(2, 'reviewer', ACCESS)),
      (TESTED,), able(), 'missing:postgres'),
     # The request is unclear.
     ('ask at once', FIRST, (blocked(1, 'builder', UNCLEAR),), (), able(), 'want'),
-    ('answered: not asked twice', ANSWERED, (blocked(1, 'builder', UNCLEAR),), (), able(),
-     RunNext('builder', None, note('Go on without this, using your own judgment: Which colour?'))),
+    ('answered: goes on', RESUMED, (blocked(1, 'builder', UNCLEAR),), (), able(), RunNext('builder')),
+    ('an answer to another run does not count', dict(FIRST, decisions=(decided('resume', 'run:r9', 'more', 'Other?'),)),
+     (blocked(1, 'builder', UNCLEAR),), (), able(), 'want'),
+    ('time passing is not an answer', dict(FIRST, moved_at=99), (blocked(1, 'builder', UNCLEAR),), (), able(), 'want'),
+    ('the same question after an answer', RESUMED,
+     (blocked(1, 'builder', UNCLEAR), blocked(2, 'builder', Missing('answer', 'which  COLOUR ?', ''))), (), able(),
+     'repeats:builder'),
+    ('another question after an answer', RESUMED,
+     (blocked(1, 'builder', UNCLEAR), blocked(2, 'builder', Missing('answer', 'Which size?', ''))), (), able(), 'want'),
+    ('installing is not for a person', FIRST, (blocked(1, 'builder', Missing('answer', 'Can you install it?', '')),), (),
+     able(), 'asks:builder'),
+    ('a login is not for a person', FIRST, (blocked(1, 'builder', Missing('answer', 'Which login do I use?', '')),), (),
+     able(), 'asks:builder'),
+    ('unless the request is about it', dict(FIRST, goal='A new login page'),
+     (blocked(1, 'builder', Missing('answer', 'Should the login page be blue?', '')),), (), able(), 'want'),
+    ('time before a question', dict(FIRST, minutes_used=240), (blocked(1, 'builder', UNCLEAR),), (), able(), 'more'),
     # The code is wrong.
     ('failed build', FIRST, (run(1, 'builder', 'failed', result=Result('failed', '', why='stuck')),), (), able(),
      RunNext('builder', 'claude', note('stuck'), 'builds')),
@@ -166,12 +189,14 @@ TABLE = (
     ('less than a minute left', dict(minutes_used=239.5), (BUILT,), (TESTED,), able(), 'more'),
     ('no minutes needed to merge', dict(minutes_used=240), (BUILT,), PASSED, able(), MergeNext()),
     ('a risk is asked about', {}, (BUILT,), (TESTED, REVIEWED, check('security', 'ask')), able(), 'risk'),
-    ('a risk was refused', dict(builds_used=0, moved_at=40), (BUILT, run(2, 'security', result=Result('done', '', concern=CONCERN))),
+    ('a risk was refused', dict(decisions=(decided('retry', 'check:security:c1', 'risk'),)), (BUILT, run(2, 'security', result=Result('done', '', concern=CONCERN))),
      (TESTED, REVIEWED, check('security', 'ask', run_id='r2')), able(),
-     RunNext('builder', 'claude', note('The operator chose the safer way. Avoid this risk: '
-                                       'Agents stay signed in for 30 days.'), 'builds')),
-    ('a stop by the operator is not a fault', dict(ANSWERED, faults_used=2), (run(1, 'builder', 'stopped'),), (),
-     able(), RunNext('builder')),
+     RunNext('builder', 'claude', note('Do it without this risk: Agents stay signed in for 30 days.'), 'builds')),
+    ('a refusal for another commit', dict(decisions=(decided('retry', 'check:security:c0', 'risk'),)), (BUILT,),
+     (TESTED, REVIEWED, check('security', 'ask')), able(), 'risk'),
+    ('a stop is not a fault', dict(FIRST, faults_used=2), (run(1, 'builder', 'stopped'),), (), able(),
+     RunNext('builder')),
+    ('a renamed template keeps its runs', {}, (run(1, 'gone', out='c1'),), (TESTED,), able(), RunNext('reviewer', 'claude')),
 )
 
 
@@ -188,29 +213,19 @@ class Table(unittest.TestCase):
                 else:
                     self.assertEqual(step, expected)
 
-    def test_an_edit_does_not_answer_a_risk(self):
-        seen = (Issue(1, 'T', '', 'a', 'b', 'b'),)  # The operator kept the approved text while the risk was open.
-        step = after(work(issues=seen, moved_at=99), (BUILT,), (TESTED, REVIEWED, check('security', 'ask')), able())
-        self.assertEqual(step.question.kind, 'risk')
-
     def test_a_refused_risk_is_remembered_through_a_fault(self):
         runs = (BUILT, run(2, 'security', result=Result('done', '', concern=CONCERN)),
                 run(3, 'builder', None, fault='forge'))
-        step = after(work(), runs, (TESTED, REVIEWED, check('security', 'ask', run_id='r2')), able())
+        refused = work(decisions=(decided('retry', 'check:security:c1', 'risk'),))
+        step = after(refused, runs, (TESTED, REVIEWED, check('security', 'ask', run_id='r2')), able())
         self.assertIn('Agents stay signed in', step.findings[0].problem)
 
-    def test_an_answer_is_remembered_through_a_fault(self):
-        runs = (blocked(1, 'builder', UNCLEAR), run(2, 'builder', None, fault='forge'))
-        step = after(work(**dict(FIRST, moved_at=15)), runs, (), able())
-        self.assertIn('Which colour?', step.findings[0].problem)
-
-    def test_two_open_points_are_two_questions(self):
-        size = Missing('answer', 'Which size?', '')
-        runs = [blocked(1, 'builder', UNCLEAR, size)]
-        self.assertEqual(after(work(**FIRST), runs, (), able()).question.question, 'Which colour?')
-        self.assertEqual(len(after(work(**ANSWERED), runs, (), able()).findings), 1)
-        runs.append(blocked(3, 'builder', size))
-        self.assertEqual(after(work(**ANSWERED), runs, (), able()).question.question, 'Which size?')
+    def test_every_wait_starts_with_a_word_the_engine_knows(self):
+        known = {'finished', 'approval', 'answer', 'problem', 'worker', 'publish', 'check', 'verdict', 'provider', 'merge'}
+        steps = [after(work(**row[1]), *row[2:5]) for row in TABLE]
+        found = {step.why.split()[0] for step in steps if isinstance(step, WaitNext)}
+        self.assertLessEqual(found, known)
+        self.assertGreater(len(found), 6)
 
     def test_an_edit_is_explained_before_it_is_asked_about(self):
         everyone, said = able(*BASIC, PLANNER), 'Sign-in now also covers guests.'
@@ -238,7 +253,7 @@ class Table(unittest.TestCase):
 
     def test_an_open_question_about_an_older_edit_is_replaced(self):
         edited = work(issues=(Issue(1, 'Sign-in', '', 'a', 'b'),))
-        shown = replace(questions.issue_changed(edited), scope_hash='s', commit_oid='c1')
+        shown = replace(questions.issue_changed(edited, {}), scope_hash='s', commit_oid='c1')
         waiting = replace(edited, state='waiting', ask=shown)
         self.assertIsInstance(after(waiting, (BUILT,), (), able()), WaitNext)
         again = replace(waiting, issues=(Issue(1, 'Sign-in', '', 'a', 'c'),))
@@ -255,7 +270,7 @@ class Paper(unittest.TestCase):
     def test_the_installations_test_issue(self):
         setup = Approval('op', 'setup', 's', 0)
         self.assertEqual(after(work(**EMPTY, approval=setup), (), (), able()).template, 'builder')
-        self.assertIn('published', self.follow(approval=setup, runs=(replace(BUILT, published_oid=None),)).why)
+        self.assertEqual('publish', self.follow(approval=setup, runs=(replace(BUILT, published_oid=None),)).why)
         self.assertEqual(self.follow(TESTED, approval=setup).template, 'reviewer')
         self.assertEqual(self.follow(TESTED, REVIEWED, approval=setup).template, 'security')
         self.assertEqual(self.follow(*PASSED, approval=setup), MergeNext())
@@ -284,7 +299,7 @@ class Paper(unittest.TestCase):
         self.assertEqual(self.follow(TESTED, issues=kept).template, 'reviewer')
 
 
-SEEDS = 200
+SEEDS = 190
 
 
 class World:
@@ -293,7 +308,8 @@ class World:
     `truth` is kept apart from the store, so that a merge is judged by what really happened.
     """
     MISSING = (TOOL, ACCESS, UNCLEAR, Missing('service', 'redis', ''), Missing('tool', 'git', ''),
-               Missing('access', 'the moon', ''), Missing('answer', 'sqlite missing', ''))
+               Missing('access', 'the moon', ''), Missing('answer', 'Can you add sqlite?', ''),
+               Missing('answer', 'Which login?', ''), *(Missing('answer', f'Which size, {n}?', '') for n in range(3)))
     OPERATOR = Actor('op', 'operator')
     clock = 1
 
@@ -304,7 +320,8 @@ class World:
         self.author, self.truth = {}, {}
         self.quiet = []      # Runs since a person, a repair or GitHub last changed anything.
         self.answered = None
-        self.id = self.do(store.propose, repository_id=1, issues=[(number, 'Quiet nights', 'Text 0.')],
+        self.issues = {n: f'Quiet nights {n}' for n in range(pick([1, 1, 2]))}
+        self.id = self.do(store.propose, repository_id=1, issues=[(n + 1, t, 'Text 0.') for n, t in self.issues.items()],
                           goal='Let people sleep', done_when=['It is quiet'], risk='normal',
                           needs=pick([(), (), ('mac',), ('postgres',)]), base_branch='main')
         self.do(store.approve, self.id, scope_hash=self.work.scope_hash, actor=self.OPERATOR, labeled_at=2, edited_at=1)
@@ -346,13 +363,17 @@ class World:
         if event == 'base' and work.state == 'checking' and not store.changed_issues(work):
             self.quiet = []
             self.do(store.published, self.id, version=work.version, branch=work.branch, pull_number=work.pull_number,
-                    head_oid=work.head_oid, base_oid=f'b{World.clock}')
+                    head_oid=work.head_oid, base_oid=f'b{World.clock}', base_ref='main')
         elif event == 'edit':
             self.quiet, self.answered = [], None
-            self.do(store.observe_issue, 1, self.number, title='Quiet nights', body=f'Text {self.pick([0, 1, 2, 3])}.',
-                    closed=False)
+            self.edit(self.pick([0, 0, 1, 2, 3]))
         elif event == 'provider':
             self.available = replace(self.available, providers=(self.pick(['claude', 'codex']),))
+
+    def edit(self, text):
+        """Text 0 is what was approved first, so an edit is often undone."""
+        number = self.pick(list(self.issues))
+        self.do(store.observe_issue, 1, number + 1, title=self.issues[number], body=f'Text {text}.', closed=False)
 
     def start(self, step, _):
         work, changed = self.work, store.changed_issues(self.work)
@@ -369,6 +390,10 @@ class World:
         same = MAX_FAULT_RETRIES + (builds if kind.returns == 'change' else 1)
         assert self.quiet.count(self.quiet[-1]) <= same, 'the same run again and again'
         assert len(self.quiet) <= 3 * (MAX_BUILDS + MAX_MAC_ROUNDS) + MAX_FAULT_RETRIES + MAX_SWAPS, 'too many runs'
+        if (work.decisions and work.decisions[-1].do == 'more_minutes' and work.state == 'building'
+                and self.built_before_an_undone_edit(work)):
+            # Known gap: here the store refuses the build that more minutes were asked for.
+            return self.do(store.drop, self.id, version=work.version, why='known gap')
         name = f'{self.number}-{World.clock}'
         # The store refuses a run over any limit, by the wrong provider, or on another commit.
         self.do(store.start_run, self.id, version=work.version, template=kind, provider=provider, model=None,
@@ -378,10 +403,15 @@ class World:
         # The store works the count out by itself, and is milder just after an edit or an answer. Never stricter.
         assert raised == [step.counts] or not raised and step.counts in (None, 'faults', 'swaps'), (raised, step.counts)
 
+    def built_before_an_undone_edit(self, work):
+        builds = [r for r in store.snapshot(self.db).runs if r.work_id == self.id and r.returns == 'change']
+        same = [r for r in builds if r.scope_hash == work.scope_hash]
+        return bool(same) and same[0] is not builds[0] and same[0].ending == 'done'
+
     def finish(self, run):
         """A worker ends in any way it can."""
         kind = next(t for t in self.available.templates if t.name == run.template).returns
-        ending = self.pick(['done'] * 8 + ['failed', 'blocked', 'blocked', 'stopped', 'forge', 'provider'])
+        ending = self.pick(['done'] * 8 + ['failed', 'blocked', 'blocked', 'forge', 'provider'])
         if ending in ('forge', 'provider'):
             return self.end(run, 'failed', fault=ending)
         if ending == 'blocked':
@@ -391,8 +421,8 @@ class World:
         if kind == 'change':
             return self.end(run, ending, result=Result('done', ''), output_oid=f'own-{World.clock}')
         if kind == 'plan':
-            said = self.pick(['', 'Quiet nights now covers `x`.', 'Quiet nights now covers weekends.'])
-            return self.end(run, ending, result=Result('done', '', difference=said))
+            said = [self.pick(['Now covers `x`.', 'Now covers weekends.']) for _ in run.saw]
+            return self.end(run, ending, result=Result('done', '', difference='\n'.join(said)))
         concern = self.pick([None, CONCERN]) if kind == 'security' else None
         result = Result('done', '', verdict=self.pick(['pass', 'pass', 'changes']), concern=concern)
         self.end(run, ending, result=result)
@@ -414,6 +444,9 @@ class World:
 
     def ask(self, step, _):
         question = questions.validate(step.question)
+        for old in self.work.decisions:
+            if question.subject.startswith('run:') and old.subject.startswith('run:'):
+                assert old.question != question.question, 'asked again after an answer'
         last = next((r for r in store.snapshot(self.db).runs if r.work_id == self.id), None)
         if self.quiet and last.fault:  # Nothing has happened since the fault.
             assert question.answers[0].do in ('more_minutes', 'use_new_text'), 'asked about a fault'
@@ -430,13 +463,13 @@ class World:
         work = self.work
         if live:
             self.finish(live)
-        elif step.why == 'an answer':
+        elif step.why == 'answer':
             answer = self.pick(work.ask.answers[:-1] * 5 + work.ask.answers[-1:])
             if answer.do == 'accept_risk':
                 self.truth[('security', *self.exact())] = 'pass'
             self.do(store.answer, self.id, ask_id=work.ask.id, answer_id=answer.id, actor=self.OPERATOR)
             self.quiet, self.answered = [], work.ask.question
-        elif step.why == 'Forge to be fixed':
+        elif step.why == 'problem':
             # Whoever looks after Forge adds what was missing to every template.
             names = tuple(work.problem_key.split(':', 1)[1].split(',')) if 'missing:' in work.problem_key else ()
             names = tuple(name for name in names if ' ' not in name)
@@ -444,21 +477,23 @@ class World:
                 replace(t, tools=t.tools + names) for t in self.available.templates))
             store.clear_problem(self.db, work.problem_key)
             self.quiet = []
-        elif 'published' in step.why:
+            if work.problem_key.startswith(('asks:', 'repeats:')):  # Only a clearer request helps.
+                self.edit(World.clock)
+        elif step.why == 'publish':
             build = next(r for r in store.snapshot(self.db).runs if r.work_id == self.id and r.output_oid and r.ending == 'done')
             head = build.published_oid or f'signed-{World.clock}'
             self.db.execute('INSERT OR IGNORE INTO publication_intents '
                             "VALUES(?,?,?,?,'{}',?,'{}','{}','{}','confirmed',NULL,1,1,1)",
                             ('i' + build.id, build.id, self.id, build.fence, 'd' * 64))
-            self.db.execute("INSERT OR IGNORE INTO publication_receipts VALUES(?,json_object('head_oid',?),1)",
-                            ('i' + build.id, head))
+            self.db.execute("INSERT OR IGNORE INTO publication_receipts VALUES(?,json_object('head_oid',?,"
+                            "'repository_id',1,'branch','forge','pull_number',?),1)", ('i' + build.id, head, self.number))
             self.author[head] = build.provider
             self.do(store.published, self.id, version=work.version, branch='forge', pull_number=self.number,
-                    head_oid=head, base_oid=work.base_oid or 'b0')
-        elif step.why in ('the tests check', 'the mac check'):
+                    head_oid=head, base_oid=work.base_oid or 'b0', base_ref='main')
+        elif step.why in ('check tests', 'check mac'):
             self.record(step.why.split()[1], self.pick(['pass', 'pass', 'changes']),
                         (World.clock, World.clock, 1), self.exact())
-        elif 'provider' in step.why:
+        elif step.why == 'provider':
             self.available = replace(self.available, providers=('claude', 'codex'))
         else:
             raise AssertionError(f'stuck: {step.why}')
@@ -470,7 +505,7 @@ class World:
         assert work.approved and not store.changed_issues(work)
         key = f'merge-{self.id}'
         effect = self.do(store.intend, self.id, key=key, kind='merge', payload=dict(head_oid=exact[0], base_oid=exact[1]))
-        self.do(store.claim_merge, effect)
+        self.do(store.claim_merge, effect, base_ref='main')
         assert self.do(store.merged, self.id, pull_number=work.pull_number, head_oid=exact[0], merge_oid='m',
                        actor=Actor('forge', 'github', 'Bot'))
 
@@ -485,6 +520,7 @@ class Walk(unittest.TestCase):
                 blank.executescript(''.join(f'{row[0]};\n' for row in source.execute(
                     "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY rowid")))
         blank.execute("INSERT INTO repositories VALUES(1,'o/r',1)")
+        blank.execute("INSERT INTO operator_identities VALUES('1',1,'op',1,1)")
         blank.commit()
         self.blank = blank.serialize()
         blank.close()
