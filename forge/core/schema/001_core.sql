@@ -128,6 +128,21 @@ CREATE TABLE moves (
     at REAL NOT NULL
 ) STRICT;
 
+-- What people answered, once per question.
+CREATE TABLE decisions (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id TEXT NOT NULL UNIQUE,
+    work_id TEXT NOT NULL REFERENCES works(id),
+    subject TEXT NOT NULL CHECK (subject != ''),
+    kind TEXT NOT NULL,
+    question TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    action TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    at REAL NOT NULL
+) STRICT;
+CREATE INDEX decisions_by_work ON decisions(work_id, sequence);
+
 CREATE TABLE effects (
     id TEXT PRIMARY KEY NOT NULL,
     work_id TEXT REFERENCES works(id),
@@ -191,6 +206,8 @@ BEGIN SELECT RAISE(ABORT,'minutes never go back'); END;
 CREATE TRIGGER work_no_delete BEFORE DELETE ON works BEGIN SELECT RAISE(ABORT,'works are kept'); END;
 CREATE TRIGGER moves_no_update BEFORE UPDATE ON moves BEGIN SELECT RAISE(ABORT,'moves are append-only'); END;
 CREATE TRIGGER moves_no_delete BEFORE DELETE ON moves BEGIN SELECT RAISE(ABORT,'moves are append-only'); END;
+CREATE TRIGGER decisions_no_update BEFORE UPDATE ON decisions BEGIN SELECT RAISE(ABORT,'decisions are append-only'); END;
+CREATE TRIGGER decisions_no_delete BEFORE DELETE ON decisions BEGIN SELECT RAISE(ABORT,'decisions are append-only'); END;
 CREATE TRIGGER run_ended_stays BEFORE UPDATE ON runs WHEN OLD.state = 'ended'
 BEGIN SELECT RAISE(ABORT,'an ended run never changes'); END;
 CREATE TRIGGER run_inputs_stay BEFORE UPDATE OF id, repository_id, work_id, ordinal, returns, template, template_hash, provider, model,
