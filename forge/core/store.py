@@ -3,6 +3,7 @@
 It keeps every rule of forge/store/db.py with its own schema. The old store and
 its marker stay as they are, so the old version still starts.
 """
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import shutil
@@ -14,11 +15,18 @@ from ..store.db import StoreError
 from ..store.migration.snapshot import operation_lock
 
 DIRECTORY, MARKER, LABEL = 'sqlite-v2', 'storage-v2', 'forge-sqlite-v2'
-_STAGING = '.core-sqlite-'
+_STAGING, _OURS = '.core-sqlite-', '.staging'
 
 
 class CoreStore(storage.Store):
     schema_directory = Path(__file__).parent / 'schema'
+
+    def _configure_connection(self, connection):
+        super()._configure_connection(connection)
+        # Without it, INSERT OR REPLACE deletes a row past its delete trigger.
+        connection.execute('PRAGMA recursive_triggers=ON')
+        if connection.execute('PRAGMA recursive_triggers').fetchone()[0] != 1:
+            raise StoreError('store_invalid', 'Required SQLite settings could not be enabled')
 
 
 def selected(root):
@@ -33,6 +41,16 @@ def required(root):
     return store
 
 
+@contextmanager
+def maintenance(root):
+    """Nothing else may run or change this installation: neither version's
+    supervisor, and no other command that selects a store."""
+    from ..factory.control import controller_lock
+    storage._private(root, directory=True)
+    with operation_lock(root, '.migration-host.lock'), controller_lock(root):
+        yield
+
+
 def create(root, *, instance_id=None, fill=None):
     """Make and select the new store, all or nothing.
 
@@ -40,48 +58,46 @@ def create(root, *, instance_id=None, fill=None):
     nothing is left behind.
     """
     root = Path(root).absolute()
-    storage._private(root, directory=True)
-    with operation_lock(root, '.migration-host.lock'):
-        marker, destination = root / 'state' / MARKER, root / DIRECTORY
-        if os.path.lexists(marker):
-            raise StoreError('store_exists', 'This installation already has its new store')
-        for leftover in root.glob(_STAGING + '*'):
+    with maintenance(root):
+        return create_locked(root, instance_id=instance_id, fill=fill)
+
+
+def create_locked(root, *, instance_id=None, fill=None):
+    """`create` for a caller that already holds `maintenance`."""
+    marker, destination = root / 'state' / MARKER, root / DIRECTORY
+    if os.path.lexists(marker) or os.path.lexists(destination):
+        # An unselected store may hold accounts and settings: a person decides.
+        raise StoreError('store_exists', 'This installation already has a new store')
+    for leftover in root.glob(_STAGING + '*'):
+        if (leftover / _OURS).is_file():
             shutil.rmtree(leftover)
-        if os.path.lexists(destination):
-            _discard_unselected(destination)
-        made_state = not marker.parent.exists()
-        staging = Path(tempfile.mkdtemp(prefix=_STAGING, dir=root))
-        pending = marker.with_name(MARKER + '.pending')
-        try:
-            store = CoreStore.create(staging, instance_id)
-            if fill is not None:
-                fill(store)
-            with store.write() as db:
-                db.executemany('INSERT INTO store_metadata VALUES(?,?)',
-                               [('runtime_root', str(root)), ('runtime_active', 'true')])
-            CoreStore.open(staging)
-            marker.parent.mkdir(mode=0o700, exist_ok=True)
-            storage._private(marker.parent, directory=True)
-            pending.unlink(missing_ok=True)
-            os.rename(staging, destination)
-            storage._fsync_directory(root)
-            storage._new_file(pending, f'{LABEL}\n{destination}\n{store.instance_id}\n'.encode())
-            os.rename(pending, marker)
-        except BaseException:
-            pending.unlink(missing_ok=True)
-            marker.unlink(missing_ok=True)
-            shutil.rmtree(staging, ignore_errors=True)
-            shutil.rmtree(destination, ignore_errors=True)
-            if made_state and marker.parent.exists():
-                marker.parent.rmdir()
-            raise
+    made_state, published = not marker.parent.exists(), False
+    staging, pending = Path(tempfile.mkdtemp(prefix=_STAGING, dir=root)), marker.with_name(MARKER + '.pending')
+    try:
+        storage._new_file(staging / _OURS)
+        store = CoreStore.create(staging, instance_id)
+        if fill is not None:
+            fill(store)
+        with store.write() as db:
+            db.executemany('INSERT INTO store_metadata VALUES(?,?)',
+                           [('runtime_root', str(root)), ('runtime_active', 'true')])
+        CoreStore.open(staging)
+        marker.parent.mkdir(mode=0o700, exist_ok=True)
+        storage._private(marker.parent, directory=True)
+        pending.unlink(missing_ok=True)
+        os.rename(staging, destination)
+        published = True
+        (destination / _OURS).unlink()
+        storage._fsync_directory(destination)
+        storage._fsync_directory(root)
+        storage._new_file(pending, f'{LABEL}\n{destination}\n{store.instance_id}\n'.encode())
+        os.rename(pending, marker)
         storage._fsync_directory(marker.parent)
-    return required(root)
-
-
-def _discard_unselected(destination):
-    """A power cut before selection leaves a store nobody used. Never one with work."""
-    with CoreStore(destination).read_snapshot() as db:
-        if db.execute('SELECT 1 FROM works').fetchone():
-            raise StoreError('store_exists', 'An unselected store holds work; explicit recovery is required')
-    shutil.rmtree(destination)
+        return required(root)
+    except BaseException:
+        marker.unlink(missing_ok=True)
+        pending.unlink(missing_ok=True)
+        shutil.rmtree(destination if published else staging)
+        if made_state and marker.parent.exists():
+            marker.parent.rmdir()
+        raise

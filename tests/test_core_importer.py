@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from forge.core import importer
 from forge.core.store import selected
+from forge.factory.control import ControllerBusy, controller_lock
 from forge.operator_auth import OperatorAuth
 from forge.store import runtime
 from forge.store.db import StoreError
@@ -38,7 +39,7 @@ class ImporterTests(unittest.TestCase):
 
     def files(self, *left_out):
         return {str(path.relative_to(self.root)): hashlib.sha256(path.read_bytes()).hexdigest()
-                for path in self.root.rglob('*') if path.is_file() and path.name != '.migration-host.lock'
+                for path in self.root.rglob('*') if path.is_file() and path.name not in ('.migration-host.lock', 'state-supervisor.lock')
                 and not path.name.endswith(('-shm', '-wal')) and path.relative_to(self.root).parts[0] not in left_out}
 
     def rows(self, store, statement):
@@ -88,6 +89,27 @@ class ImporterTests(unittest.TestCase):
         self.refused('secret_invalid')
         secret.unlink()
         self.refused('store_missing')
+
+    def test_every_secret_the_settings_name_is_copied_or_the_import_stops(self):
+        with self.old.write() as db:
+            db.execute("INSERT INTO configuration VALUES('host.json','instance',1,1,'{}','credentials/host.secret',1)")
+        self.refused('store_missing')
+        secret = self.old.root / 'credentials/host.secret'
+        secret.touch(0o600)
+        secret.write_bytes(b'value')
+        new = importer.import_old(self.root)
+        self.assertEqual((new.root / 'credentials/host.secret').read_bytes(), b'value')
+
+    def test_nothing_runs_from_the_first_read_to_the_last(self):
+        with controller_lock(self.root), self.assertRaises(ControllerBusy):
+            importer.import_old(self.root)
+        real = importer.read_marker
+        def read(marker):
+            with self.assertRaises(ControllerBusy), controller_lock(self.root):
+                pass
+            return real(marker)
+        with patch.object(importer, 'read_marker', read):
+            importer.import_old(self.root)
 
     def test_something_that_does_not_fit_stops_the_import(self):
         with self.old.write() as db:

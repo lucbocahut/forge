@@ -18,7 +18,9 @@ def body(binding):
 
 
 def approved_in(db):
-    """The issue the approved installation plan made, or None once setup is done.
+    """The whole scope the approved installation plan covers, and who approved it.
+
+    None once setup is done. The branch is the default one when the issue was made.
 
     An existing issue that a person chose (`binding.number`) is not the
     installer's own: it needs a `ready` label like any other.
@@ -32,8 +34,9 @@ def approved_in(db):
     if not issue or not plan or plan['phase'] != 'pending' or issue['binding']['number'] is not None:
         return None
     binding, approved = issue['binding'], plan['binding']
-    if approved['number'] != issue['number'] or any(
+    if not issue.get('base_branch') or approved['number'] != issue['number'] or any(
             binding[key] != approved[key] for key in ('intent_digest', 'repository', 'setup_id', 'generation')):
         return None
-    return dict(repository_id=binding['repository']['id'], number=issue['number'], title=TITLE,
-                body=body(binding), person='operator:installation:' + binding['setup_id'])
+    scope = dict(repository_id=binding['repository']['id'], issues=[(issue['number'], TITLE, body(binding))], goal=TITLE,
+                 done_when=[], risk='low', needs=[], base_branch=issue['base_branch'])
+    return scope, 'operator:installation:' + binding['setup_id']
