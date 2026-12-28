@@ -116,7 +116,8 @@ class WorkTests(unittest.TestCase):
                  _json({**dict(repository_id=REPO, branch='forge/1', pull_number=5, head_oid=head), **values}))
 
     def publish(self, key, head, **values):
-        return {**dict(version=self.get(key).version, branch='forge/1', pull_number=5, head_oid=head, base_oid=oid('b')), **values}
+        return {**dict(version=self.get(key).version, branch='forge/1', pull_number=5, head_oid=head, base_oid=oid('b'),
+                       base_ref='main'), **values}
 
     def built(self, key, head=oid('a')):
         """The worker's commit is never the one GitHub signs."""
@@ -169,8 +170,9 @@ class WorkTests(unittest.TestCase):
         item = self.get(key)
         return self.do(work.intend, key, key=name, kind='merge', payload=dict(head_oid=item.head_oid, base_oid=item.base_oid))
 
-    def answer(self, key, do, *others, value=None):
-        shown = self.ask(key, do, *(others or ('drop',)), value=value)
+    def answer(self, key, do, *others, value=None, about='work'):
+        asked = replace(question(do, *(others or ('drop',)), value=value), subject=about if about == 'work' else 'run:' + about.id)
+        shown = self.do(work.ask, key, asked, version=self.get(key).version)
         return self.do(work.answer, key, ask_id=shown, answer_id=do, actor=OPERATOR)
 
     def moves(self, key):
@@ -599,21 +601,38 @@ class WorkTests(unittest.TestCase):
             return t.Result('blocked', 'Stuck.', missing=(t.Missing(kind, name, 'Needed.'),))
         key = self.approved()
         other = replace(BUILDER, name='builder-more', services=('postgres',), tools=('sqlite>=3.51',))
-        self.end(self.start(key), 'blocked', result=blocked('access', 'Postgres 16'))
+        first = self.start(key)
+        self.end(first, 'blocked', result=blocked('access', 'Postgres 16'))
         self.no_start('needs_answer', key)
         self.no_start('needs_answer', key, other)  # Wider access, and nobody said yes.
         self.answer(key, 'more_minutes', value=300)
+        self.answer(key, 'resume')  # About something else.
         self.no_start('needs_answer', key)
-        self.answer(key, 'resume')
-        self.end(self.start(key), 'blocked', result=blocked('answer', 'Which colour'))
+        self.answer(key, 'resume', about=first)
+        second = self.start(key)
+        self.end(second, 'blocked', result=blocked('answer', 'Which colour'))
         self.no_start('needs_answer', key)  # That yes was used.
         self.no_start('needs_answer', key, other)
-        self.answer(key, 'resume')
+        self.answer(key, 'resume', about=second)
         self.end(self.start(key), 'blocked', result=blocked('tool', 'sqlite'))
         self.no_start('needs_answer', key)
         self.start(key, other)
         item = self.get(key)
         self.assertEqual((item.builds_used, item.faults_used, item.swaps_used), (1, 0, 1))
+
+    def test_an_answer_lets_only_the_run_it_was_about_go_on(self):
+        key, runs = self.built(self.approved()), {}
+        lacking = t.Result('blocked', 'Stuck.', missing=(t.Missing('answer', 'Which colour', 'Needed.'),))
+        for template in (REVIEWER, SECURITY):
+            runs[template.name] = self.start(key, template, 'two')
+            self.end(runs[template.name], 'blocked', result=lacking)
+        self.answer(key, 'resume', about=runs['security'])
+        self.no_start('needs_answer', key, REVIEWER, 'two')
+        self.answer(key, 'resume', about=runs['reviewer'])
+        for template in (REVIEWER, SECURITY):  # Both were answered, and each goes on once.
+            self.end(self.start(key, template, 'two'), 'blocked', result=lacking)
+            self.no_start('needs_answer', key, template, 'two')
+        self.assertEqual((self.get(key).faults_used, self.get(key).swaps_used), (0, 0))
 
     def test_a_reviewer_that_fails_is_tried_again_and_never_sent_to_a_builder(self):
         for name, template in (('review', REVIEWER), ('security', SECURITY)):
@@ -810,14 +829,14 @@ class WorkTests(unittest.TestCase):
         self.github(key, 'changes', attempt=2)
         payload = dict(head_oid=oid('a'), base_oid=oid('b'))
         self.refused('may_not_merge', work.intend, key, key='merge:1', kind='merge', payload=payload)
-        self.refused('may_not_merge', work.claim_merge, effect)
+        self.refused('may_not_merge', work.claim_merge, effect, base_ref='main')
         self.github(key, 'pass', attempt=3)
         second = self.merge_intent(key, 'merge:2')
         self.assertEqual(self.sql('SELECT key,status FROM effects ORDER BY key'), [('merge:1', 'refused'), ('merge:2', 'intended')])
         self.illegal("INSERT INTO effects(id,work_id,key,kind,payload_json,created_at,updated_at) VALUES('x',?,'k','merge','{}',1,1)", key)
-        self.do(work.claim_merge, second)
+        self.do(work.claim_merge, second, base_ref='main')
         self.assertEqual(self.sql("SELECT status,attempts FROM effects WHERE id=?", second), [('sent', 1)])
-        self.refused('merge_sent', work.claim_merge, second)
+        self.refused('merge_sent', work.claim_merge, second, base_ref='main')
         self.assertEqual(self.merge_intent(key, 'merge:2'), second)
         self.refused('may_not_merge', work.intend, key, key='merge:3', kind='merge', payload=payload)
 
@@ -847,7 +866,7 @@ class WorkTests(unittest.TestCase):
     def uncertain_merge(self):
         key = self.ready_to_merge()
         effect = self.merge_intent(key)
-        self.do(work.claim_merge, effect)
+        self.do(work.claim_merge, effect, base_ref='main')
         self.status('uncertain')
         return key, effect
 
@@ -864,7 +883,7 @@ class WorkTests(unittest.TestCase):
         self.assertEqual(self.sql("SELECT status,json_extract(proof_json,'$.state') FROM effects"), [('refused', 'closed')])
         self.illegal("UPDATE effects SET proof_json=NULL")
         self.illegal("UPDATE effects SET status='sent'")
-        self.refused('merge_sent', work.claim_merge, effect)
+        self.refused('merge_sent', work.claim_merge, effect, base_ref='main')
         self.merge_intent(key, 'merge:2')
 
     def test_a_merge_of_another_head_ends_the_wait_for_ours(self):
@@ -872,7 +891,7 @@ class WorkTests(unittest.TestCase):
             for way_out in ('drop', 'merge'):
                 with self.subTest(state=state, way_out=way_out):
                     key = self.ready_to_merge()
-                    self.do(work.claim_merge, self.merge_intent(key, f'{state}:{way_out}'))
+                    self.do(work.claim_merge, self.merge_intent(key, f'{state}:{way_out}'), base_ref='main')
                     if state == 'uncertain':
                         self.sql("UPDATE effects SET status='uncertain' WHERE status='sent'")
                     self.assertFalse(self.merge(key, 'Bot', head_oid=oid('f')))
@@ -897,7 +916,7 @@ class WorkTests(unittest.TestCase):
         for person, head, status in (('Bot', 'a', 'confirmed'), ('User', 'a', 'confirmed'), ('User', 'f', 'refused')):
             with self.subTest(person=person, head=head):
                 key = self.ready_to_merge()
-                self.do(work.claim_merge, self.merge_intent(key, person + head))
+                self.do(work.claim_merge, self.merge_intent(key, person + head), base_ref='main')
                 self.assertTrue(self.merge(key, person, head_oid=oid(head)))
                 self.assertEqual(self.sql('SELECT status FROM effects WHERE work_id=?', key), [(status,)])
 
@@ -907,27 +926,49 @@ class WorkTests(unittest.TestCase):
         for wrong in (dict(pull_number=6), dict(branch='forge/2'), dict(repository_id=8), dict(pull=5), dict(head_oid=oid('c'))):
             self.refused('may_not_merge', work.intend, key, key='merge:1', kind='merge', payload={**payload, **wrong})
         effect = self.merge_intent(key)
-        self.assertEqual(self.do(work.claim_merge, effect),
-                         dict(repository_id=REPO, branch='forge/1', pull_number=5, **payload))
+        self.assertEqual(self.do(work.claim_merge, effect, base_ref='main'),
+                         dict(repository_id=REPO, base_branch='main', branch='forge/1', pull_number=5, **payload))
+
+    def test_a_retargeted_pull_request_is_never_published_or_merged(self):
+        key = self.approved()
+        run = self.start(key)
+        self.end(run, output_oid=oid('9'))
+        self.receipt(run, oid('a'))
+        self.refused('wrong_base', work.published, key, **self.publish(key, oid('a'), base_ref='release'))
+        self.do(work.published, key, **self.publish(key, oid('a')))
+        self.refused('wrong_base', work.published, key, **self.publish(key, oid('a'), base_ref='release'))
+        self.github(key)
+        self.judge(key, 'review')
+        self.judge(key, 'security')
+        effect = self.merge_intent(key)
+        for base_ref in ('release', '', None):
+            self.refused('wrong_base', work.claim_merge, effect, base_ref=base_ref)
+        self.assertEqual(self.sql('SELECT status,attempts FROM effects'), [('intended', 0)])
+        self.do(work.claim_merge, effect, base_ref='main')
 
     def test_the_status_comment_shows_the_newest_text(self):
         key = self.approved()
-        open_ones = "SELECT json_extract(payload_json,'$.revision') FROM effects WHERE status NOT IN ('refused','confirmed')"
+        rows = lambda: self.sql("SELECT json_extract(payload_json,'$.revision'),status FROM effects ORDER BY created_at")
         say = lambda text: self.do(work.show_status, key, body=text)
+        claim = lambda found=None: self.do(work.claim_status, key, found=found)
+        self.assertIsNone(claim())
         self.assertEqual((say('Planned'), say('Planned'), say('Building')), (1, 1, 2))
-        self.assertEqual(self.sql(open_ones), [(2,)])
-        self.sql("UPDATE effects SET status='sent' WHERE status='intended'")
-        self.assertEqual(say('Checking'), 3)  # While the second is on its way.
-        self.do(work.status_shown, key, revision=2, remote_id=77)
-        self.assertEqual(self.sql(open_ones), [(3,)])
-        self.assertEqual(self.sql('SELECT body,revision,shown,remote_id FROM comments'), [('Checking', 3, 2, '77')])
-        self.sql("UPDATE effects SET status='sent' WHERE status='intended'")
-        self.do(work.status_shown, key, revision=3, remote_id=77)
-        self.do(work.status_shown, key, revision=2, remote_id=77)
-        self.assertEqual((self.sql(open_ones), self.sql('SELECT shown FROM comments')), ([], [(3,)]))
-        self.assertEqual(say('Planned'), 4)  # An old text may come back.
+        self.assertEqual(rows(), [(1, 'refused'), (2, 'intended')])  # The first was never sent.
+        self.assertEqual(claim(), (2, 'Building', None))  # No comment yet: create it.
+        self.assertEqual((say('Checking'), say('Merging')), (3, 4))  # The answer to the second is lost.
+        self.assertEqual(rows()[1:], [(2, 'sent'), (3, 'refused'), (4, 'intended')])
+        self.assertEqual(claim(77), (4, 'Merging', '77'))  # Found by its marker: edit it.
+        self.assertEqual(rows()[1:], [(2, 'refused'), (3, 'refused'), (4, 'sent')])
+        self.assertEqual(claim(), (4, 'Merging', '77'))  # Known from now on, whatever a listing shows.
+        for operation, values in ((work.claim_status, dict(found=78)), (work.status_shown, dict(revision=4, remote_id=78))):
+            self.refused('other_comment', operation, key, **values)
+        self.illegal('UPDATE comments SET remote_id=78')
+        self.do(work.status_shown, key, revision=4, remote_id=77)
+        self.assertEqual(self.sql('SELECT body,revision,shown,remote_id FROM comments'), [('Merging', 4, 4, '77')])
+        self.assertIsNone(claim(77))  # Shown: nothing to send.
         self.do(work.drop, key, version=self.get(key).version, why='No')
-        self.assertEqual(say('Dropped'), 5)
+        self.assertEqual((say('Merging'), say('Dropped')), (4, 5))
+        self.assertEqual(claim(77), (5, 'Dropped', '77'))
 
     def test_replacing_a_row_does_not_pass_its_guard(self):
         key = self.approved()
