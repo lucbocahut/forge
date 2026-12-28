@@ -77,6 +77,8 @@ class Issue:
     text_hash: str
     latest_hash: str
     seen_hash: str | None = None
+    latest_title: str = ''
+    latest_body: str = ''   # The newest text on GitHub, approved or not.
 
     @property
     def changed(self):
@@ -109,6 +111,7 @@ class Result:
     findings: tuple = ()
     concern: Concern | None = None
     works: tuple = ()
+    difference: str = ''    # One plain sentence: what changed in an approved request.
 
 
 @dataclass(frozen=True)

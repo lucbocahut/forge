@@ -25,10 +25,15 @@ def publish_result(note, output, schema=None):
     return True
 
 
+def worker_prompt(note, ending):
+    """A template's worker reads its prompt alone; older roles still read the whole note."""
+    return note['prompt'] if 'template' in note else json.dumps(note) + ending
+
+
 def write_result(note, result, directory='/work'):
     encoded = json.dumps(result)
     if len(encoded.encode()) > result_limit(note):
         raise ValueError('Result exceeded its size limit')
     output = Path(directory) / 'final-result.json'
     output.write_text(encoded)
-    publish_result(note, output)
+    publish_result(note, output, note['result_schema'] if 'template' in note else None)

@@ -1,0 +1,10 @@
+name = "builder"
+job = "Do this work in the checkout, fix any findings, and commit it with tests that prove it."
+gets = ["work", "findings", "test_results"]
+code = "write"
+network = "packages"
+tools = ["git", "python", "node", "npm", "pnpm", "cc", "chromium", "sqlite>=3.51.3"]
+services = []
+model = "any"
+minutes = 45
+returns = "change"
