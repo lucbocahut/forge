@@ -46,6 +46,19 @@ class Question:
     id: str = ''         # Set by the store, with the two fields below.
     scope_hash: str = ''
     commit_oid: str | None = None
+    issue_texts: tuple = ()  # (number, title, body, hash) as shown, when an issue changed.
+
+
+@dataclass(frozen=True)
+class Concern:
+    """What the security worker wants a person to decide: words only.
+
+    Forge builds the Question and its answers, so a worker can never choose what
+    an answer does. A concern never turns `changes` into a pass.
+    """
+    about: str
+    question: str
+    details: str = ''
 
 
 @dataclass(frozen=True)
@@ -94,7 +107,7 @@ class Result:
     commit: str | None = None
     verdict: str | None = None
     findings: tuple = ()
-    luc: Question | None = None
+    concern: Concern | None = None
     works: tuple = ()
 
 
@@ -120,6 +133,7 @@ class Run:
     result: Result | None = None
     minutes: float = 0
     ended_at: float | None = None
+    access: tuple = ()   # What it really got: code, network, services.
 
 
 @dataclass(frozen=True)
@@ -134,6 +148,7 @@ class Check:
     findings: tuple = ()
     run_id: str | None = None
     url: str | None = None
+    source: tuple = ()   # Run ordinal, or GitHub's (workflow run id, run number, attempt).
 
 
 @dataclass(frozen=True)
@@ -189,6 +204,13 @@ class Template:
     minutes: int
     returns: str
     hash: str
+
+
+@dataclass(frozen=True)
+class Available:
+    """What can run right now. Recovery chooses from this and nothing else."""
+    templates: tuple     # Every loaded Template, already under its access ceiling.
+    providers: tuple     # Names of providers that are signed in and not resting.
 
 
 # What recovery.after decides. Exactly one of these comes next for a Work.
