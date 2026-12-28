@@ -94,7 +94,8 @@ def _question(value):
 def _result(value):
     value.update(missing=tuple(t.Missing(**item) for item in value['missing']),
                  findings=tuple(t.Finding(**item) for item in value['findings']),
-                 concern=value['concern'] and t.Concern(**value['concern']), works=tuple(value['works']))
+                 concern=value['concern'] and t.Concern(**{**value['concern'], 'areas': tuple(value['concern']['areas'])}),
+                 works=tuple(value['works']))
     return t.Result(**value)
 
 
@@ -307,6 +308,11 @@ def _counts(db, work, template, input_oid, base_oid, conflict):
         return 'swaps' if last['template'] != template.name else 'faults'
     if last['ending'] == 'stopped':
         return None if last['stopping'] or said in GO_ON_ANSWERS else 'faults'
+    if kind == 'security' and _undescribed(_result(json.loads(last['result_json']))):
+        judged = db.execute("SELECT count(*) FROM runs WHERE work_id=? AND returns=? AND scope_hash=? AND input_oid=? AND base_oid=? "
+                            "AND ending='done'", (work.id, kind, work.scope_hash, input_oid, base_oid)).fetchone()[0]
+        if judged == 1 or about and tuple(about) == ('resume', FORGE):
+            return None  # One more try to say it plainly, and another each time that problem is cleared.
     _require(kind == 'change', 'already_judged', 'This commit already has this verdict')
     if last['ordinal'] != db.execute("SELECT MAX(ordinal) FROM runs WHERE work_id=? AND returns='change'", (work.id,)).fetchone()[0]:
         return 'builds'  # An edit was made and undone: what was built since is not this.
@@ -395,11 +401,41 @@ def mark_running(db, run_id, *, fence, container_id):
     return True
 
 
+def _undescribed(result):
+    """A person must decide about a risk, but there is no sentence to show."""
+    return bool(result.verdict == 'pass' and result.concern and result.concern.areas and not result.concern.about.strip())
+
+
+def _with_earlier(db, run, result):
+    """What a check says, with what earlier Runs said about the same commit and scope, on any base.
+
+    `changes` stays for good, and a risk until a person accepts it. So another Run can add
+    to a verdict, but never take from it. Each saved result holds all that is still open,
+    which makes the last one enough. Accepted areas are left out: nobody is asked twice.
+    """
+    this = run['work_id'], run['input_oid'], run['scope_hash']
+    row = db.execute("SELECT result_json,EXISTS(SELECT 1 FROM checks c WHERE c.run_id=r.id AND c.verdict='pass' "
+                     "AND json_array_length(c.source_json)=2) AS accepted FROM runs r WHERE work_id=? AND input_oid=? "
+                     "AND scope_hash=? AND returns=? AND ending='done' ORDER BY ordinal DESC LIMIT 1",
+                     (*this, run['returns'])).fetchone()
+    before, concern = _result(json.loads(row['result_json'])) if row else None, result.concern
+    areas = set(concern.areas or (t.OTHER_RISK,)) if concern else set()
+    if before and before.concern and not row['accepted']:
+        areas |= {*before.concern.areas}
+    areas -= _accepted(db, *this)
+    if areas or concern:
+        concern = replace(concern or t.Concern(''), areas=tuple(sorted(areas)))
+    if before and before.verdict == 'changes':
+        result = replace(result, verdict='changes', findings=tuple(dict.fromkeys((*before.findings, *result.findings))))
+    return replace(result, concern=concern)
+
+
 def end_run(db, run_id, *, fence, ending, minutes, now, result=None, fault=None,
             output_oid=None, tokens=None, log_ref=None):
     """Save how a Run ended -> True. An old fence or an ended Run: False, and
     nothing changes. An issue that changed gives its Run a new fence: with that
     one it ends as stopped, whatever is given, and keeps `output_oid`. The lease stays until `release`.
+    A check's result is saved together with what earlier Runs said about the same commit.
     """
     row = db.execute("SELECT * FROM runs WHERE id=? AND fence=? AND state!='ended'", (run_id, fence)).fetchone()
     if row is None:
@@ -411,6 +447,8 @@ def end_run(db, run_id, *, fence, ending, minutes, now, result=None, fault=None,
     _require(ending != 'done' or result and result.outcome == 'done' and (output_oid or row['returns'] != 'change')
              and (row['returns'] not in JUDGES.values() or result.verdict in ('pass', 'changes')),
              'invalid_ending', 'A finished Run needs its result, a build its commit and a check its verdict')
+    if ending == 'done' and row['returns'] in JUDGES.values():
+        result = _with_earlier(db, row, result)
     db.execute("UPDATE runs SET state='ended',ending=?,result_json=?,fault=?,output_oid=?,minutes=?,tokens_json=?,"
                'log_ref=?,ended_at=? WHERE id=?',
                (ending, _json(asdict(result)) if result else None, fault, output_oid, minutes,
@@ -466,7 +504,7 @@ def record_check(db, work_id, name, *, commit_oid, base_oid, scope_hash, source,
     (workflow run id, run number, attempt) for tests and mac. The verdict and
     findings of review and security come from the saved result of `run_id`; a
     given verdict that differs is refused. A risk that a person accepted for this
-    commit and scope is not asked about again on another base.
+    commit and scope is not asked about again on another base: `end_run` left it out.
     """
     work, source = get(db, work_id), tuple(source)
     if name in JUDGES:
@@ -479,9 +517,8 @@ def record_check(db, work_id, name, *, commit_oid, base_oid, scope_hash, source,
             result = _result(json.loads(run['result_json']))
             findings = result.findings
             said = result.verdict
-            if said == 'pass' and result.concern:
-                areas = set(result.concern.areas)
-                said = 'pass' if areas and areas <= _accepted(db, work_id, commit_oid, scope_hash) else 'ask'
+            if said == 'pass' and result.concern and result.concern.areas:
+                said = 'ask'
         _require(verdict in (None, said), 'invalid_check', 'The Run said something else')
         verdict = said
     else:
@@ -502,11 +539,11 @@ def record_check(db, work_id, name, *, commit_oid, base_oid, scope_hash, source,
 
 
 def _accepted(db, work_id, commit_oid, scope_hash):
-    """The areas of risk a person accepted for this commit and scope, on any base."""
+    """The named areas of risk a person accepted for this commit and scope, on any base."""
     rows = db.execute("SELECT r.result_json FROM checks c JOIN runs r ON r.id=c.run_id WHERE c.work_id=? AND c.name='security' "
                       "AND c.commit_oid=? AND c.scope_hash=? AND c.verdict='pass' AND json_array_length(c.source_json)=2",
                       (work_id, commit_oid, scope_hash))
-    return {area for row in rows for area in json.loads(row[0])['concern']['areas']}
+    return {area for row in rows for area in json.loads(row[0])['concern']['areas']} - {t.OTHER_RISK}
 
 
 def _security_ask(db, work):
@@ -622,16 +659,22 @@ def clear_problem(db, key, *, note=None, now=None):
 
     `asks:<template>` and `repeats:<template>` hold a worker's own question. `note`
     answers it: a Decision by Forge that lets only that blocked Run go on, once.
+    `undescribed-risk:<run>` lets the security check judge the same commit once more.
     It allows no access, scope or risk. `now` is the time of that Decision.
     """
     held = [row[0] for row in db.execute('SELECT id FROM works WHERE problem_key=?', (key,)).fetchall()]
-    asked, _, template = key.partition(':')
+    asked, _, name = key.partition(':')
     for work_id in held:
-        run = asked in ('asks', 'repeats') and db.execute(
-            'SELECT id,ending FROM runs WHERE work_id=? AND template=? ORDER BY ordinal DESC LIMIT 1', (work_id, template)).fetchone()
-        if run and run['ending'] == 'blocked':
+        run, words = None, 'Go on with your own judgment'
+        if asked in ('asks', 'repeats'):
+            run = db.execute('SELECT id,ending FROM runs WHERE work_id=? AND template=? ORDER BY ordinal DESC LIMIT 1',
+                             (work_id, name)).fetchone()
+        elif asked == 'undescribed-risk':
+            run = db.execute("SELECT id,ending FROM runs WHERE work_id=? AND id=? AND returns='security'", (work_id, name)).fetchone()
+            words = 'Judge it again, and say in one plain sentence what the change does'
+        if run and run['ending'] == ('done' if asked == 'undescribed-risk' else 'blocked'):
             _decide(db, work_id, uuid.uuid4().hex, t.Decision(
-                'run:' + run['id'], 'do', get(db, work_id).problem, note or 'Go on with your own judgment', 'resume', FORGE,
+                'run:' + run['id'], 'do', get(db, work_id).problem, note or words, 'resume', FORGE,
                 time.time() if now is None else now))
         _set(db, work_id, problem=None, problem_key=None, faults_used=0, swaps_used=0)
     return held

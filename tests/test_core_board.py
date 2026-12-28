@@ -143,13 +143,14 @@ class BoardHTTPTest(unittest.TestCase):
         self.store = create(dashboard.WD)
         with self.store.write() as db:
             db.execute("INSERT INTO repositories VALUES(1,'example/shop',1)")
+            db.execute("INSERT INTO operator_identities(id,github_id,login) VALUES('7',7,'operator')")
             self.key = operations.propose(db, repository_id=1, issues=[(1, 'A title', 'Text')], goal='A goal', done_when=['It works'],
                                           risk='low', needs=[], base_branch='main', now=1)
             self.path = f'/api/works/{self.key}/answer'
             return self.ask(db)
 
     def ask(self, db):
-        return operations.ask(db, self.key, replace(QUESTION, answers=(
+        return operations.ask(db, self.key, replace(QUESTION, issue_texts=(), answers=(
             Answer('new', 'Yes', 'Work goes on.', 'resume'), Answer('drop', 'Drop this work', 'Nothing is built.', 'drop'))),
             version=operations.get(db, self.key).version, now=2)
 
@@ -198,6 +199,15 @@ class BoardHTTPTest(unittest.TestCase):
             self.assertEqual(handler._send.call_args.kwargs['status'], 409)
             self.assertEqual(self.result(handler)['reason'], 'This question changed or was already answered.')
         self.assertEqual(self.work()['ask']['id'], new)
+
+    def test_an_operator_the_store_does_not_know_is_refused(self):
+        ask = self.select()
+        with self.store.write() as db:
+            db.execute('UPDATE operator_identities SET enabled=0')
+        handler = self.post({'ask_id': ask, 'answer_id': 'new'}, self.path)
+        self.assertEqual((handler._send.call_args.kwargs['status'], self.result(handler)['reason']),
+                         (403, 'This account may not answer for Forge.'))
+        self.assertEqual(self.work()['ask']['id'], ask)
 
     def test_a_failed_save_says_to_try_again(self):
         with patch('forge.core.screens.give_answer', side_effect=OSError('disk')):

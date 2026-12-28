@@ -3,11 +3,12 @@ import random
 import sqlite3
 import tempfile
 import unittest
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import replace
 from pathlib import Path
 
 from forge.core import questions, work as store
+from forge.core.forms import RISK_QUESTIONS, RISK_WORDS
 from forge.core.people import Actor
 from forge.core.recovery import after
 from forge.core.store import CoreStore
@@ -31,6 +32,9 @@ PLANNER = template('planner', 'plan', ('git',), network='none')
 BASIC = (BUILDER, REVIEWER, SECURITY)
 RETURNS = dict(reviewer='verdict', security='security', planner='plan', wide='verdict')
 CONCERN = Concern('Agents stay signed in for 30 days.', '', ('access',))
+CONCERNS = (None, None, CONCERN, Concern('It opens a door.', '', ('network',)), Concern('It is odd.'),
+            Concern('It opens two doors.', '', ('access', 'network')))
+UNDESCRIBED = Concern('', 'The security check wrote: see `x`', ('access',))
 
 
 def able(*templates, providers=('claude', 'codex')):
@@ -82,6 +86,11 @@ def decided(do, subject='run:r1', kind='want', question='A worker asks: "Which c
 
 
 RESUMED = dict(FIRST, decisions=(decided('resume'),))
+RISKY = run(2, 'security', result=Result('done', '', verdict='pass', concern=CONCERN))
+VAGUE = run(2, 'security', result=Result('done', '', verdict='pass', concern=UNDESCRIBED))
+ASKS = check('security', 'ask', run_id='r2')
+VAGUER, ASKS_AGAIN = replace(VAGUE, id='r3', ordinal=3), replace(ASKS, run_id='r3')
+AGAIN = dict(decisions=(decided('resume', 'run:r3', 'do'),))  # As the store writes it down.
 
 
 # name, work changes, runs, checks, available, and what the step must be:
@@ -188,12 +197,20 @@ TABLE = (
     ('no minutes left', dict(minutes_used=240), (BUILT,), (TESTED,), able(), 'more'),
     ('less than a minute left', dict(minutes_used=239.5), (BUILT,), (TESTED,), able(), 'more'),
     ('no minutes needed to merge', dict(minutes_used=240), (BUILT,), PASSED, able(), MergeNext()),
-    ('a risk is asked about', {}, (BUILT,), (TESTED, REVIEWED, check('security', 'ask')), able(), 'risk'),
+    ('a risk is asked about', {}, (BUILT, RISKY), (TESTED, REVIEWED, ASKS), able(), 'risk'),
+    ('a risk nobody described', {}, (BUILT, VAGUE), (TESTED, REVIEWED, ASKS), able(), RunNext('security', 'claude')),
+    ('nobody described it twice', {}, (BUILT, VAGUE, VAGUER), (TESTED, REVIEWED, ASKS_AGAIN), able(), 'undescribed-risk:r3'),
+    ('that problem was cleared', AGAIN, (BUILT, VAGUE, VAGUER), (TESTED, REVIEWED, ASKS_AGAIN), able(),
+     RunNext('security', 'claude')),
+    ('the new check had a fault', {}, (BUILT, VAGUE, run(3, 'security', 'failed', fault='forge')), (TESTED, REVIEWED, ASKS),
+     able(), RunNext('security', 'claude', (), 'faults')),
+    ('a vague risk on another base', {}, (BUILT, replace(VAGUE, base_oid='b0'), VAGUER), (TESTED, REVIEWED, ASKS_AGAIN), able(),
+     RunNext('security', 'claude')),
     ('a risk was refused', dict(decisions=(decided('retry', 'check:security:c1', 'risk'),)), (BUILT, run(2, 'security', result=Result('done', '', concern=CONCERN))),
      (TESTED, REVIEWED, check('security', 'ask', run_id='r2')), able(),
      RunNext('builder', 'claude', note('Do it without this risk: Agents stay signed in for 30 days.'), 'builds')),
-    ('a refusal for another commit', dict(decisions=(decided('retry', 'check:security:c0', 'risk'),)), (BUILT,),
-     (TESTED, REVIEWED, check('security', 'ask')), able(), 'risk'),
+    ('a refusal for another commit', dict(decisions=(decided('retry', 'check:security:c0', 'risk'),)), (BUILT, RISKY),
+     (TESTED, REVIEWED, ASKS), able(), 'risk'),
     ('a stop is not a fault', dict(FIRST, faults_used=2), (run(1, 'builder', 'stopped'),), (), able(),
      RunNext('builder')),
     ('a renamed template keeps its runs', {}, (run(1, 'gone', out='c1'),), (TESTED,), able(), RunNext('reviewer', 'claude')),
@@ -338,6 +355,8 @@ class World:
         self.steps, self.outside_events, self.explained = 0, 0, Counter()
         self.available = able(*BASIC, PLANNER, OTHER, DATABASE, WIDE)
         self.author, self.truth = {}, {}
+        # Against a head and scope, on any base: open risks, what a person accepted, and who wanted changes.
+        self.flagged, self.accepted, self.rejected = defaultdict(set), defaultdict(set), set()
         self.quiet = []      # Runs since a person, a repair or GitHub last changed anything.
         self.answered = None
         self.issues = {n: f'Quiet nights {n}' for n in range(pick([1, 1, 2]))}
@@ -407,13 +426,9 @@ class World:
             assert self.truth.get(('tests', *self.exact())) == 'pass', 'a verdict before the tests passed'
         self.quiet.append((step.template, step.findings, *self.exact(), changed))
         builds = MAX_BUILDS + ('mac' in work.needs) * MAX_MAC_ROUNDS
-        same = MAX_FAULT_RETRIES + (builds if kind.returns == 'change' else 1)
+        same = MAX_FAULT_RETRIES + (builds if kind.returns == 'change' else 2 if kind.returns == 'security' else 1)
         assert self.quiet.count(self.quiet[-1]) <= same, 'the same run again and again'
         assert len(self.quiet) <= 3 * (MAX_BUILDS + MAX_MAC_ROUNDS) + MAX_FAULT_RETRIES + MAX_SWAPS, 'too many runs'
-        if (work.decisions and work.decisions[-1].do == 'more_minutes' and work.state == 'building'
-                and self.built_before_an_undone_edit(work)):
-            # Known gap: here the store refuses the build that more minutes were asked for.
-            return self.do(store.drop, self.id, version=work.version, why='known gap')
         name = f'{self.number}-{World.clock}'
         # The store refuses a run over any limit, by the wrong provider, or on another commit.
         self.do(store.start_run, self.id, version=work.version, template=kind, provider=provider, model=None,
@@ -422,11 +437,6 @@ class World:
         raised = [name for name, (column, _) in store.COUNTERS.items() if getattr(self.work, column) > getattr(work, column)]
         # The store works the count out by itself, and is milder just after an edit or an answer. Never stricter.
         assert raised == [step.counts] or not raised and step.counts in (None, 'faults', 'swaps'), (raised, step.counts)
-
-    def built_before_an_undone_edit(self, work):
-        builds = [r for r in store.snapshot(self.db).runs if r.work_id == self.id and r.returns == 'change']
-        same = [r for r in builds if r.scope_hash == work.scope_hash]
-        return bool(same) and same[0] is not builds[0] and same[0].ending == 'done'
 
     def finish(self, run):
         """A worker ends in any way it can."""
@@ -443,14 +453,20 @@ class World:
         if kind == 'plan':
             said = [self.pick(['Now covers `x`.', 'Now covers weekends.']) for _ in run.saw]
             return self.end(run, ending, result=Result('done', '', difference='\n'.join(said)))
-        concern = self.pick([None, CONCERN]) if kind == 'security' else None
+        concern = self.pick([*CONCERNS, UNDESCRIBED]) if kind == 'security' else None
         result = Result('done', '', verdict=self.pick(['pass', 'pass', 'changes']), concern=concern)
         self.end(run, ending, result=result)
         seen = store.snapshot(self.db)
         if next(r for r in seen.runs if r.id == run.id).ending == 'done':  # Not when an edit came in meanwhile.
+            this = run.input_oid, run.scope_hash
+            if concern:
+                self.flagged[this] |= {*concern.areas} - self.accepted[this] if concern.areas else {'other'}
+            if result.verdict == 'changes':
+                self.rejected.add((kind, *this))
+            risky = kind == 'security' and self.flagged[this]
             self.record('review' if kind == 'verdict' else 'security', None, (run.ordinal,),
                         (run.input_oid, run.base_oid, run.scope_hash), run.id,
-                        truth='ask' if concern and result.verdict == 'pass' else result.verdict)
+                        truth='changes' if (kind, *this) in self.rejected else 'ask' if risky else 'pass')
 
     def end(self, run, ending, **values):
         self.do(store.end_run, run.id, fence=run.fence, ending=ending, minutes=self.pick([0.5, 5, 20]), **values)
@@ -470,6 +486,10 @@ class World:
         last = next((r for r in store.snapshot(self.db).runs if r.work_id == self.id), None)
         if self.quiet and last.fault:  # Nothing has happened since the fault.
             assert question.answers[0].do in ('more_minutes', 'use_new_text'), 'asked about a fault'
+        if question.kind == 'risk':  # It shows every open risk, and none that was accepted.
+            said = question.question + question.about
+            shown = {name for name in RISK_WORDS if RISK_WORDS[name] in said or RISK_QUESTIONS[name] in said}
+            assert shown == self.flagged[self.work.head_oid, self.work.scope_hash], shown
         self.do(store.ask, self.id, question, version=self.work.version)
         if question.issue_texts:
             assert question.issue_texts == self.work.ask.issue_texts, 'showed another text'
@@ -487,6 +507,8 @@ class World:
             answer = self.pick(work.ask.answers[:-1] * 5 + work.ask.answers[-1:])
             if answer.do == 'accept_risk':
                 self.truth[('security', *self.exact())] = 'pass'
+                this = work.head_oid, work.scope_hash
+                self.accepted[this] |= self.flagged.pop(this)
             self.do(store.answer, self.id, ask_id=work.ask.id, answer_id=answer.id, actor=self.OPERATOR)
             self.quiet, self.answered = [], work.ask.question
         elif step.why == 'problem':
@@ -522,6 +544,9 @@ class World:
         work, exact = self.work, self.exact()
         for name in store.required_checks(work.needs):
             assert self.truth.get((name, *exact)) == 'pass', f'merged without {name}'
+        this = work.head_oid, work.scope_hash
+        assert not self.flagged[this], 'merged with a risk that nobody accepted'
+        assert not {('verdict', *this), ('security', *this)} & self.rejected, 'merged what a check refused'
         assert work.approved and not store.changed_issues(work)
         key = f'merge-{self.id}'
         effect = self.do(store.intend, self.id, key=key, kind='merge', payload=dict(head_oid=exact[0], base_oid=exact[1]))
@@ -566,6 +591,23 @@ class Walk(unittest.TestCase):
             world.step()
             self.assertLess(world.steps, 60)
         self.assertEqual(world.work.outcome, 'merged')
+
+    def test_a_risk_nobody_described_is_judged_again(self):
+        world = self.world(1)
+        world.pick = lambda options: UNDESCRIBED if UNDESCRIBED in options else options[0]
+        while not world.work.problem:
+            world.step()
+        first = world.work.problem_key
+        self.assertTrue(first.startswith('undescribed-risk:'))
+        self.assertIsNone(world.work.ask)
+        world.step()  # The problem is cleared.
+        world.pick = lambda options: CONCERN if CONCERN in options else options[0]
+        while not world.work.ask:
+            world.step()
+            self.assertIsNone(world.work.problem)
+        self.assertEqual(world.work.ask.about, CONCERN.about)
+        judged = [r for r in store.snapshot(world.db).runs if r.returns == 'security']
+        self.assertEqual([r.input_oid for r in judged], [world.work.head_oid] * 3)
 
     def test_every_story_ends_within_the_limits(self):
         outcomes = Counter()

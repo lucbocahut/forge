@@ -114,6 +114,41 @@ describe('the board', () => {
     expect(act.mock.calls).toEqual([['/api/works/w-4/answer', { ask_id: 'constructor', answer_id: 'new' }]])
     wrapper.unmount()
   })
+  it('reads the next question to the keyboard instead of offering its answer', async () => {
+    for (const state of ['waiting', 'building'] as const) {
+      const now = sample(), next = sample()
+      now.works.find(work => work.id === 'w-4')!.state = state // The frame may move as well.
+      next.works.find(work => work.id === 'w-4')!.ask!.id = 'ask-2'
+      get.mockResolvedValue(now)
+      useResources().invalidate(() => true, true)
+      const wrapper = await mountSuspended(BoardPage, { attachTo: document.body })
+      await flushPromises()
+      ;(wrapper.get('[data-answer="new"]').element as HTMLElement).focus()
+      await useResources().load('/api/board', async () => next); await flushPromises()
+      expect(document.activeElement).toBe(wrapper.get('[data-question]').element)
+      wrapper.unmount()
+    }
+  })
+  it('ignores a repeating key, and a press begun before the question was shown', async () => {
+    const next = sample(); next.works.find(work => work.id === 'w-4')!.ask!.id = 'ask-2'
+    get.mockResolvedValue(sample()); act.mockResolvedValue({ ok: true })
+    const wrapper = await mountSuspended(BoardPage, { attachTo: document.body })
+    await flushPromises()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    wrapper.get('a').element.dispatchEvent(new FocusEvent('blur')) // Focus moving is no release.
+    await useResources().load('/api/board', async () => next); await flushPromises()
+    const button = wrapper.get('[data-answer="new"]').element as HTMLElement
+    const repeat = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true })
+    button.dispatchEvent(repeat)
+    expect(repeat.defaultPrevented).toBe(true)
+    button.click()
+    expect(act).not.toHaveBeenCalled()
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter' }))
+    await new Promise(resolve => setTimeout(resolve, 5))
+    button.click()
+    expect(act).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
   it('keeps a sent answer locked while an old board still shows its question', async () => {
     get.mockResolvedValue(sample()); act.mockResolvedValue({ ok: true })
     const wrapper = await mountSuspended(BoardPage)

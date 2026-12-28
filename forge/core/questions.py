@@ -170,31 +170,32 @@ def _sentences(title, body):
 
 # Is this risk all right?
 
+def describes(concern):
+    """Whether it says in readable words what the change does. Without that nobody can say yes to it."""
+    return _fits(_flat(concern.about), MAX_ABOUT)
+
+
 def risk(work, concern):
     """Security wants a person to decide. Forge writes the question; the worker's one sentence is a quote in `about`.
 
     Yes always means allow all of it. No sends the work back to be done without it.
     """
-    plain = ' '.join(RISK_QUESTIONS[area].removesuffix(' Allow it?') for area in concern.areas[:1])
-    if len(concern.areas) != 1:
-        plain = risk_list(concern.areas) if concern.areas else 'The check did not say in plain words what it does.'
-    about, details = _flat(concern.about), concern.details
-    if not _fits(about, MAX_ABOUT):
-        about, details = f'{_shorten(_goal(work), 100).rstrip(".")}. {plain}', f'{concern.about}\n{details}'
+    if not describes(concern):
+        raise ValueError('a risk needs readable words about what the change does')
+    about = _flat(concern.about)
+    details = concern.details if concern.details.strip() else risk_list(concern.areas)
     it, them = 'this', 'it'
     if len(concern.areas) == 1:
         question = RISK_QUESTIONS[concern.areas[0]]
-    elif concern.areas:
+    else:
         question = f'This change needs your yes for {len(concern.areas)} things. Allow all of them?'
         it, them = 'these', 'all of them'
         listed = risk_list(concern.areas)
         about = about if listed in about else f'{about.rstrip(".")}. {listed}'
-    else:
-        question = 'The security check wants a person to decide about this change. Allow it?'
     return _build(risk_subject(work), 'risk', about, question, (
         Answer('without', f'No, do it without {it}', f'Forge changes the work so that it does not need {it}.', 'retry'),
         Answer('allow', f'Yes, allow {them}', 'This version may go ahead as it is.', 'accept_risk'),
-        DROP), details if details.strip() else plain)
+        DROP), details)
 
 
 # May it have more?

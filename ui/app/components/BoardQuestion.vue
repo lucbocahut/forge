@@ -1,11 +1,17 @@
 <script setup lang="ts">
 import type { BoardAsk } from '~/utils/board'
+import { heldPress } from '~/utils/press'
 
 // Keyed by the question's id: a new question is a new set of buttons, so a tap
 // begun on one question can never answer the next.
 const props = defineProps<{ ask: BoardAsk; answering?: string; error?: string }>()
 const emit = defineEmits<{ answer: [ask: string, id: string] }>()
 const asked = props.ask.id
+const before = heldPress()
+function choose(id: string) {
+  if (before && heldPress() === before) return
+  emit('answer', asked, id)
+}
 </script>
 
 <template>
@@ -22,7 +28,8 @@ const asked = props.ask.id
         :aria-busy="answering === answer.id"
         class="min-h-11 w-full cursor-pointer rounded-xl border px-3 py-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-mint-200 aria-disabled:cursor-default"
         :class="[index ? 'border-line bg-bg hover:border-muted' : 'border-mint-200 bg-mint-200 text-inverted', answering && answering !== answer.id && 'opacity-50']"
-        @click="emit('answer', asked, answer.id)"
+        @keydown="event => { if (event.repeat) event.preventDefault() }"
+        @click="choose(answer.id)"
       >
         <span class="block text-sm font-semibold">{{ answer.label }}{{ index ? '' : ' (recommended)' }}</span>
         <span class="block text-[13px] leading-snug" :class="index ? 'text-muted' : ''">{{ answer.then }}</span>
