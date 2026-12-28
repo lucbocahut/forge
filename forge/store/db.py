@@ -38,16 +38,37 @@ def _qualify():
         raise StoreError("sqlite_unqualified", "The linked SQLite library lacks a qualified WAL-reset fix")
 
 
-def _private(path, directory=False):
-    try:
-        info = path.lstat()
-    except FileNotFoundError as error:
-        raise StoreError("store_missing", "A required private store path is missing") from error
+def _inspect(info, directory=False):
     kind = stat.S_ISDIR if directory else stat.S_ISREG
     wanted = 0o700 if directory else 0o600
     if (not kind(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != wanted
             or not directory and info.st_nlink != 1):
         raise StoreError("unsafe_permissions", "Store paths must be owned private directories or regular files")
+
+
+def _private(path, directory=False):
+    try:
+        info = path.lstat()
+    except FileNotFoundError as error:
+        raise StoreError("store_missing", "A required private store path is missing") from error
+    _inspect(info, directory)
+
+
+def _private_sidecar(path):
+    """Validate an optional WAL sidecar, tolerating a concurrent writer's close.
+
+    The last writer to close the database unlinks -wal and -shm, so another
+    process can find the entry already gone or see the inode once its final link
+    was dropped. Neither state can be opened by name again, so both count as an
+    absent sidecar; a sidecar that is still linked must be private. One lstat
+    decides, because a second call could observe a different step of the close.
+    """
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if info.st_nlink:
+        _inspect(info)
 
 
 def _fsync_directory(path):
@@ -199,9 +220,7 @@ class Store:
         _private(self.path)
         _private(self.anchor_path)
         for suffix in ("-wal", "-shm", "-journal"):
-            sidecar = Path(str(self.path) + suffix)
-            if os.path.lexists(sidecar):
-                _private(sidecar)
+            _private_sidecar(Path(str(self.path) + suffix))
 
     def _anchor(self):
         try:
@@ -230,9 +249,7 @@ class Store:
         try:
             self._configure_connection(connection)
             for suffix in ("-wal", "-shm"):
-                sidecar = Path(str(path) + suffix)
-                if os.path.lexists(sidecar):
-                    _private(sidecar)
+                _private_sidecar(Path(str(path) + suffix))
             return connection
         except BaseException:
             connection.close()

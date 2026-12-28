@@ -240,6 +240,38 @@ os._exit(24)
         Path(str(self.store.path) + "-wal").symlink_to(self.store.anchor_path)
         self.assert_code("unsafe_permissions", Store.open, self.root)
 
+    def test_shared_sidecar_permissions_are_rejected_before_opening_database(self):
+        sidecar = Path(str(self.store.path) + "-wal")
+        sidecar.touch()
+        os.chmod(sidecar, 0o644)
+        self.assert_code("unsafe_permissions", Store.open, self.root)
+        self.assert_code("unsafe_permissions", self.value)
+
+    def test_sidecar_losing_its_last_link_counts_as_absent(self):
+        """A reader that validates paths while the last writer closes the database
+        can see -wal and -shm after their final link was dropped, or already gone.
+        Those states are the absent sidecar they lead to, not a privacy failure."""
+        self.put("concurrent")
+        sidecars = {Path(str(self.store.path) + suffix) for suffix in ("-wal", "-shm")}
+        measure = Path.lstat
+
+        def unlinked(path, **keywords):
+            info = measure(path, **keywords)
+            return os.stat_result(tuple(info)[:3] + (0,) + tuple(info)[4:]) if path in sidecars else info
+
+        def vanished(path, **keywords):
+            if path in sidecars:
+                raise FileNotFoundError(2, "No such file or directory", str(path))
+            return measure(path, **keywords)
+
+        with self.store.write() as connection:  # keeps both sidecars linked
+            connection.execute("SELECT 1")
+            self.assertTrue(all(path.exists() for path in sidecars))
+            for replacement in (unlinked, vanished):
+                with patch.object(Path, "lstat", replacement):
+                    self.assertEqual(self.value(), "concurrent")
+                    self.assertEqual(Store.open(self.root).instance_id, "test-instance")
+
     def test_lost_database_does_not_create_empty_replacement(self):
         self.store.path.unlink()
         self.assert_code("store_missing", Store.open, self.root)
