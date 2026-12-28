@@ -11,6 +11,7 @@ Everything else is one row in `effects`.
 from contextlib import contextmanager
 import json
 import time
+from urllib.parse import quote
 import uuid
 
 from ..factory.github import GitHubBudgetExhausted, GitHubUnavailable
@@ -22,12 +23,13 @@ from ..store.db import StoreError
 from ..store.models import IdempotencyConflict, TransitionError
 from ..store.publication_steps import PublicationSteps
 from ..store.runtime import writable
-from . import observe, work as works
+from . import observe, unattended, work as works
 from .containers import exclusive
 
 PERMIT_SECONDS = 60      # How old the last look at GitHub may be when a merge is sent.
 RETRY_SECONDS, RETRY_CAP = 30, 900
 MAX_REFUSALS = 3
+STATUS_SECONDS = 24 * 60 * 60  # How long a finished Work is still shown on GitHub.
 COMMENT_SECONDS = 300    # Longer than any request can live: only then is a comment that is not listed not there.
 RETIRE_SECONDS = works.RETIRE_SECONDS
 MAX_LOST = 3             # Merges of one head that never arrived, before it is Forge's to look at.
@@ -51,11 +53,26 @@ def mode_in(db):
     return row[0] if row and row[0] in MODES else 'paused'
 
 
-def admit(db, begun=False):
-    """Call it in the transaction that saves a Run or claims an effect. Draining still finishes what has `begun`."""
+def enabled(db, repository_id):
+    return db.execute('SELECT 1 FROM repositories WHERE id=? AND enabled=1', (repository_id,)).fetchone() is not None
+
+
+def admit(db, begun=False, repository_id=None):
+    """Call it in the transaction that saves a Run or claims an effect. Draining still finishes what has `begun`.
+    Nothing is sent to a repository that was switched off."""
     mode = mode_in(db)
+    if repository_id is not None and not enabled(db, repository_id):
+        raise Paused('switched off')
     if mode == 'paused' or mode == 'draining' and not begun:
         raise Paused(mode)
+
+
+def begun(db, now):
+    """Whether a draining Forge will still send something: a check or a comment that was intended and is not confirmed."""
+    waiting = db.execute("SELECT DISTINCT e.work_id FROM effects e JOIN works w ON w.id=e.work_id JOIN repositories r ON r.id=w.repository_id "
+                         "WHERE e.kind IN ('comment','check') AND e.status IN ('intended','sent','uncertain') AND r.enabled=1 "
+                         "AND (w.state!='finished' OR w.moved_at>=?)", (now - STATUS_SECONDS,)).fetchall()
+    return any(not work.pull_number or owned(db, work) for work in (works.get(db, row[0]) for row in waiting))
 
 
 def owned(db, work):
@@ -84,8 +101,11 @@ def announce(db, work, checks, now, *, status=None):
 
 
 def _intend(db, work, key, kind, payload, now):
-    if not db.execute('SELECT 1 FROM effects WHERE key=?', (key,)).fetchone():
-        works.intend(db, work.id, key=key, kind=kind, payload=payload, now=now)
+    """Once. Only what was given up while Forge was switched off is wanted again, as a new effect."""
+    before = db.execute('SELECT status FROM effects WHERE work_id=? AND kind=? AND substr(key||?,1,?)=? ORDER BY rowid',
+                        (work.id, kind, ':again', len(key) + 6, key + ':again')).fetchall()
+    if not before or before[-1]['status'] == 'refused' and work.state != 'finished':
+        works.intend(db, work.id, key=f'{key}:again{len(before)}' if before else key, kind=kind, payload=payload, now=now)
 
 
 # The ledger the kept publisher works with.
@@ -95,15 +115,18 @@ class Publications(PublicationSteps):
 
     def _ready(self, db, row):
         admit(db, begun=True)
+        if not self.wanted(db, row):
+            raise TransitionError('Only the last finished and cleaned up build of an approved Work is published')
+
+    def wanted(self, db, row):
         run = db.execute('SELECT r.*, l.released_at FROM runs r JOIN leases l ON l.run_id=r.id WHERE r.id=?',
                          (row['job_id'],)).fetchone()
         work = works.get(db, row['unit_id'])
         newest = db.execute("SELECT max(ordinal) FROM runs WHERE work_id=? AND returns='change'", (work.id,)).fetchone()[0]
-        if (run is None or run['work_id'] != work.id or run['fence'] != row['execution_fence'] or run['ordinal'] != newest
+        return not (run is None or run['work_id'] != work.id or run['fence'] != row['execution_fence'] or run['ordinal'] != newest
                 or run['ending'] != 'done' or not run['output_oid'] or run['released_at'] is None
                 or run['scope_hash'] != work.scope_hash or not work.approved or work.state != 'building'
-                or work.problem or any(issue.changed for issue in work.issues)):
-            raise TransitionError('Only the last finished and cleaned up build of an approved Work is published')
+                or work.problem or any(issue.changed for issue in work.issues) or not enabled(db, work.repository_id))
 
     def queue(self, command, run_id, *, execution_fence, input_manifest, output, target, report):
         """Save the whole publication before its first step: this bundle, this tree, this branch."""
@@ -198,6 +221,7 @@ class Builds:
 class GitHubEffects:
     def __init__(self, store, github, sources, captures, *, signing_capability, clock=time.time, reliability=None):
         self.store, self.github, self.clock = store, github, clock
+        self.automatic = lambda repository_id: False  # The engine says where Forge merges without a person.
         self.publications = Publications(store, clock=clock, reliability=reliability)
         self.runtime = PublicationRuntime(
             store, github, sources, jobs=Builds(store, captures, github), signing_capability=signing_capability,
@@ -259,6 +283,8 @@ class GitHubEffects:
                 work = works.get(db, work_id)
                 if work.pull_number and not owned(db, work):
                     return  # Not a pull request of Forge.
+                if work.state == 'finished' and self.clock() - work.moved_at > STATUS_SECONDS:
+                    return  # Read under the lock: `drained` does not count it any more.
             item = dict(repo=work.repository, repo_id=work.repository_id)
             newest = {self._subject(row): row['id'] for row in rows}
             for row in rows:
@@ -270,9 +296,9 @@ class GitHubEffects:
                     if row['kind'] == 'comment':
                         self._comment(work, item, render)
                         continue
-                    self._count(row['id'])
+                    self._count(row['id'], work.repository_id)
                     with self._unclear(row['id']):
-                        remote = self._check(item, json.loads(row['payload_json']))
+                        remote = self.check(item, json.loads(row['payload_json']))
                     self._settle(row['id'], 'confirmed', remote)
 
     @contextmanager
@@ -288,11 +314,11 @@ class GitHubEffects:
     def _subject(row):
         return row['kind'], json.loads(row['payload_json']).get('marker')  # A Work has one comment.
 
-    def _count(self, effect_id):
+    def _count(self, effect_id, repository_id):
         """Before the request leaves: count it, and remember that it may have arrived."""
         with self.store.write() as db:
             writable(db)
-            admit(db, begun=True)
+            admit(db, begun=True, repository_id=repository_id)
             db.execute("UPDATE effects SET status='sent',attempts=attempts+1,updated_at=? WHERE id=?", (self.clock(), effect_id))
 
     def _settle(self, effect_id, status, remote_id=None):
@@ -310,43 +336,72 @@ class GitHubEffects:
 
     def _comment(self, work, item, render):
         """One comment per Work: found by its marker, written by Forge itself, and edited from then on."""
-        path, marker = f'/issues/{work.issues[0].number}/comments', f'<!-- forge-status {work.id} -->'
-        logins, asked_at = set(self.github.publishers('controller')), self.clock()
-
-        def found():
-            return next((c for c in self.github.pages('controller', item, path)
-                         if marker in (c.get('body') or '') and (c.get('user') or {}).get('login') in logins), None)
-        mine, now_text = found(), render(self._public(item))
+        path, asked_at = f'/issues/{work.issues[0].number}/comments', self.clock()
+        (mine, marker), now_text = self.find_comment(work, item), render(self._public(item))
         with self.store.write() as db:
             writable(db)
-            admit(db, begun=True)
             works.show_status(db, work.id, body=now_text, now=self.clock())
+            admit(db, begun=True, repository_id=work.repository_id)
             # Any earlier text counts: its request may still be on its way.
             sent_at = db.execute("SELECT max(updated_at) FROM effects WHERE work_id=? AND kind='comment' AND attempts>0",
                                  (work.id,)).fetchone()[0]
             known = db.execute('SELECT remote_id FROM comments WHERE work_id=?', (work.id,)).fetchone()[0]
             if mine is None and known is None and sent_at is not None and asked_at < sent_at + COMMENT_SECONDS:
                 return
-            claimed = works.claim_status(db, work.id, found=mine and mine['id'], now=self.clock())
+            claimed = self._claim_text(db, work, mine and mine['id'])
             if claimed is None:
                 return
-            revision, text, known = claimed
-            effect_id = db.execute('SELECT id FROM effects WHERE key=?', (f'status:{work.id}:{revision}',)).fetchone()[0]
+        everyone = render(True)
+        # Saving that took time. What anyone can read now gets the text for everyone. Nothing comes between this read and the request.
+        if claimed[1] != everyone and self._public(item):
+            try:
+                with self.store.write() as db:
+                    writable(db)
+                    admit(db, begun=True, repository_id=work.repository_id)
+                    works.show_status(db, work.id, body=everyone, now=self.clock())
+                    claimed = self._claim_text(db, work, claimed[2])
+            except Paused:
+                self._settle(claimed[3], 'uncertain')  # Nothing left, and nobody is sending it now.
+                raise
+        revision, text, known, effect_id = claimed
         body = text + '\n\n' + marker
         with self._unclear(effect_id):
             if known is None:
                 self.github.call('controller', item, 'POST', path, {'body': body})
             elif mine is None or mine['body'] != body:
                 self.github.call('controller', item, 'PATCH', f'/issues/comments/{known}', {'body': body})
-            mine = found()
+            mine, _ = self.find_comment(work, item)
             if mine is None or mine['body'] != body:
                 raise GitHubUnavailable('The comment is not there yet')
         with self.store.write() as db:
             works.status_shown(db, work.id, revision=revision, remote_id=mine['id'], now=self.clock())
 
-    def _check(self, item, payload):
+    def _claim_text(self, db, work, found):
+        """(revision, text, comment id, effect id), or None when GitHub already shows it."""
+        claimed = works.claim_status(db, work.id, found=found, now=self.clock())
+        return claimed and (*claimed, db.execute('SELECT id FROM effects WHERE key=?', (f'status:{work.id}:{claimed[0]}',)).fetchone()[0])
+
+    def find_comment(self, work, item):
+        """(Forge's comment about this Work or None, its marker)."""
+        marker, logins = f'<!-- forge-status {work.id} -->', set(self.github.publishers('controller'))
+        return next((c for c in self.github.pages('controller', item, f'/issues/{work.issues[0].number}/comments')
+                     if marker in (c.get('body') or '') and (c.get('user') or {}).get('login') in logins), None), marker
+
+    def check(self, item, payload, **how):
         return self.github.check(item, payload['role'], {'head': payload['head'], 'pr': payload['pull']},
-                                 payload['marker'], payload['conclusion'], payload['summary'])
+                                 payload['marker'], payload['conclusion'], payload['summary'], **how)
+
+    def pulls(self, item, branch):
+        owner = item['repo'].split('/')[0]
+        return self.github.call('controller', item, 'GET', f"/pulls?state=open&head={quote(f'{owner}:{branch}', safe='')}&per_page=100")
+
+    # What nobody follows any more.
+
+    def left(self):
+        return unattended.left(self)
+
+    def settle_left(self, work_id):
+        unattended.settle(self, work_id)
 
     # The merge.
 
@@ -424,6 +479,7 @@ class GitHubEffects:
                 return state
             key = f'merge:{work.id}:{work.head_oid}:{work.base_oid}:{work.scope_hash[:12]}'
             with self.store.write() as db:
+                admit(db)
                 if not works.may_merge(work, checks):
                     return 'changed'
                 lost = db.execute("SELECT count(*) FROM effects WHERE work_id=? AND kind='merge' AND proof_json IS NOT NULL "
@@ -475,7 +531,7 @@ class GitHubEffects:
 
     def _summary(self, work, item, key):
         with self.store.read_snapshot() as db:
-            admit(db)  # Whoever pauses waits for the lock before it counts as drained.
+            admit(db, repository_id=work.repository_id)  # Whoever pauses waits for the lock before it counts as drained.
         self.github.check(item, 'controller', {'head': work.head_oid, 'pr': work.pull_number}, key, 'success',
                           'Every required check passed for this exact version.')
 
@@ -497,7 +553,8 @@ class GitHubEffects:
             payload = json.loads(row['payload_json'])
             other = db.execute("SELECT 1 FROM effects e JOIN works w ON w.id=e.work_id WHERE w.repository_id=? "
                                "AND e.kind='merge' AND e.status IN ('sent','uncertain')", (row['repository_id'],)).fetchone()
-            if (other or not now - PERMIT_SECONDS < permit['at'] <= now
+            # Nobody can save other settings while this transaction is open.
+            if (not enabled(db, row['repository_id']) or not self.automatic(row['repository_id']) or other or not now - PERMIT_SECONDS < permit['at'] <= now
                     or (permit['head'], permit['base']) != (payload['head_oid'], payload['base_oid'])):
                 return None
             try:
