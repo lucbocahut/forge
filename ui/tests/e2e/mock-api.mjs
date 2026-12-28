@@ -366,6 +366,13 @@ const server = http.createServer(async (req, res) => {
     connectedAgents.find(c => c.id === body.id).status = 'revoked'
     return send(res, 200, withToken({ revoked: true }))
   }
+  // A new question replaces the open one, as after another change on GitHub.
+  if (pathname === '/__ask') {
+    const work = (savedBoard ??= sampleBoard()).works.find(item => item.ask)
+    work.ask = { ...work.ask, id: body.id }
+    savedBoard.version += 1
+    return send(res, 200, { ok: true })
+  }
   if (pathname === '/api/auth/session') {
     record(req, pathname, query, body)
     const enabled = scenario.startsWith('auth-')

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { followPresses } from '~/utils/press'
 import { boardMoves, boardPlaces, severalRepositories, type Board, type BoardWork } from '~/utils/board'
 
 useHead({ title: 'Board' })
@@ -29,16 +30,19 @@ async function show(next: BoardWork[]) {
   const from = targets.map(([kind, id]) => find(kind, id)?.getBoundingClientRect())
   const active = document.activeElement as HTMLElement | null
   const frame = active?.closest<HTMLElement>('[data-work]')?.dataset.work
-  const place = frame ? [...find('work', frame)?.querySelectorAll('a,button,summary') ?? []].indexOf(active!) : -1
+  const asked = !!active?.closest('[data-ask]')
+  const controls = () => [...find('work', frame!)?.querySelectorAll<HTMLElement>('a,button,summary') ?? []].filter(control => !control.closest('[data-ask]'))
+  const place = frame && !asked ? controls().indexOf(active!) : -1
   held.value = next
   if (moves.said) said.value = moves.said
   await nextTick()
-  if (frame && moves.works.includes(frame)) {
-    const controls = find('work', frame)?.querySelectorAll<HTMLElement>('a,button,summary')
-    controls?.[Math.min(place, controls.length - 1)]?.focus({ preventScroll: true })
+  // Keep the keyboard with its frame, but never on an answer: a key still held
+  // down would give it. After a question comes the next question's own text.
+  if (frame && !active!.isConnected) {
+    const question = asked ? find('work', frame)?.querySelector<HTMLElement>('[data-question]') : null
+    const left = controls()
+    ;(question ?? left[Math.max(0, Math.min(place, left.length - 1))])?.focus({ preventScroll: true })
   }
-  // The question under the keyboard was replaced: read the new one first.
-  if (frame && !active!.isConnected && document.activeElement === document.body) find('work', frame)?.querySelector<HTMLElement>('[data-question]')?.focus({ preventScroll: true })
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
   targets.forEach(([kind, id], index) => {
     const element = find(kind, id), old = from[index]
@@ -53,15 +57,17 @@ async function show(next: BoardWork[]) {
 watch(() => poll.data.value, value => { if (value) void show(value.works) }, { flush: 'post' })
 
 let narrow: MediaQueryList | undefined
+let unfollow = () => {}
 const measure = () => { phone.value = !!narrow?.matches }
 onMounted(() => {
   narrow = window.matchMedia('(max-width: 1023px)')
   narrow.addEventListener('change', measure)
   measure()
+  unfollow = followPresses()
   held.value = poll.data.value?.works ?? null
   poll.start()
 })
-onBeforeUnmount(() => narrow?.removeEventListener('change', measure))
+onBeforeUnmount(() => { narrow?.removeEventListener('change', measure); unfollow() })
 
 // By Work and question. An answer that was sent stays locked: the next board
 // that arrives no longer holds its question.

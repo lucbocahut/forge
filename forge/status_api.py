@@ -487,6 +487,9 @@ class H(BaseHTTPRequestHandler):
                 try:
                     given = give_answer(WD, answering[1], **value, login=self._session['operator']['login'])
                 except (OSError, RuntimeError) as exc:
+                    if getattr(exc, 'code', None) == 'not_a_person':
+                        self._mutation_audit.failed('not_a_person')
+                        self._send(json.dumps({'ok': False, 'reason': 'This account may not answer for Forge.'}), status=403);return
                     refused = getattr(exc, 'code', None) in ('question_stale', 'answer_unknown', 'work_unknown')
                     self._mutation_audit.failed('invalid_request' if refused else 'operation_interrupted', uncertain=not refused)
                     self._send(json.dumps({'ok': False, 'reason': 'This question changed or was already answered.' if refused
