@@ -9,6 +9,7 @@ from forge.factory.runner import RunnerError
 from forge.core import recovery, status, types as t, work as works
 from forge.core.forms import RISK_AREAS
 from forge.core.people import Actor
+from forge.core.containers import authority_in
 from tests.core_fixture import NAME, REPO, CoreCase
 
 ASK = t.Question('want', 'About this.', 'Which one?', (t.Answer('a', 'One', 'Then.', 'resume'), t.Answer('b', 'Drop', 'Gone.', 'drop')), 'It waits.')
@@ -229,6 +230,41 @@ class ReviewTests(EngineCase):
             self.tick()
         self.assertEqual(self.snapshot().runs, ())
 
+    def test_a_stop_between_reservation_and_launch_starts_nothing(self):
+        for how in (lambda: self.engine.set_mode('draining'), lambda: self.engine.stop()):
+            with self.subTest(how):
+                if not self.snapshot().works:
+                    self.approve()
+                run = self.begin()
+                how()
+                self.containers.step(run.id)
+                self.assertEqual((self.last().state, self.docker.workers()), ('starting', {}))
+                self.engine.set_mode('running')
+                self.restart()
+                self.containers.step(run.id, stop='The test goes on.')
+
+    def test_a_drain_ends_a_run_that_never_started(self):
+        self.approve()
+        self.begin()
+        self.engine.set_mode('draining')
+        self.next = t.WaitNext('')
+        self.tick()
+        self.assertEqual((self.last().ending, self.docker.workers()), ('failed', {}))
+        self.assertTrue(self.engine.drained())
+
+    def test_a_drain_keeps_the_access_of_a_running_worker(self):
+        self.approve()
+        run = self.begin()
+        self.containers.step(run.id)
+        self.engine.set_mode('draining')
+        self.next = t.WaitNext('worker')
+        self.tick(2)
+        with self.store.read_snapshot() as db:
+            self.assertEqual(authority_in(db, run.id, self.now)['job_id'], run.id)
+        self.finish_build(self.last())
+        self.tick()
+        self.assertEqual(self.last().ending, 'done')
+
     def test_paused_sends_nothing_to_github(self):
         self.hub.issue_row(1)
         self.next = t.RunNext('builder')
@@ -350,6 +386,55 @@ class ReadyTests(EngineCase):
             with self.subTest(case):
                 self.group(**case)
                 self.assertFalse(any(w.approved for w in self.snapshot().works))
+
+    def test_a_group_whose_list_changes_loses_its_approval(self):
+        self.group()
+        self.assertEqual((self.work().parent_number, self.work().members), (1, (2, 3)))
+        self.next = t.RunNext('builder')
+        self.tick()
+        self.hub.issue_row(4, title='Three', labels=())
+        self.hub.groups[1].update(below=(2, 3, 4), changed='2026-01-03T00:00:00Z')
+        self.next = t.WaitNext('approval')
+        self.tick()
+        self.assertTrue(self.work().lapsed)
+        self.tick()
+        self.assertEqual((self.last().ending, self.docker.workers()), ('stopped', {}))
+        self.assertIn('Set ready again', self.hub.comments[0]['body'])
+        self.hub.groups[1].update(below=(2, 3))  # The old list alone does not bring it back.
+        self.tick()
+        self.assertTrue(self.work().lapsed)
+        self.hub.groups[1].update(below=(2, 3, 4))
+        self.hub.labels[1]['at'] = '2026-01-04T00:00:00Z'
+        self.tick(2)
+        work = self.work()
+        self.assertEqual((len(self.snapshot().works), work.approved, work.members), (1, True, (2, 3, 4)))
+        self.assertEqual([i.number for i in work.issues], [2, 3, 4])
+
+    def test_a_list_that_cannot_be_read_proves_nothing_and_allows_nothing(self):
+        self.group()
+        real = self.hub.graphql
+
+        def broken(role, item, query, *args, **values):
+            if 'IssueGroup' in query:
+                raise GitHubUnavailable('no')
+            return real(role, item, query, *args, **values)
+        self.next = t.RunNext('builder')
+        with mock.patch.object(self.hub, 'graphql', broken):
+            self.engine.tick()
+            with self.assertRaises(GitHubUnavailable):
+                self.engine._look_again(self.work().id)
+        self.assertEqual((self.work().approved, self.snapshot().runs), (True, ()))
+
+    def test_a_list_that_changes_right_before_a_run_or_a_publication_stops_it(self):
+        self.group()
+
+        def change(*_):
+            self.hub.issue_row(4, title='Three', labels=())
+            self.hub.groups[1].update(below=(2, 3, 4), changed='2026-01-03T00:00:00Z')
+            return t.RunNext('builder')
+        self.next = change
+        self.engine.tick()
+        self.assertEqual((self.work().lapsed, self.snapshot().runs), (True, ()))
 
     def test_a_finished_group_does_not_make_its_parent_a_work(self):
         self.group()

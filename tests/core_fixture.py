@@ -347,7 +347,6 @@ class CoreCase(unittest.TestCase):
                                      signing_capability=lambda job: dict(app_id=42, strategy='rest', qualified=True))
         self.engine = Engine(self.store, self.hub, self.containers, self.effects, config=lambda: self.config, clock=self.clock,
                              after=lambda *given: self.next(*given) if callable(self.next) else self.next, providers=lambda: self.pool)
-        self.containers.allowed = lambda: True
 
     # Shortcuts.
 

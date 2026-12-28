@@ -28,7 +28,8 @@ PERMIT_SECONDS = 60      # How old the last look at GitHub may be when a merge i
 RETRY_SECONDS, RETRY_CAP = 30, 900
 MAX_REFUSALS = 3
 COMMENT_SECONDS = 300    # Longer than any request can live: only then is a comment that is not listed not there.
-RETIRE_SECONDS = 600     # No request of ours lives this long: only then can a merge be proven not to happen.
+RETIRE_SECONDS = works.RETIRE_SECONDS
+MAX_LOST = 3             # Merges of one head that never arrived, before it is Forge's to look at.
 UNCERTAIN_SECONDS = 900  # After this, an unclear merge is a problem for Forge.
 REFUSED = frozenset({400, 401, 403, 404, 405, 409, 422})  # GitHub said no to exactly this request.
 ROLES = {'review': 'review', 'security': 'audit'}         # The check names repositories already require.
@@ -370,18 +371,21 @@ class GitHubEffects:
             return works.merged(db, work.id, pull_number=pr['number'], head_oid=pr['head']['sha'],
                                 merge_oid=pr['merge_commit_sha'], actor=actor, now=self.clock())
 
-    def settle_merge(self, work, pr):
-        """Only observe a merge that may have been sent -> 'merged', 'gone', 'waiting' or 'stuck'."""
+    def settle_merge(self, work, pr, read_at):
+        """Only observe a merge that may have been sent -> 'merged', 'gone', 'waiting' or 'stuck'.
+
+        `read_at` is when the read of `pr` began.
+        """
         if self.observe_merged(work, pr):
             return 'merged'
         effect = self.unsettled_merge(work.id)
         if effect is None:
             return 'gone'
         if (pr.get('merged') is False and pr.get('number') == work.pull_number
-                and self.clock() - effect['updated_at'] >= RETIRE_SECONDS):
+                and read_at - effect['updated_at'] >= RETIRE_SECONDS):
             with self.store.write() as db:
                 if works.retire_merge(db, effect['id'], pull_number=pr['number'], head_oid=(pr.get('head') or {}).get('sha'),
-                                      state=pr.get('state'), merged=False, now=self.clock()):
+                                      state=pr.get('state'), merged=False, read_at=read_at, now=self.clock()):
                     return 'gone'
         if effect['status'] == 'sent':
             self._settle_unclear(effect['id'])
@@ -393,7 +397,7 @@ class GitHubEffects:
             db.execute("UPDATE effects SET status='uncertain' WHERE id=? AND status='sent'", (effect_id,))
 
     def merge(self, work_id, refresh):
-        """One try -> 'merged', 'waiting', 'changed', 'refused' or 'stuck'.
+        """One try -> 'merged', 'waiting', 'changed', 'refused', 'gone', 'lost' or 'stuck'.
 
         `refresh()` reads issues and checks from GitHub into the store again, and says
         whether GitHub still shows every check as passed. The last read of the pull
@@ -402,9 +406,10 @@ class GitHubEffects:
         with self.lock():
             work, checks = self._read(work_id)
             item = dict(repo=work.repository, repo_id=work.repository_id)
+            read_at = self.clock()
             pr = self.github.pr(item, work.pull_number)
             if self.unsettled_merge(work_id):
-                return self.settle_merge(work, pr)
+                return self.settle_merge(work, pr, read_at)
             if self.observe_merged(work, pr):
                 return 'merged'
             if not self._owned(work):
@@ -416,7 +421,11 @@ class GitHubEffects:
             with self.store.write() as db:
                 if not works.may_merge(work, checks):
                     return 'changed'
-                effect_id = works.intend(db, work.id, key=key, kind='merge', now=self.clock(), payload=dict(
+                lost = db.execute("SELECT count(*) FROM effects WHERE work_id=? AND kind='merge' AND proof_json IS NOT NULL "
+                                  "AND payload_json ->> '$.head_oid' = ?", (work.id, work.head_oid)).fetchone()[0]
+                if lost >= MAX_LOST:
+                    return 'lost'
+                effect_id = works.intend(db, work.id, key=f'{key}:{lost}' if lost else key, kind='merge', now=self.clock(), payload=dict(
                     head_oid=work.head_oid, base_oid=work.base_oid, pull_number=work.pull_number))
                 effect = dict(db.execute('SELECT * FROM effects WHERE id=?', (effect_id,)).fetchone())
             if effect['status'] == 'refused':

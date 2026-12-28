@@ -1,6 +1,7 @@
 """The rules of a Work: who approves, what counts, and what never happens twice."""
 from dataclasses import asdict, replace
 from pathlib import Path
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -1145,12 +1146,33 @@ class WorkTests(unittest.TestCase):
         for proof in ({**seen}, {**seen, 'pull_number': 6, 'state': 'closed'}, {**seen, 'state': 'closed', 'merged': True}):
             self.illegal("UPDATE effects SET status='refused',proof_json=?", _json(proof))
         self.refused('merge_sent', work.drop, key, version=self.get(key).version, why='No')
+        sent_at = self.sql('SELECT updated_at FROM effects')[0][0]
+        for early in ({}, dict(read_at=sent_at + 599)):
+            self.assertFalse(self.do(work.retire_merge, effect, **seen, **early))
+        for proof in ({**seen, 'sent_at': sent_at, 'read_at': sent_at + 599}, {**seen, 'sent_at': sent_at - 600, 'read_at': sent_at},
+                      {**seen, 'merged': True, 'sent_at': sent_at, 'read_at': sent_at + 600}):
+            self.illegal("UPDATE effects SET status='refused',proof_json=?", _json(proof))
         self.assertTrue(self.do(work.retire_merge, effect, **{**seen, 'state': 'closed'}))
         self.assertEqual(self.sql("SELECT status,json_extract(proof_json,'$.state') FROM effects"), [('refused', 'closed')])
         self.illegal("UPDATE effects SET proof_json=NULL")
         self.illegal("UPDATE effects SET status='sent'")
         self.refused('merge_sent', work.claim_merge, effect, base_ref='main')
         self.merge_intent(key, 'merge:2')
+
+    def test_a_merge_that_never_came_is_retired_after_ten_minutes_and_still_known(self):
+        key = self.ready_to_merge()
+        effect = self.merge_intent(key, 'merge:1')
+        self.do(work.claim_merge, effect, base_ref='main')
+        sent_at = self.sql('SELECT updated_at FROM effects')[0][0]
+        seen = dict(pull_number=5, head_oid=oid('a'), state='open', merged=False)
+        self.assertTrue(self.do(work.retire_merge, effect, **seen, read_at=sent_at + 600))
+        proof = json.loads(self.sql('SELECT proof_json FROM effects')[0][0])
+        self.assertEqual(proof, {**seen, 'sent_at': sent_at, 'read_at': sent_at + 600})
+        self.refused('merge_sent', work.claim_merge, effect, base_ref='main')
+        self.assertTrue(self.do(work.claim_merge, self.merge_intent(key, 'merge:2'), base_ref='main'))
+        self.do(work.retire_merge, self.sql("SELECT id FROM effects WHERE key='merge:2'")[0][0], **seen,
+                read_at=self.sql("SELECT updated_at FROM effects WHERE key='merge:2'")[0][0] + 600)
+        self.assertTrue(self.merge(key, 'Bot'))  # It came after all.
 
     def test_a_merge_of_another_head_ends_the_wait_for_ours(self):
         for state in ('sent', 'uncertain'):

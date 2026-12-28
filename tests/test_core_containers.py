@@ -121,7 +121,7 @@ class ContainerTests(CoreCase):
             with self.assertRaises(BlockingIOError):
                 self.containers.step(run.id)
             with self.effects.lock(), self.assertRaises(BlockingIOError):  # GitHub's lock is another one.
-                self.effects.flush(self.work().id)
+                self.effects.flush(self.work().id, lambda public: "")
 
     def test_06_and_07_the_result_and_the_end_are_saved_before_anything_is_removed(self):
         run = self.start()

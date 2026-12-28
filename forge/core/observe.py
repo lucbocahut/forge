@@ -28,6 +28,8 @@ class Ready:
     actor: Actor
     labeled_at: float
     edited_at: float | None
+    parent: int | None = None  # The issue with the label, when it is a group.
+    members: tuple = ()        # Every issue below it, open or closed.
 
 
 def ready(github, item, issue, label):
@@ -44,10 +46,10 @@ def ready(github, item, issue, label):
     group = _group(github, item, issue)
     if group is None:
         return None
-    below, times = group
+    members, below, times = group
     times = [time for time in (approval['edited_at'], *times) if time is not None]
     return Ready(issue['title'], below or ((issue['number'], issue['title'], issue.get('body') or ''),),
-                 found[-1], approval['at'], max(times, default=None))
+                 found[-1], approval['at'], max(times, default=None), issue['number'] if members else None, members)
 
 
 def actor(github, item, login, kind):
@@ -63,7 +65,8 @@ def actor(github, item, login, kind):
 
 
 def _group(github, item, issue):
-    """(the open issues below this one, every edit of the list and of each issue), or None for no approval."""
+    """(every issue below this one, the open ones with their text, every edit of the list and of each issue),
+    or None for no approval."""
     try:
         node = github.graphql('controller', item, GROUP, {'id': issue['node_id']})['node']
         below = node['subIssues']
@@ -75,9 +78,24 @@ def _group(github, item, issue):
         still_open = tuple((i['number'], i['title'], i['body'] or '') for i in below['nodes'] if i['state'] == 'OPEN')
         if below['nodes'] and not still_open:
             return None  # The group is done. Its parent alone is not a request.
-        return (still_open, [instant(time).timestamp() for time in times if time])
+        return (tuple(sorted(i['number'] for i in below['nodes'])), still_open, [instant(time).timestamp() for time in times if time])
     except (KeyError, TypeError, ValueError):
         return None
+
+
+def members(github, item, parent):
+    """Every issue below `parent` right now, open or closed. Raises unless the list is complete."""
+    issue = github.call('controller', item, 'GET', f'/issues/{parent}')
+    try:
+        node = github.graphql('controller', item, GROUP, {'id': issue['node_id']})['node']
+        below = node['subIssues']
+        numbers = tuple(sorted(i['number'] for i in below['nodes'] if i['repository']['databaseId'] == item['repo_id']))
+        if (issue['number'], node['number'], node['repository']['databaseId']) == (parent, parent, item['repo_id']) \
+                and below['pageInfo']['hasNextPage'] is False and len(numbers) == len(below['nodes']):
+            return numbers
+    except (KeyError, TypeError):
+        pass
+    raise GitHubUnavailable('The list of a group could not be read')
 
 
 # Tests and Mac builds, read by workflow file and app. A name proves nothing.

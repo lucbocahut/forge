@@ -1,6 +1,7 @@
 """Writing to GitHub: behaviors 5 and 16 to 27 of the safety list."""
 from contextlib import contextmanager
 from dataclasses import replace
+import json
 import unittest
 from unittest import mock
 
@@ -323,8 +324,8 @@ class MergeTests(CoreCase):
         self.restart()
         for _ in range(5):
             self.assertEqual(self.merge(), 'waiting')
-        self.now += 1000
-        self.assertEqual(self.merge(), 'stuck')
+        self.now += 590
+        self.assertEqual(self.merge(), 'waiting')
         self.assertEqual(self.hub.count('/merge'), 1)
         with self.assertRaises(Exception):
             self.do(works.drop, self.work().id, version=self.work().version, why='No', now=self.now)
@@ -345,8 +346,29 @@ class MergeTests(CoreCase):
         self.assertEqual(self.merge(), 'gone')
         self.assertEqual(self.effect()[0], 'refused')
         self.hub.pull['state'] = 'open'
-        self.assertEqual(self.merge(), 'refused')  # Never sent again, even when it is opened again.
-        self.assertEqual(self.hub.count('/merge'), 1)
+        self.hub.refuse['/merge'] = 405
+        self.assertEqual(self.merge(), 'waiting')  # Opened again it goes the whole way again, with a request of its own.
+        self.assertEqual(self.sql("SELECT status,attempts FROM effects WHERE kind='merge' ORDER BY rowid"), [('refused', 1), ('refused', 1)])
+
+    def test_27_a_merge_that_never_arrived_is_sent_again_only_after_ten_minutes(self):
+        self.judged()
+        merged, self.hub.merged = self.hub.merged, lambda login, kind: None
+        reads = []
+        for sent in (1, 2, 3):
+            self.assertEqual(self.merge(), 'waiting')
+            self.now += 599
+            self.assertEqual(self.merge(lambda: reads.append(1)), 'waiting')
+            self.assertEqual((self.hub.count('/merge'), reads), (sent, []))
+            self.now += 1
+            self.assertEqual(self.merge(), 'gone')
+        self.assertEqual(self.merge(), 'lost')  # Three times for one head is Forge's to look at.
+        self.assertEqual(self.hub.count('/merge'), 3)
+        proof = json.loads(self.sql("SELECT proof_json FROM effects WHERE kind='merge' ORDER BY rowid LIMIT 1")[0][0])
+        self.assertEqual((proof['state'], proof['merged'], proof['head_oid']), ('open', False, self.work().head_oid))
+        self.assertGreaterEqual(proof['read_at'] - proof['sent_at'], 600)
+        merged(BOT, 'Bot')  # Should one arrive after all, it is still known as Forge's own.
+        self.assertEqual(self.merge(), 'merged')
+        self.assertEqual((self.work().outcome, self.work().problem), ('merged', None))
 
     def test_24_waiting_for_the_store_uses_up_the_permission(self):
         self.judged()

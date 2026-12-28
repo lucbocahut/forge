@@ -19,6 +19,8 @@ def text(work, *, public):
         lines.append('Pull request: ' + work['pull_url'])
         words = QUIET if public else VERDICTS
         lines += ['', *(f'- {CHECKS[name]}: {words[verdict]}' for name, verdict in work['checks'].items() if verdict)]
+    if work.get('why'):
+        lines += ['', work['why']]
     if work['problem']:
         lines += ['', 'Forge is fixing this.' + ('' if public else ' ' + _one_line(work['problem']))]
     if work['ask'] and public:

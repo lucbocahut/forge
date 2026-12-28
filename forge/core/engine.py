@@ -43,20 +43,21 @@ class Engine:
     """`config()` is the runtime configuration, `providers()` the signed-in entries
     of its provider pool, `workflow(repository_id)` the file that runs the tests.
     `mac_runner(repository_id)` is GitHub's id of the Mac that setup made for it; without one no Mac build passes.
+    `plan(engine, item)`, once there is a planner, gets each repository on every pass, before its Works.
     `generation` names this version of Forge and its worker image.
     """
 
     def __init__(self, store, github, containers, effects, *, after, config, providers, generation='',
-                 workflow=lambda repository_id: TESTS_WORKFLOW, mac_runner=lambda repository_id: None, loaded=None,
+                 workflow=lambda repository_id: TESTS_WORKFLOW, mac_runner=lambda repository_id: None, plan=None, loaded=None,
                  clock=time.time):
         self.store, self.github, self.containers, self.effects = store, github, containers, effects
         self.after, self.config, self.providers, self.generation = after, config, providers, generation
-        self.workflow, self.mac_runner, self.clock = workflow, mac_runner, clock
+        self.workflow, self.mac_runner, self.plan, self.clock = workflow, mac_runner, plan, clock
         self.templates = templates.load() if loaded is None else loaded
         self.stopping, self.errors, self.unseen, self.repositories = threading.Event(), {}, set(), {}
         self.renewed = False
         containers.settle = self.settle
-        containers.allowed = lambda: self.mode() != 'paused' and not self.stopping.is_set()
+        containers.allowed = lambda: self.mode() == 'running' and not self.stopping.is_set()  # For a launch only.
 
     # Start, pause, drain, stop.
 
@@ -119,18 +120,24 @@ class Engine:
 
     def tick(self):
         for run_id in self.containers.held():
-            self._try(run_id, self.containers.step, run_id)
+            self._try(run_id, self._step, run_id)
         with self.store.read_snapshot() as db:
             repositories = [dict(repo_id=row['id'], repo=row['full_name']) for row in
                             db.execute('SELECT id,full_name FROM repositories WHERE enabled=1 ORDER BY id')]
         self.repositories, self.unseen = {}, set()
         for item in repositories:
-            self._try(item['repo'], self.look, item)
+            if self._try(item['repo'], self.look, item) and self.plan and self.mode() == 'running':
+                self._try(item['repo'] + ' plan', self.plan, self, item)
         for work in self._snapshot().works:
             if work.repository_id in self.repositories:
                 if work.state != 'finished' and work.id not in self.unseen:
                     self._try(work.id, self.advance, work.id)
                 self._try('status:' + work.id, self.show, work.id)
+
+    def _step(self, run_id):
+        waiting = self.mode() != 'running' and self.containers.job(run_id)['state'] == 'starting'
+        # Nothing may start now, and a Run that waits for its start would hold up the drain.
+        self.containers.step(run_id, stop='Forge starts nothing now.' if waiting else None)
 
     def _try(self, name, step, *args):
         """Whether it went through. One item that fails never holds up the others, nor does reporting it."""
@@ -224,7 +231,7 @@ class Engine:
     def _consider(self, item, issue, base_branch):
         found = observe.ready(self.github, item, issue, self.config()['ready_label'])
         if found:
-            self._approve(item, found, base_branch)
+            self._approve(item, issue['number'], found, base_branch)
 
     def _read_issues(self, item, work):
         for issue in work.issues:
@@ -234,6 +241,15 @@ class Engine:
             with self.store.write() as db:
                 works.observe_issue(db, item['repo_id'], issue.number, title=seen['title'], body=seen.get('body') or '',
                                     closed=seen['state'] == 'closed', now=self.clock())
+        self._same_group(item, work)
+
+    def _same_group(self, item, work):
+        """Whether the group still is the one that was approved. If not, its approval has lapsed when this returns."""
+        if work.parent_number is None:
+            return True
+        members = observe.members(self.github, item, work.parent_number)
+        with self.store.write() as db:
+            return not works.observe_group(db, work.id, members=members, now=self.clock())
 
     def _approve_setup(self, item, base_branch):
         """The installer's own test issue. The operator approved it with the installation plan."""
@@ -243,7 +259,7 @@ class Engine:
                     'SELECT 1 FROM work_issues WHERE repository_id=? AND number=?', (item['repo_id'], plan[0]['issues'][0][0])).fetchone():
                 works.approve_setup(db, works.propose(db, **plan[0], now=self.clock()), now=self.clock())
 
-    def _approve(self, item, found, base_branch):
+    def _approve(self, item, number, found, base_branch):
         """Approve the planned Work with exactly these issues. Without one, the approval itself makes the Work."""
         numbers = sorted(issue[0] for issue in found.issues)
         try:
@@ -254,15 +270,20 @@ class Engine:
                                   (item['repo_id'], *numbers)).fetchone()[0]
                 if last is not None and found.labeled_at <= last:
                     return  # This label already led to a Work that is over.
-                planned = next((w for w in works.snapshot(db).works if w.state == 'planned' and w.repository_id == item['repo_id']
-                                and [i.number for i in w.issues] == numbers), None)
-                if planned and sorted((i.number, i.title, i.body) for i in planned.issues) != sorted(found.issues):
+                mine = [w for w in works.snapshot(db).works if w.state == 'planned' and w.repository_id == item['repo_id']]
+                lapsed = next((w for w in mine if w.lapsed and w.parent_number == number), None)
+                planned = next((w for w in mine if not w.lapsed and [i.number for i in w.issues] == numbers), None)
+                if lapsed:  # The same Work goes on, with the list as it is now.
+                    works.propose(db, repository_id=item['repo_id'], issues=found.issues, goal=found.title, done_when=lapsed.done_when,
+                                  risk=lapsed.risk, needs=lapsed.needs, base_branch=lapsed.base_branch, now=self.clock(), work_id=lapsed.id)
+                elif planned and sorted((i.number, i.title, i.body) for i in planned.issues) != sorted(found.issues):
                     return  # The text just changed. The next pass has it.
-                work_id = planned.id if planned else works.propose(
+                work_id = (lapsed or planned).id if lapsed or planned else works.propose(
                     db, repository_id=item['repo_id'], issues=found.issues, goal=found.title, done_when=(), risk='normal',
                     needs=(), base_branch=base_branch, now=self.clock())
                 works.approve(db, work_id, scope_hash=works.get(db, work_id).scope_hash, actor=found.actor,
-                              labeled_at=found.labeled_at, edited_at=found.edited_at, now=self.clock())
+                              labeled_at=found.labeled_at, edited_at=found.edited_at, parent=found.parent,
+                              members=found.members, now=self.clock())
         except StoreError as error:
             if error.code not in ('issue_taken', 'edited_after_ready', 'not_a_person', 'not_planned', 'invalid_work'):
                 raise
@@ -275,8 +296,9 @@ class Engine:
         if work.problem_key == 'wait:' + work_id:
             self._problem(work_id, None)  # Try again. It comes back at once if nothing changed.
         if work.pull_number:
+            read_at = self.clock()
             pr = self.github.pr(item, work.pull_number)
-            if not self._follow(item, work, runs, pr):
+            if not self._follow(item, work, runs, pr, read_at):
                 return
             conflict = pr.get('mergeable') is False
         work, runs, _ = self._read(work_id)
@@ -305,7 +327,7 @@ class Engine:
             self._ask(work, step.question)
         elif isinstance(step, ProblemNext):
             self._problem(work_id, step)
-        elif self.mode() == 'running' and isinstance(step, RunNext):
+        elif self.mode() == 'running' and isinstance(step, RunNext) and self._same_group(item, work):
             self._start(item, work, checks, step, conflict)
         elif self.mode() == 'running' and isinstance(step, MergeNext):
             self._merge(work)
@@ -326,9 +348,9 @@ class Engine:
             elif work.problem_key and work.problem_key.startswith(SEEN_AGAIN):
                 works.clear_problem(db, work.problem_key)
 
-    def _follow(self, item, work, runs, pr):
+    def _follow(self, item, work, runs, pr, read_at):
         """Read the pull request and what GitHub says about it. False: nothing else may happen to this Work now."""
-        settled = self.effects.settle_merge(work, pr)
+        settled = self.effects.settle_merge(work, pr, read_at)
         if settled == 'stuck':
             self._problem(work.id, ProblemNext('merge:' + work.id, 'GitHub does not say whether the merge happened.'))
         if settled != 'gone':
@@ -399,6 +421,8 @@ class Engine:
             begun = db.execute('SELECT 1 FROM publication_intents WHERE job_id=?', (build.id,)).fetchone()
         mode = self.mode()
         if mode == 'paused' or not begun and mode != 'running':
+            return False
+        if not self._same_group(dict(repo=work.repository, repo_id=work.repository_id), work):
             return False
         # Nothing a worker wrote: the repository may be public, now or later. Its summary is on the board.
         result = self.effects.publish(build.id, dict(
@@ -502,6 +526,8 @@ class Engine:
         result = self.effects.merge(work.id, lambda: self._look_again(work.id))
         if result in ('waiting', 'changed'):
             raise Waiting(NOT_YET)
+        if result == 'lost':
+            self._problem(work.id, ProblemNext('lost-merge:' + work.id, 'GitHub never answers when this is merged.'))
         if result == 'refused':
             self._problem(work.id, ProblemNext('refused:' + work.id, 'GitHub refuses to merge this pull request.'))
 
@@ -528,5 +554,5 @@ class Engine:
         public = self.repositories[work.repository_id].get('private') is not True
         with self.store.write() as db:
             announce(db, work, [c for c in snapshot.checks if c.work_id == work_id], self.clock(),
-                     status=render(public) if work.state != 'planned' or work.approved else None)
+                     status=render(public) if work.state != 'planned' or work.approved or work.lapsed else None)
         self.effects.flush(work_id, render)
