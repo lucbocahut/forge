@@ -9,7 +9,7 @@ from pathlib import Path
 
 from forge.core import questions, work as store
 from forge.core.people import Actor
-from forge.core.recovery import after, security_verdict
+from forge.core.recovery import after
 from forge.core.store import CoreStore
 from forge.core.types import (
     MAX_BUILDS, MAX_FAULT_RETRIES, MAX_MAC_ROUNDS, MAX_SWAPS, Approval, AskNext, Available, Check, Concern,
@@ -115,6 +115,8 @@ TABLE = (
      (TESTED,), able(), RunNext('reviewer', 'claude', (), 'faults')),
     ('a failed review is not a verdict', dict(faults_used=2), (BUILT, run(2, 'reviewer', 'failed', 'codex')),
      (TESTED,), able(), 'run:reviewer'),
+    ('a failed security run is run again, never built', {}, (BUILT, run(2, 'security', 'failed', 'codex')),
+     (TESTED, REVIEWED), able(), RunNext('security', 'claude', (), 'faults')),
     # The worker lacks something.
     ('swap for a tool', FIRST, (blocked(1, 'builder', TOOL),), (), able(BUILDER, OTHER),
      RunNext('other', None, (), 'swaps')),
@@ -136,7 +138,7 @@ TABLE = (
     ('access is asked for', FIRST, (blocked(1, 'builder', ACCESS),), (), able(BUILDER, DATABASE), 'more'),
     ('access nobody can give', FIRST, (blocked(1, 'builder', ACCESS),), (), able(), 'missing:postgres'),
     ('access allowed', dict(ANSWERED, needs=('postgres',)), (blocked(1, 'builder', ACCESS),), (),
-     able(BUILDER, DATABASE), RunNext('database')),
+     able(BUILDER, DATABASE), RunNext('database', None, (), 'swaps')),
     ('access refused', ANSWERED, (blocked(1, 'builder', ACCESS),), (), able(BUILDER, DATABASE),
      RunNext('builder', None, note('Go on without this, using your own judgment: postgres'))),
     ('a review allowed access no reviewer has', dict(needs=('postgres',)), (BUILT, blocked(2, 'reviewer', ACCESS)),
@@ -164,7 +166,7 @@ TABLE = (
     ('less than a minute left', dict(minutes_used=239.5), (BUILT,), (TESTED,), able(), 'more'),
     ('no minutes needed to merge', dict(minutes_used=240), (BUILT,), PASSED, able(), MergeNext()),
     ('a risk is asked about', {}, (BUILT,), (TESTED, REVIEWED, check('security', 'ask')), able(), 'risk'),
-    ('a risk was refused', dict(builds_used=0), (BUILT, run(2, 'security', result=Result('done', '', concern=CONCERN))),
+    ('a risk was refused', dict(builds_used=0, moved_at=40), (BUILT, run(2, 'security', result=Result('done', '', concern=CONCERN))),
      (TESTED, REVIEWED, check('security', 'ask', run_id='r2')), able(),
      RunNext('builder', 'claude', note('The operator chose the safer way. Avoid this risk: '
                                        'Agents stay signed in for 30 days.'), 'builds')),
@@ -197,18 +199,6 @@ class Table(unittest.TestCase):
         step = after(work(), runs, (TESTED, REVIEWED, check('security', 'ask', run_id='r2')), able())
         self.assertIn('Agents stay signed in', step.findings[0].problem)
 
-    def test_an_accepted_risk_is_not_asked_again_on_the_same_commit(self):
-        def judged(n, concern=CONCERN, verdict='pass', **changes):
-            return run(n, 'security', result=Result('done', '', verdict=verdict, concern=concern), **changes)
-        first, wider = judged(2, base_oid='b0'), Concern('Keys are public.', '', ('access', 'network'))
-        accepted = (check('security', base_oid='b0', run_id='r2'),)
-        for expected, again, checks in (
-                ('pass', judged(3), accepted), ('ask', judged(3), ()), ('ask', judged(3, wider), accepted),
-                ('ask', judged(3, head='c2'), accepted), ('ask', judged(3, scope_hash='s2'), accepted),
-                ('ask', judged(3), (check('security', 'ask', base_oid='b0', run_id='r2'),)),
-                ('changes', judged(3, verdict='changes'), accepted), ('pass', judged(3, None), ())):
-            self.assertEqual(security_verdict(work(), again, (first, again), checks), expected)
-
     def test_an_answer_is_remembered_through_a_fault(self):
         runs = (blocked(1, 'builder', UNCLEAR), run(2, 'builder', None, fault='forge'))
         step = after(work(**dict(FIRST, moved_at=15)), runs, (), able())
@@ -231,7 +221,8 @@ class Table(unittest.TestCase):
         for name, runs, expected in (
                 ('nobody said it yet', (BUILT,), None), ('a worker must stop first', (BUILT, busy), None),
                 ('it is being said', (BUILT, replace(told, state='running', ending=None)), WaitNext),
-                ('said', (BUILT, told), said), ('said about an older text', (BUILT, replace(told, saw=((1, 'x'),))), None),
+                ('said', (BUILT, told), said),
+                ('said about an older text', (BUILT, replace(told, saw=((1, 'x'),))), None),
                 ('refused once', (BUILT, silent), None),
                 ('refused twice', (BUILT, silent, replace(silent, id='r3', ordinal=3)), 'Build the new version?')):
             with self.subTest(name):
@@ -310,7 +301,7 @@ class World:
         self.db, self.pick, self.number = db, pick, number
         self.steps, self.outside_events, self.explained = 0, 0, Counter()
         self.available = able(*BASIC, PLANNER, OTHER, DATABASE, WIDE)
-        self.author, self.truth, self.allowed = {}, {}, []
+        self.author, self.truth = {}, {}
         self.quiet = []      # Runs since a person, a repair or GitHub last changed anything.
         self.answered = None
         self.id = self.do(store.propose, repository_id=1, issues=[(number, 'Quiet nights', 'Text 0.')],
@@ -352,7 +343,7 @@ class World:
     def outside(self, event):
         work = self.work
         self.outside_events += event is not None
-        if event == 'base' and work.state == 'checking':
+        if event == 'base' and work.state == 'checking' and not store.changed_issues(work):
             self.quiet = []
             self.do(store.published, self.id, version=work.version, branch=work.branch, pull_number=work.pull_number,
                     head_oid=work.head_oid, base_oid=f'b{World.clock}')
@@ -383,6 +374,9 @@ class World:
         self.do(store.start_run, self.id, version=work.version, template=kind, provider=provider, model=None,
                 input_oid=work.head_oid or 'start', base_oid=work.base_oid or 'b0', container=name, slot=name,
                 counts=step.counts)
+        raised = [name for name, (column, _) in store.COUNTERS.items() if getattr(self.work, column) > getattr(work, column)]
+        # The store works the count out by itself, and is milder just after an edit or an answer. Never stricter.
+        assert raised == [step.counts] or not raised and step.counts in (None, 'faults', 'swaps'), (raised, step.counts)
 
     def finish(self, run):
         """A worker ends in any way it can."""
@@ -403,23 +397,20 @@ class World:
         result = Result('done', '', verdict=self.pick(['pass', 'pass', 'changes']), concern=concern)
         self.end(run, ending, result=result)
         seen = store.snapshot(self.db)
-        verdict, name = result.verdict, 'review'
-        if kind == 'security':
-            name = 'security'
-            verdict = security_verdict(self.work, next(r for r in seen.runs if r.id == run.id), seen.runs, seen.checks)
-            if concern and verdict == 'pass':
-                assert (run.input_oid, run.scope_hash) in self.allowed, 'a risk nobody allowed'
-        self.record(name, verdict, (run.ordinal,), (run.input_oid, run.base_oid, run.scope_hash), run.id)
+        if next(r for r in seen.runs if r.id == run.id).ending == 'done':  # Not when an edit came in meanwhile.
+            self.record('review' if kind == 'verdict' else 'security', None, (run.ordinal,),
+                        (run.input_oid, run.base_oid, run.scope_hash), run.id,
+                        truth='ask' if concern and result.verdict == 'pass' else result.verdict)
 
     def end(self, run, ending, **values):
         self.do(store.end_run, run.id, fence=run.fence, ending=ending, minutes=self.pick([0.5, 5, 20]), **values)
         self.do(store.release, run.id)
 
-    def record(self, name, verdict, source, exact, run_id=None):
+    def record(self, name, verdict, source, exact, run_id=None, truth=None):
         head, base, scope = exact
         assert self.do(store.record_check, self.id, name, commit_oid=head, base_oid=base, scope_hash=scope,
                        verdict=verdict, source=source, run_id=run_id)
-        self.truth[(name, head, base, scope)] = verdict
+        self.truth[(name, head, base, scope)] = truth or verdict
 
     def ask(self, step, _):
         question = questions.validate(step.question)
@@ -443,7 +434,6 @@ class World:
             answer = self.pick(work.ask.answers[:-1] * 5 + work.ask.answers[-1:])
             if answer.do == 'accept_risk':
                 self.truth[('security', *self.exact())] = 'pass'
-                self.allowed.append((work.head_oid, work.scope_hash))
             self.do(store.answer, self.id, ask_id=work.ask.id, answer_id=answer.id, actor=self.OPERATOR)
             self.quiet, self.answered = [], work.ask.question
         elif step.why == 'Forge to be fixed':
@@ -455,16 +445,19 @@ class World:
             store.clear_problem(self.db, work.problem_key)
             self.quiet = []
         elif 'published' in step.why:
-            build = next(r for r in store.snapshot(self.db).runs if r.work_id == self.id and r.output_oid)
+            build = next(r for r in store.snapshot(self.db).runs if r.work_id == self.id and r.output_oid and r.ending == 'done')
             head = build.published_oid or f'signed-{World.clock}'
-            self.db.execute("INSERT OR IGNORE INTO publication_intents VALUES(?,?,?,?,'{}',?,'{}','{}','{}','confirmed',NULL,1,1,1)",
+            self.db.execute('INSERT OR IGNORE INTO publication_intents '
+                            "VALUES(?,?,?,?,'{}',?,'{}','{}','{}','confirmed',NULL,1,1,1)",
                             ('i' + build.id, build.id, self.id, build.fence, 'd' * 64))
-            self.db.execute("INSERT OR IGNORE INTO publication_receipts VALUES(?,json_object('head_oid',?),1)", ('i' + build.id, head))
+            self.db.execute("INSERT OR IGNORE INTO publication_receipts VALUES(?,json_object('head_oid',?),1)",
+                            ('i' + build.id, head))
             self.author[head] = build.provider
             self.do(store.published, self.id, version=work.version, branch='forge', pull_number=self.number,
                     head_oid=head, base_oid=work.base_oid or 'b0')
         elif step.why in ('the tests check', 'the mac check'):
-            self.record(step.why.split()[1], self.pick(['pass', 'pass', 'changes']), (World.clock, World.clock, 1), self.exact())
+            self.record(step.why.split()[1], self.pick(['pass', 'pass', 'changes']),
+                        (World.clock, World.clock, 1), self.exact())
         elif 'provider' in step.why:
             self.available = replace(self.available, providers=('claude', 'codex'))
         else:
@@ -476,8 +469,8 @@ class World:
             assert self.truth.get((name, *exact)) == 'pass', f'merged without {name}'
         assert work.approved and not store.changed_issues(work)
         key = f'merge-{self.id}'
-        self.do(store.intend, self.id, key=key, kind='merge', payload=dict(head_oid=exact[0], base_oid=exact[1]))
-        self.db.execute("UPDATE effects SET status='sent' WHERE key=?", (key,))
+        effect = self.do(store.intend, self.id, key=key, kind='merge', payload=dict(head_oid=exact[0], base_oid=exact[1]))
+        self.do(store.claim_merge, effect)
         assert self.do(store.merged, self.id, pull_number=work.pull_number, head_oid=exact[0], merge_oid='m',
                        actor=Actor('forge', 'github', 'Bot'))
 

@@ -71,13 +71,6 @@ class Builders(unittest.TestCase):
         self.assertTrue(asked.about.endswith('And 5 more.'))
         self.assertIn('Allow it?', questions.risk(work(), Concern('')).question)
 
-    def test_a_yes_covers_only_what_was_asked(self):
-        both = concern('x', 'access', 'network')
-        self.assertTrue(questions.already_allowed(concern('other words', 'access'), both))
-        self.assertFalse(questions.already_allowed(both, concern('x', 'access')))
-        self.assertFalse(questions.already_allowed(concern('x'), both))
-        self.assertTrue(questions.already_allowed(concern('x'), concern('x')))
-
     def test_a_changed_request_says_what_changed(self):
         issue = Issue(7, 'Pause warnings at night', 'Quiet from 22:00. Set `x`.', 'a', 'b', None,
                       'Pause warnings at night', 'Quiet from 20:00. Set `x`.')

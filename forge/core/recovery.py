@@ -41,6 +41,8 @@ def after(work, runs, checks, available):
         return case.build('builds')
     if build.ending != 'done' or build.fault or not build.output_oid:
         return case.recover(build, 'change')
+    if build is not case.history('change', any_scope=True)[-1]:
+        return case.build('builds')  # An edit was made and undone: what was built since is not this.
     if work.state != 'checking' or build.published_oid is None or build.published_oid != work.head_oid:
         return WaitNext('the commit to be published')
 
@@ -52,7 +54,7 @@ def after(work, runs, checks, available):
         if verdicts.get(name, 'pass') not in ('pass', 'changes'):
             return WaitNext(f'the {name} check')
     if verdicts.get('mac') == 'changes':
-        return case.build('mac')
+        return case.build('builds' if 'changes' in (verdicts['review'], verdicts['security']) else 'mac')
 
     for name, returns in (('review', 'verdict'), ('security', 'security')):
         if verdicts[name] == 'changes':
@@ -67,20 +69,6 @@ def after(work, runs, checks, available):
                 return WaitNext(f'the {name} verdict to be recorded')
             return case.recover(run, returns)
     return MergeNext() if may_merge(work, case.checks) else WaitNext('the merge rule')
-
-
-def security_verdict(work, run, runs, checks):
-    """What a finished security run says as a Check: pass, changes, or ask when a person must decide.
-
-    A yes stands for the commit it was given on, so the same concern after the base moved is a pass.
-    """
-    concern = run.result.concern
-    if run.result.verdict == 'changes' or concern is None:
-        return run.result.verdict
-    concerns = {r.id: r.result.concern for r in runs if r.result}
-    allowed = (concerns.get(c.run_id) for c in checks if (c.work_id, c.name, c.commit_oid, c.scope_hash, c.verdict)
-               == (work.id, 'security', run.input_oid, run.scope_hash, 'pass'))
-    return 'pass' if any(old and questions.already_allowed(concern, old) for old in allowed) else 'ask'
 
 
 @dataclass(frozen=True)
@@ -104,9 +92,7 @@ class Case:
         return next(t for t in self.available.templates if t.name == run.template)
 
     def last(self, returns):
-        """The newest run of this kind, if it still counts. An edit can be undone: an older build is then gone."""
-        newest = next(reversed(self.history(returns, any_scope=True)), None)
-        return newest if newest and newest.scope_hash == self.work.scope_hash else None
+        return next(reversed(self.history(returns)), None)
 
     def check(self, name):
         exact = (name, self.work.head_oid, self.work.base_oid, self.work.scope_hash)
@@ -123,7 +109,8 @@ class Case:
     def refused(self, check):
         """A no sets the builds back to 0, and a new build follows. A yes makes the check a pass."""
         judged = next((r.ordinal for r in self.runs if r.id == check.run_id), math.inf)
-        return self.work.builds_used == 0 or any(r.ordinal > judged for r in self.history('change'))
+        no = self.work.builds_used == 0 and self.work.moved_at > check.at
+        return no or any(r.ordinal > judged for r in self.history('change'))
 
     def concern(self, check):
         run = next((r for r in self.runs if r.id == check.run_id), None)
@@ -196,7 +183,7 @@ class Case:
             if template is None:
                 return self.lacks(names)
             if names <= set(map(requirement, self.work.needs)):
-                return self.run(returns, template=template)
+                return self.run(returns, 'swaps', template) if self.work.swaps_used < MAX_SWAPS else self.lacks(names)
             if not self.answered(run):
                 return AskNext(questions.more_access(self.work, ask[0], sorted(names)))
         elif not self.answered(run):

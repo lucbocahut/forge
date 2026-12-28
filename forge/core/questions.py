@@ -183,13 +183,6 @@ def risk(work, concern):
         DROP), '\n'.join(dict.fromkeys('\n'.join([*changes, concern.details]).splitlines())))
 
 
-def already_allowed(concern, allowed):
-    """Whether a yes to `allowed` answers this concern too."""
-    if concern.areas:
-        return set(concern.areas) <= set(allowed.areas)
-    return concern == allowed
-
-
 # May it have more?
 
 def more_minutes(work):
