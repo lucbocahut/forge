@@ -1,6 +1,5 @@
 """When a planner runs, what its plan may change, and what GitHub shows of it."""
 from dataclasses import replace
-import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -9,11 +8,13 @@ from forge.core import planner, types as t, work
 from forge.core.people import Actor
 from forge.core.planner import Open
 from forge.core.store import CoreStore
+from forge.store.db import StoreError
 
 REPO = 7
 PLANNER = t.Template('planner', 'Plan.', ('issues',), 'read', 'none', ('git',), (), 'any', 20, 'plan', 'h')
 WRITER = Actor('octo', 'github', 'User', 'write')
 LATER = 10_000
+RUN = t.Run('r', None, 1, 'planner', 'h', 'one', None, 'a', 'a', '', 'f', 'ended', 1, 20)
 
 
 def issue(number, body=None, **values):
@@ -32,6 +33,7 @@ class PlannerTests(unittest.TestCase):
         self.open = {}
         with self.store.write() as db:
             db.execute("INSERT INTO repositories VALUES(?,'owner/project',1)", (REPO,))
+            db.execute("INSERT INTO operator_identities VALUES('42',42,'octo',1,1)")
 
     def do(self, operation, *args, **values):
         self.clock += 1
@@ -48,59 +50,78 @@ class PlannerTests(unittest.TestCase):
     def groups(self):
         return sorted([i.number for i in w.issues] for w in self.works())
 
-    def due(self, **values):
-        return tuple(i.number for i in planner.due(
-            self.open.values(), self.read(work.snapshot).works, self.read(work.planner_runs, REPO, 0),
-            self.read(planner.parents, REPO), **{**dict(now=self.clock, minutes=20), **values}))
+    def due(self, now=None, **values):
+        waiting = self.read(planner.plannable, REPO, list(self.open.values()))
+        now = self.clock if now is None else now
+        ready = planner.due(waiting, self.read(work.planner_runs, REPO, 0), **{**dict(now=now, minutes=20), **values})
+        return tuple(i.number for i in waiting) if ready else ()
 
     def show(self, *issues):
         self.open.update({i.number: i for i in issues})
 
-    def run_planner(self, *plan, numbers=None, ending='done', minutes=5, **values):
+    def change(self, number, **values):
+        self.open[number] = replace(self.open[number], **values)
+
+    def run_planner(self, *plan, ending='done', minutes=5, **values):
         self.slots += 1
-        given = [self.open[n] for n in numbers or sorted(self.open)]
+        given = self.read(planner.plannable, REPO, list(self.open.values()))
         run = self.do(work.start_run, None, version=None, template=PLANNER, provider='one', model=None, input_oid='a', base_oid='a',
                       container=f'c{self.slots}', slot=f's{self.slots}', repository_id=REPO, saw=planner.saw(given))
         self.do(work.end_run, run.id, fence=run.fence, ending=ending, minutes=minutes,
                 result=t.Result('done', 'Planned.', works=plan) if ending == 'done' else None, **values)
         self.do(work.release, run.id)
-        return run
 
-    def refresh(self, public=False, **values):
-        self.do(planner.refresh, REPO, **{**dict(issues=list(self.open.values()), read_at=self.clock, base_branch='main',
-                                                 public=public), **values})
+    def refresh(self, **values):
+        return tuple(i.number for i in self.do(planner.refresh, REPO, **{**dict(
+            issues=list(self.open.values()), read_at=self.clock, base_branch='main'), **values}))
 
-    def plan(self, *plan, **values):
+    def plan(self, *plan):
         self.run_planner(*plan)
-        self.refresh(**values)
+        return self.refresh()
+
+    def only(self, *numbers):
+        return next(w for w in self.works() if [i.number for i in w.issues] == list(numbers))
 
     def approve(self, *numbers):
-        item = next(w for w in self.works() if [i.number for i in w.issues] == list(numbers))
+        item = self.only(*numbers)
         self.do(work.approve, item.id, scope_hash=item.scope_hash, actor=WRITER, labeled_at=2, edited_at=1)
         return item.id
 
-    def rows(self, status='intended'):
-        with self.store.read_snapshot() as db:
-            return [(row['id'], json.loads(row['payload_json'])) for row in
-                    db.execute("SELECT * FROM effects WHERE kind='issue' AND status=? ORDER BY rowid", (status,))]
+    def alone(self, number):
+        return self.do(planner.alone, REPO, number, issues=list(self.open.values()), base_branch='main')
 
-    def deliver(self, parent=100):
-        """What the engine does: send each, and show the result in the next listing."""
-        for effect_id, _ in self.rows():
-            wanted = self.do(planner.claim, effect_id)
+    def effects(self, status='intended'):
+        return self.sql("SELECT id FROM effects WHERE kind='issue' AND status=? ORDER BY rowid", status)
+
+    def sql(self, statement, *values):
+        with self.store.write() as db:
+            return [row[0] for row in db.execute(statement, values)]
+
+    def deliver(self, parent=100, public=False):
+        """What the engine does: send each one, and see the result in the next listing."""
+        sent = []
+        for effect in self.effects():
+            wanted = self.do(planner.claim, effect, public=public)
             if wanted is None:
                 continue
-            number, remote = wanted['number'] or parent, wanted['subject']
-            if wanted['subject'] == 'parent':
-                remote = number
-                self.open.pop(number, None)
-                if wanted['state'] == 'open':
-                    self.show(Open(number, wanted['title'], wanted['body'], self.clock, has_below=True))
+            sent.append(wanted['do'])
+            if wanted['do'] == 'create':
+                self.show(Open(parent, wanted['title'], wanted['body'], self.clock, has_below=True, by_forge=True))
+                self.do(planner.created, self.sql('SELECT work_id FROM effects WHERE id=?', effect)[0], parent)
+                continue
+            if wanted['do'] == 'link':
+                self.change(wanted['issue'], parent=wanted['parent'])
             else:
-                self.show(replace(self.open[remote], parent=number if wanted['state'] == 'below' else None))
-            with self.store.write() as db:
-                db.execute("UPDATE effects SET status='confirmed',remote_id=?,updated_at=? WHERE id=?", (str(remote), self.clock, effect_id))
+                del self.open[wanted['parent']]
+            self.sql("UPDATE effects SET status='confirmed',updated_at=? WHERE id=?", self.clock, effect)
         self.clock += 2 * planner.SETTLED_SECONDS
+        return sent
+
+    def group(self, *numbers, **values):
+        self.show(*map(issue, numbers))
+        self.plan(planned(*numbers, **values))
+        self.assertEqual(self.deliver(), ['create', *['link'] * len(numbers)])
+        self.refresh()
 
     # When
 
@@ -108,164 +129,207 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(self.due(), ())
         self.show(issue(1, changed_at=LATER - 700), issue(2, changed_at=LATER - 100))
         self.assertEqual(self.due(), ())
-        self.assertEqual(self.due(now=LATER + 500), (1, 2))
-        self.run_planner()
-        self.assertEqual(self.due(now=LATER + 5000), ())  # It saw these texts and left them out.
-        self.show(issue(2, 'Other', changed_at=LATER))
-        self.assertEqual(self.due(now=LATER + 5000), (1, 2))
+        self.assertEqual(self.due(LATER + 500), (1, 2))
+        self.plan(planned(1, 2))
+        self.assertEqual(self.due(LATER + 5000), ())
+        self.show(issue(3, changed_at=LATER))
+        self.assertEqual(self.due(LATER + 5000), (3,))
 
-    def test_what_a_planner_is_given(self):
-        self.show(issue(1), issue(2, labels=('hold',)), issue(3, parent=50), issue(50, has_below=True), issue(4), issue(5))
-        self.plan(planned(4), planned(5))
-        self.approve(5)
-        self.show(issue(6))
-        self.assertEqual(self.due(), (1, 4, 6))
+    def test_a_planner_gets_only_what_is_in_no_work_and_no_group(self):
+        copied = issue(5, body='Mine ' + planner.marker('x'))
+        self.show(issue(1), issue(2, labels=('hold',)), issue(3, parent=50), issue(50, has_below=True), issue(4), copied)
+        self.assertEqual(self.due(), (1, 4, 5))
+        self.plan(planned(4))
+        self.assertEqual(self.refresh(), (1, 5))
 
     def test_one_run_at_a_time_and_a_daily_limit(self):
-        self.show(issue(1))
+        self.show(issue(1), issue(2))
         self.assertEqual(self.due(minutes_a_day=19), ())
-        self.run_planner(minutes=30)
-        self.show(issue(2))
-        self.assertEqual((self.due(minutes_a_day=49), self.due(minutes_a_day=50)), ((), (1, 2)))
+        self.plan(planned(1))
+        later = self.clock + 700
+        self.assertEqual((self.due(later, minutes_a_day=24), self.due(later, minutes_a_day=25)), ((), (2,)))
         self.do(work.start_run, None, version=None, template=PLANNER, provider='one', model=None, input_oid='a', base_oid='a',
                 container='x', slot='x', repository_id=REPO)
-        self.assertEqual(self.due(), ())
+        self.assertEqual(self.due(later), ())
 
-    def test_a_run_that_broke_is_repeated_twice_at_most(self):
-        self.show(issue(1))
-        for again in ((1,), (1,), ()):
-            self.run_planner(ending='failed', fault='provider', minutes=1)
-            self.assertEqual(self.due(), ())
-            self.assertEqual(self.due(now=self.clock + 700), again)
+    def test_an_issue_that_is_left_out_gets_one_more_run_and_then_a_work_of_one(self):
+        for ending, values in (('done', {}), ('failed', dict(fault='provider'))):
+            with self.subTest(ending):
+                self.open = {}
+                number = 10 + self.slots
+                self.show(issue(number))
+                self.run_planner(ending=ending, **values)
+                self.assertEqual(self.refresh(), (number,))
+                self.assertEqual((self.due(), self.due(self.clock + 700)), ((), (number,)))
+                self.run_planner(ending=ending, **values)
+                self.assertEqual(self.refresh(), ())
+                self.assertEqual(self.only(number).goal, f'Title {number}')
 
     # What a plan may change
 
-    def test_a_plan_makes_planned_works_and_leaves_the_rest_outside(self):
+    def test_a_plan_makes_planned_works(self):
         self.show(issue(1), issue(2), issue(3))
-        self.plan(planned(1, 2, needs=['postgres'], risk='high'))
+        self.assertEqual(self.plan(planned(1, 2, needs=['postgres'], risk='high')), (3,))
         [item] = self.works()
         self.assertEqual((item.goal, item.done_when, item.needs, item.risk, item.approved, item.state),
                          ('Goal (1, 2)', ('It works',), ('postgres',), 'high', False, 'planned'))
-        self.assertEqual(self.groups(), [[1, 2]])
 
-    def test_a_bad_plan_changes_nothing(self):
-        planner.LOG.disabled = True
-        self.addCleanup(setattr, planner.LOG, 'disabled', False)
+    def test_a_bad_plan_makes_nothing(self):
         self.show(*map(issue, range(1, 12)), issue(12, labels=('hold',)))
-        self.plan(planned(1, 2))
-        saw = planner.saw([self.open[n] for n in range(1, 12)])
         for plan in ([planned(1, 99)], [planned(3), planned(12)], [planned(1), planned(1, 2)], [planned(1, 1)],
                      [planned(*range(1, 10))], [planned()]):
-            self.assertIsNone(self.do(planner.apply, REPO, t.Result('done', '', works=tuple(plan)), saw=saw,
-                                      issues=list(self.open.values()), base_branch='main'))
-            self.assertEqual(self.groups(), [[1, 2]])
+            with self.store.write() as db:
+                waiting = planner.plannable(db, REPO, list(self.open.values()))
+                run = replace(RUN, saw=planner.saw(waiting), result=t.Result('done', '', works=tuple(plan)))
+                self.assertEqual(planner.apply(db, REPO, run, waiting, base_branch='main', now=1), ())
+            self.assertEqual(self.works(), [])
 
-    def test_what_changed_while_the_planner_ran_is_left_as_it_is(self):
+    def test_what_changed_while_the_planner_ran_waits_for_the_next_run(self):
         self.show(*map(issue, range(1, 9)))
-        self.plan(planned(1, 2))
-        self.run_planner(planned(1, 3), planned(4, 5), planned(6, 7), planned(8))
-        self.approve(1, 2)
-        self.show(issue(4, 'Edited'), issue(6, labels=('hold',)))
-        self.refresh()
-        self.assertEqual(self.groups(), [[1, 2], [8]])
+        self.run_planner(planned(1, 2), planned(3, 4), planned(5, 6), planned(7), planned(8))
+        self.show(issue(1, 'Edited'), issue(3, labels=('hold',)))
+        del self.open[5]
+        self.do(work.approve, self.alone(7), scope_hash=self.only(7).scope_hash, actor=WRITER, labeled_at=2, edited_at=1)
+        self.assertEqual(self.refresh(), (1, 2, 4, 6))
+        self.assertEqual(self.groups(), [[7], [8]])
 
-    def test_an_unapproved_work_is_regrouped_and_no_issue_is_lost(self):
-        self.show(*map(issue, range(1, 6)))
-        self.plan(planned(1, 2, 3), planned(4, 5))
-        self.plan(planned(1, 4))
-        self.assertEqual(self.groups(), [[1, 4], [2, 3], [5]])
-        self.plan(planned(1, 2, 3, 4, 5))
-        self.assertEqual(self.groups(), [[1, 2, 3, 4, 5]])
-
-    def test_a_plan_is_used_once(self):
+    def test_what_a_person_dropped_is_not_planned_again_until_its_text_changes(self):
         self.show(issue(1), issue(2))
         self.plan(planned(1, 2))
-        [item] = self.works()
+        item = self.only(1, 2)
         self.do(work.drop, item.id, version=item.version, why='No')
-        self.refresh()
-        self.assertEqual(self.works(), [])
+        self.assertEqual((self.refresh(), self.works()), ((), []))
+        self.show(issue(1, 'Other'))
+        self.assertEqual(self.refresh(), (1,))
+
+    # One issue
 
     def test_ready_needs_no_plan(self):
         self.show(issue(1), issue(2), issue(3))
-        key = self.do(planner.alone, REPO, (1, 'Title 1', 'Body 1'), base_branch='main')
-        self.assertEqual((self.works()[0].goal, self.works()[0].id), ('Title 1', key))
-        self.assertEqual(self.do(planner.alone, REPO, (1, 'Title 1', 'Body 1'), base_branch='main'), key)
+        key = self.alone(1)
+        self.assertEqual((self.only(1).goal, self.only(1).id, self.alone(1)), ('Title 1', key, key))
+
+    def test_a_work_of_one_follows_its_issue_until_it_is_approved(self):
+        self.show(issue(1))
+        self.plan(planned(1, needs=['postgres']))
+        old = self.only(1)
+        self.show(issue(1, 'Second'))
+        self.assertEqual(self.alone(1), old.id)
+        self.assertEqual((self.only(1).issues[0].body, self.only(1).needs), ('Second', ('postgres',)))
+        self.show(issue(1, 'Third'))
+        self.refresh()
+        self.assertEqual(self.only(1).issues[0].body, 'Third')
+        with self.assertRaises(StoreError):
+            self.do(work.approve, old.id, scope_hash=old.scope_hash, actor=WRITER, labeled_at=2, edited_at=1)
         self.approve(1)
-        self.plan(planned(2, 3))
-        self.do(planner.alone, REPO, (2, 'Title 2', 'Body 2'), base_branch='main')
-        self.assertEqual(self.groups(), [[1], [2], [3]])
+        self.show(issue(1, 'Fourth'))
+        self.refresh()
+        self.assertEqual(self.only(1).issues[0].body, 'Third')
+
+    def test_ready_on_one_issue_of_a_group_leaves_the_others_as_they_are_now(self):
+        self.group(1, 2, 3, 4)
+        self.show(replace(self.open[2], body='New'))
+        del self.open[3]
+        self.alone(1)
+        self.assertEqual(self.groups(), [[1], [2, 4]])
+        self.assertEqual(self.only(2, 4).issues[0].body, 'New')
+        self.approve(1)
+        self.refresh()
+        self.assertEqual(self.groups(), [[1], [2, 4]])
 
     # Groups on GitHub
 
-    def test_a_group_is_created_once_and_follows_the_plan_until_it_is_approved(self):
-        self.show(*map(issue, range(1, 5)))
-        self.plan(planned(1, 2, 3), planned(4))
+    def test_a_group_is_created_once_and_then_github_says_what_it_is(self):
+        self.group(1, 2, 3)
+        before = self.only(1, 2, 3)
+        self.assertEqual((before.goal, before.done_when), ('Goal (1, 2, 3)', ('It works',)))
         self.refresh()
-        wanted = [(p['subject'], p['state']) for _, p in self.rows()]
-        self.assertEqual(wanted, [('parent', 'open'), (1, 'below'), (2, 'below'), (3, 'below')])
-        self.assertIsNone(self.do(planner.claim, self.rows()[1][0]))  # Not before its parent.
-        self.assertIsNone(self.do(planner.claim, self.rows()[0][0])['number'])
-        with self.store.write() as db:
-            db.execute("UPDATE effects SET status='uncertain' WHERE status='sent'")
-        self.plan(planned(1, 2, goal='Better'))  # Before the first answer arrived.
-        lost = self.rows('uncertain')[0][0]
-        self.assertIsNone(self.do(planner.claim, lost))
-        self.deliver()
-        self.deliver()  # Those that waited for their parent.
-        self.assertEqual((self.open[100].title, [self.open[n].parent for n in (1, 2, 3)]), ('Better', [100, 100, None]))
-        self.refresh()
-        self.assertEqual(self.rows(), [])
-        self.assertEqual(self.due(now=self.clock + 5000), ())  # The parent is not a request.
-        self.plan(planned(1, 2, goal='Best'))
-        [(effect, payload)] = self.rows()
-        self.assertEqual(payload['title'], 'Best')
-        self.approve(1, 2)
-        self.assertIsNone(self.do(planner.claim, effect))
-        self.refresh()
-        self.assertEqual(self.rows(), [])
+        self.assertEqual((self.effects(), self.only(1, 2, 3)), ([], before))
+        self.show(issue(4, parent=100), replace(self.open[1], parent=None), replace(self.open[2], body='New'))
+        parent = self.open[100]
+        self.show(replace(parent, title='Better', body=parent.body.replace('- It works', '- It is fast\n- It is <small>')))
+        self.refresh(read_at=0)  # A listing from before the links were made says nothing.
+        self.assertEqual(self.groups(), [[1, 2, 3]])
+        self.assertEqual(self.refresh(), ())
+        self.assertEqual(self.groups(), [[1], [2, 3, 4]])
+        item = self.only(2, 3, 4)
+        self.assertEqual((item.id, item.goal, item.done_when, item.issues[0].body),
+                         (before.id, 'Better', ('It is fast', 'It is <small>'), 'New'))
+        self.assertEqual(self.effects(), [])
 
-    def test_a_group_that_is_over_closes_its_parent(self):
+    def test_a_group_that_a_person_closed_becomes_works_of_one(self):
+        self.group(1, 2)
+        del self.open[100]
+        self.refresh()
+        self.assertEqual(self.groups(), [[1], [2]])
+
+    def test_an_issue_that_moves_to_another_group_moves_to_its_work(self):
+        self.group(1, 2)
+        self.show(issue(3), issue(4))
+        self.plan(planned(3, 4))
+        self.deliver(parent=200)
+        self.change(1, parent=200)
+        self.refresh()
+        self.assertEqual(self.groups(), [[1, 3, 4], [2]])
+
+    def test_a_group_that_a_person_approved_is_not_the_planners(self):
+        self.group(1, 2, 3)
+        item = self.only(1, 2, 3)
+        self.do(work.approve, item.id, scope_hash=item.scope_hash, actor=WRITER, labeled_at=2, edited_at=1, parent=100, members=(1, 2, 3))
+        item = self.only(1, 2, 3)
+        self.change(1, parent=None)
+        self.change(2, body='Edited')
+        self.show(issue(4, parent=100))
+        self.assertEqual((self.refresh(), self.only(1, 2, 3)), ((), item))
+        self.do(work.observe_group, item.id, members=(2, 3, 4))
+        item = self.only(2, 3)
+        self.plan(planned(1))
+        self.assertEqual((self.groups(), self.only(2, 3)), ([[1], [2, 3]], item))
+        self.assertEqual(self.effects(), [])
+
+    def test_a_finished_group_closes_its_parent_and_keeps_its_links(self):
+        self.group(1, 2)
+        item = self.only(1, 2)
+        self.do(work.drop, item.id, version=item.version, why='No')
+        self.refresh()
+        self.assertEqual(self.deliver(), ['close'])
+        self.refresh()
+        self.assertEqual((self.effects(), self.open[1].parent), ([], 100))
+
+    def test_an_unclear_creation_is_only_looked_for(self):
         self.show(issue(1), issue(2))
         self.plan(planned(1, 2))
-        self.deliver()
-        self.plan(planned(1), planned(2))
-        self.assertEqual([(p['subject'], p['state']) for _, p in self.rows()], [('parent', 'closed'), (1, 'out'), (2, 'out')])
-        self.deliver()
-        self.assertEqual(sorted(self.open), [1, 2])
-
-    def test_a_person_who_takes_a_group_apart_wins(self):
-        self.show(issue(1), issue(2), issue(3))
-        self.plan(planned(1, 2, 3))
-        self.deliver()
-        self.show(replace(self.open[3], parent=None))
-        self.refresh(read_at=0)  # A listing from before the group was made says nothing.
-        self.assertEqual(self.groups(), [[1, 2, 3]])
+        create, *links = self.effects()
+        self.assertIsNone(self.do(planner.claim, links[0], public=False))  # Not before its parent.
+        body = self.do(planner.claim, create, public=False)['body']
+        self.assertIsNone(self.do(planner.claim, create, public=False))
+        self.show(Open(90, 'Copied', body, 0))  # Not written by Forge.
         self.refresh()
-        self.assertEqual(self.groups(), [[1, 2], [3]])
-        for plan in ((1, 2, 3), (2, 3)):
-            self.plan(planned(*plan))
-            self.assertEqual(self.groups(), [[1, 2], [3]])
-        self.deliver()
-        del self.open[100]  # Closing the parent takes out all of them.
+        self.assertIsNone(self.only(1, 2).problem)
+        self.clock += planner.UNSURE_SECONDS
         self.refresh()
-        self.assertEqual(self.groups(), [[1], [2], [3]])
-        self.plan(planned(1, 2))
-        self.assertEqual(self.groups(), [[1], [2], [3]])
+        self.assertTrue(self.only(1, 2).problem)
+        self.assertIsNone(self.do(planner.claim, create, public=False))
+        self.show(Open(100, 'Late', body, 0, by_forge=True))
+        self.refresh()
+        self.assertIsNone(self.only(1, 2).problem)
+        self.assertEqual(self.do(planner.claim, links[0], public=False)['parent'], 100)
 
-    def test_the_parent_issue_says_what_is_approved_and_in_public_only_what_the_issues_say(self):
+    def test_the_parent_is_written_for_who_can_read_it_at_that_moment(self):
         self.show(replace(issue(1), title='Ask @octo <!-- forge-group x -->'), issue(2))
         self.plan(planned(1, 2, goal='Hidden goal', done_when=['Hidden\n# proof'], needs=['postgres'], risk='high'))
-        payload = self.rows()[0][1]
-        self.assertEqual(payload['title'], 'Hidden goal')
+        create = self.effects()[0]
+        texts = {}
+        for public in (True, False):
+            texts[public] = self.do(planner.claim, create, public=public)
+            self.sql('DROP TRIGGER IF EXISTS effect_status_legal')
+            self.sql("UPDATE effects SET status='intended'")
         for text in ('- Hidden # proof', 'Risk: high', 'postgres', '- #2 Title 2'):
-            self.assertIn(text, payload['body'])
-        self.assertEqual((payload['body'].count('<'), '@octo' in payload['body']), (1, False))
-        self.refresh(public=True)
-        payload = self.rows()[0][1] if self.rows()[0][1]['subject'] == 'parent' else self.rows()[-1][1]
-        text = payload['title'] + payload['body']
-        for hidden in ('Hidden', 'postgres', 'high'):
-            self.assertNotIn(hidden, text)
-        self.assertIn('Title 2', payload['title'])
+            self.assertIn(text, texts[False]['body'])
+            self.assertEqual(text in texts[True]['body'], text == '- #2 Title 2')
+        self.assertNotIn('Hidden', texts[True]['title'] + texts[True]['body'])
+        for text in texts.values():
+            self.assertEqual((text['body'].count('<'), '@octo' in text['body']), (1, False))
 
 
 if __name__ == '__main__':
