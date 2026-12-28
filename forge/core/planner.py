@@ -20,6 +20,7 @@ MAX_LOOKS = 2                # Planner runs that get an issue. After that it is 
 SETTLED_SECONDS = 60         # GitHub's lists may be this far behind what Forge just did.
 UNSURE_SECONDS = 30 * 60     # How long a parent issue may stay unseen after it was asked for.
 DONE_WHEN = '**Done when**'
+PLAN_AGAIN = 'The visibility of the repository changed'
 
 Group = namedtuple('Group', 'number attempts at settled')
 
@@ -37,13 +38,22 @@ class Open:
     by_forge: bool = False     # Its author is Forge's own App.
 
 
-def marker(work_id):
-    return f'<!-- forge-group {work_id} -->'
+def marker(work_id, above=''):
+    """Ends a parent's text. It tells whether what stands above "Done when" is still as Forge wrote it."""
+    return f'<!-- forge-group {work_id} {works.text_hash("", " ".join(above.split()))[:16]} -->'
 
 
-def saw(issues):
-    """What `start_run` saves for a planner that gets these issues."""
+def _texts(issues):
     return tuple((i.number, works.text_hash(i.title, i.body)) for i in issues)
+
+
+def _visibility(public):
+    return (0, 'public' if public else 'private')
+
+
+def saw(issues, public):
+    """What `start_run` saves for a planner that gets these issues: the repository's visibility, then each text."""
+    return (_visibility(public), *_texts(issues))
 
 
 def _loose(work):
@@ -58,10 +68,12 @@ def _open_works(db, repository_id):
 def plannable(db, repository_id, issues, hold=('hold',)):
     """The issues that wait for a plan. One that was in a Work before counts only with a new text."""
     held = {i.number for w in _open_works(db, repository_id) for i in w.issues}
-    before = {tuple(row) for row in db.execute('SELECT number,latest_hash FROM work_issues WHERE repository_id=?', (repository_id,))}
+    before = {tuple(row) for row in db.execute(
+        'SELECT i.number,i.latest_hash FROM work_issues i JOIN works w ON w.id=i.work_id WHERE i.repository_id=? AND w.moved_why!=?',
+        (repository_id, PLAN_AGAIN))}
     ours = {g.number for g in _groups(db, repository_id).values()}
     return tuple(sorted((i for i in issues if i.parent is None and not i.has_below and i.number not in held | ours
-                         and not set(hold) & set(i.labels) and saw([i])[0] not in before), key=lambda i: i.number))
+                         and not set(hold) & set(i.labels) and _texts([i])[0] not in before), key=lambda i: i.number))
 
 
 def due(waiting, runs, *, now, minutes, minutes_a_day=MINUTES_A_DAY):
@@ -104,15 +116,15 @@ def alone(db, repository_id, number, *, issues, base_branch, now):
     return held.id if held and not grouped else _single(db, repository_id, shown[number], base_branch, now)
 
 
-def apply(db, repository_id, run, waiting, *, base_branch, now):
+def apply(db, repository_id, run, waiting, *, public, base_branch, now):
     """Make planned Works of a plan -> their ids.
 
     A plan with an issue the planner was not given, an issue twice or a Work that is too
-    big makes nothing. A Work with an issue that changed or went away since is left out.
+    big makes nothing, and so does one from before the visibility changed. A Work with an issue that changed or went away since is left out.
     """
-    plan, free = run.result.works, {i.number: i for i in waiting if saw([i])[0] in run.saw}
+    plan, free = run.result.works, {i.number: i for i in waiting if _texts([i])[0] in run.saw}
     numbers = [number for item in plan for number in item['issues']]
-    if (len(set(numbers)) != len(numbers) or not set(numbers) <= {number for number, _ in run.saw}
+    if (_visibility(public) not in run.saw or len(set(numbers)) != len(numbers) or not set(numbers) <= {number for number, _ in run.saw}
             or not all(1 <= len(item['issues']) <= MAX_ISSUES for item in plan)):
         return ()
     return tuple(works.propose(
@@ -144,7 +156,7 @@ def _observe_created(db, repository_id, issues, now):
     for key, group in _groups(db, repository_id).items():
         if group.number or not group.attempts:
             continue
-        found = next((i for i in issues if i.by_forge and marker(key) in i.body), None)
+        found = next((i for i in issues if i.by_forge and f'<!-- forge-group {key} ' in i.body), None)
         work = works.get(db, key)
         if found:
             created(db, key, found.number, now=now)
@@ -185,29 +197,29 @@ def _line(text, width=200):
 
 
 def _done_when(body):
-    """What a parent issue lists under "Done when", also after a person edited it."""
-    lines = body.partition(DONE_WHEN)[2].strip().splitlines()
-    return tuple(line.strip()[2:].replace('@\u200b', '@').replace('&lt;', '<') for line in lines if line.strip().startswith('- '))
+    """What a parent issue lists under "Done when" now. All of its text when a person changed more than that list."""
+    text, mark, after = body.partition('<!-- forge-group ')
+    above, _, below = text.partition(DONE_WHEN)
+    lines = [line.strip() for line in below.splitlines() if line.strip()]
+    if (mark + after).strip() != marker(after.split(' ')[0], above) or not all(line.startswith('- ') for line in lines):
+        lines = ['  ' + (text + after.partition('-->')[2]).strip()]
+    return tuple(line[2:].replace('@\u200b', '@').replace('&lt;', '<') for line in lines if line.strip())
 
 
-def _parent_text(work, public):
-    """In a public repository only titles and issue numbers: what the issues already say."""
-    lines = ['These requests are one piece of work.', '', *(f'- #{i.number} {_line(i.title)}' for i in work.issues), '']
-    if public:
-        rest = len(work.issues) - 1
-        title = f'{_short(work.issues[0].title)} and {rest} more'
-    else:
-        title = _short(work.goal)
-        lines += [f'Risk: {work.risk}. Needs: {", ".join(map(_line, work.needs)) or "nothing special"}.', '']
-        lines += [DONE_WHEN, *(f'- {_line(text, 500)}' for text in work.done_when), ''] if work.done_when else []
-    return dict(title=title, body='\n'.join([*lines, marker(work.id)]))
+def _parent_text(work):
+    """All that a person approves. A planner knows only this repository's issues and code, so every reader may see it."""
+    above = '\n'.join(['These requests are one piece of work.', '', *(f'- #{i.number} {_line(i.title)}' for i in work.issues), '',
+                       f'Risk: {work.risk}. Needs: {", ".join(map(_line, work.needs)) or "nothing special"}.', ''])
+    below = [DONE_WHEN, *(f'- {_line(text, 500)}' for text in work.done_when), ''] if work.done_when else []
+    return dict(title=_short(work.goal), body='\n'.join([above, *below, marker(work.id, above)]))
 
 
 def claim(db, effect_id, *, public, now):
     """Right before a group effect is sent, with the visibility GitHub shows now -> what to do, or None.
 
     {'do': 'create', title, body}, {'do': 'link', parent, issue} or {'do': 'close', parent}.
-    A creation is claimed once; the others may be sent again.
+    A creation is claimed once; the others may be sent again. When the visibility changed
+    since the plan, the plan is thrown away and its issues wait for a planner again.
     """
     row = db.execute("SELECT * FROM effects WHERE id=? AND kind='issue' AND status IN ('intended','sent','uncertain')", (effect_id,)).fetchone()
     if row is None:
@@ -216,8 +228,13 @@ def claim(db, effect_id, *, public, now):
     if wanted['do'] == 'create':
         if row['status'] != 'intended':
             return None
-        wanted.update(_parent_text(work, public))
-        stale = not _loose(work) or len(work.issues) < 2
+        stale = not _loose(work) or len(work.issues) < 2 or wanted.pop('public') != public
+        if stale:
+            db.execute("UPDATE effects SET status='refused',updated_at=? WHERE work_id=? AND kind='issue' AND status='intended'", (now, work.id))
+            if _loose(work) and len(work.issues) > 1:
+                works.drop(db, work.id, version=work.version, why=PLAN_AGAIN, now=now)
+            return None
+        wanted.update(_parent_text(work))
     else:
         wanted['parent'] = _groups(db, work.repository_id)[work.id].number
         stale = wanted['do'] == 'link' and wanted['issue'] not in {i.number for i in work.issues}
@@ -228,7 +245,7 @@ def claim(db, effect_id, *, public, now):
     return None if stale else wanted
 
 
-def _intend(db, repository_id, now):
+def _intend(db, repository_id, public, now):
     """One parent and one link for each issue of a new group. The parent is closed when the Work is finished."""
     groups = _groups(db, repository_id)
     for work in works.snapshot(db).works:
@@ -238,30 +255,31 @@ def _intend(db, repository_id, now):
         if work.state == 'finished' and work.id in groups and groups[work.id].number:
             wanted = {key + ':close': dict(do='close')}
         elif _loose(work) and len(work.issues) > 1 and work.id not in groups:
-            wanted = {key: dict(do='create'), **{f'{key}:{i.number}': dict(do='link', issue=i.number) for i in work.issues}}
+            wanted = {key: dict(do='create', public=public), **{f'{key}:{i.number}': dict(do='link', issue=i.number) for i in work.issues}}
         for name, payload in wanted.items():
             works.intend(db, work.id, key=name, kind='issue', payload=payload, now=now)
 
 
-def refresh(db, repository_id, *, issues, read_at, base_branch, now, hold=('hold',)):
+def refresh(db, repository_id, *, issues, read_at, public, base_branch, now, hold=('hold',)):
     """Bring the planned Works of one repository in step -> the issues that wait for a planner. Safe to repeat.
 
     `issues` is every open issue (Open), complete, from a listing that began at `read_at`.
+    `public`: whether anyone can read the repository, also when that is not known.
     """
     _observe_created(db, repository_id, issues, now)
     _follow(db, repository_id, issues, read_at, base_branch, now)
     last = next(iter(works.planner_runs(db, repository_id, now)), None)
     if last and last.ending == 'done' and db.execute(  # Once: what became of it since is for people to say.
             "INSERT OR IGNORE INTO configuration VALUES('planner_applied',?,1,1,'{}',NULL,?)", (last.id, now)).rowcount:
-        apply(db, repository_id, last, plannable(db, repository_id, issues, hold), base_branch=base_branch, now=now)
+        apply(db, repository_id, last, plannable(db, repository_id, issues, hold), public=public, base_branch=base_branch, now=now)
     # Seen often enough, or taken out of a group by a person: not grouped again.
     looked = {row[0] for row in db.execute(
         "SELECT e.value ->> '$[0]' AS number FROM runs r,json_each(r.saw_json) e WHERE r.work_id IS NULL AND r.repository_id=? "
-        "AND r.state='ended' GROUP BY number HAVING COUNT(*)>=? "
+        "AND r.state='ended' AND r.saw_json ->> '$[0][1]'=? GROUP BY number HAVING COUNT(*)>=? "
         "UNION SELECT e.payload_json ->> '$.issue' FROM effects e JOIN works w ON w.id=e.work_id WHERE w.repository_id=? "
-        "AND e.key GLOB 'group:*' AND e.status='confirmed'", (repository_id, MAX_LOOKS, repository_id))}
+        "AND e.key GLOB 'group:*' AND e.status='confirmed'", (repository_id, _visibility(public)[1], MAX_LOOKS, repository_id))}
     for issue in plannable(db, repository_id, issues, hold):
         if issue.number in looked:
             _single(db, repository_id, issue, base_branch, now)
-    _intend(db, repository_id, now)
+    _intend(db, repository_id, public, now)
     return plannable(db, repository_id, issues, hold)

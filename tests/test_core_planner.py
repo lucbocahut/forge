@@ -62,18 +62,18 @@ class PlannerTests(unittest.TestCase):
     def change(self, number, **values):
         self.open[number] = replace(self.open[number], **values)
 
-    def run_planner(self, *plan, ending='done', minutes=5, **values):
+    def run_planner(self, *plan, ending='done', minutes=5, public=False, **values):
         self.slots += 1
         given = self.read(planner.plannable, REPO, list(self.open.values()))
         run = self.do(work.start_run, None, version=None, template=PLANNER, provider='one', model=None, input_oid='a', base_oid='a',
-                      container=f'c{self.slots}', slot=f's{self.slots}', repository_id=REPO, saw=planner.saw(given))
+                      container=f'c{self.slots}', slot=f's{self.slots}', repository_id=REPO, saw=planner.saw(given, public))
         self.do(work.end_run, run.id, fence=run.fence, ending=ending, minutes=minutes,
                 result=t.Result('done', 'Planned.', works=plan) if ending == 'done' else None, **values)
         self.do(work.release, run.id)
 
     def refresh(self, **values):
         return tuple(i.number for i in self.do(planner.refresh, REPO, **{**dict(
-            issues=list(self.open.values()), read_at=self.clock, base_branch='main'), **values}))
+            issues=list(self.open.values()), read_at=self.clock, base_branch='main', public=False), **values}))
 
     def plan(self, *plan):
         self.run_planner(*plan)
@@ -180,8 +180,8 @@ class PlannerTests(unittest.TestCase):
                      [planned(*range(1, 10))], [planned()]):
             with self.store.write() as db:
                 waiting = planner.plannable(db, REPO, list(self.open.values()))
-                run = replace(RUN, saw=planner.saw(waiting), result=t.Result('done', '', works=tuple(plan)))
-                self.assertEqual(planner.apply(db, REPO, run, waiting, base_branch='main', now=1), ())
+                run = replace(RUN, saw=planner.saw(waiting, False), result=t.Result('done', '', works=tuple(plan)))
+                self.assertEqual(planner.apply(db, REPO, run, waiting, public=False, base_branch='main', now=1), ())
             self.assertEqual(self.works(), [])
 
     def test_what_changed_while_the_planner_ran_waits_for_the_next_run(self):
@@ -315,21 +315,43 @@ class PlannerTests(unittest.TestCase):
         self.assertIsNone(self.only(1, 2).problem)
         self.assertEqual(self.do(planner.claim, links[0], public=False)['parent'], 100)
 
-    def test_the_parent_is_written_for_who_can_read_it_at_that_moment(self):
+    def test_the_parent_says_what_a_person_approves_and_is_read_back(self):
         self.show(replace(issue(1), title='Ask @octo <!-- forge-group x -->'), issue(2))
-        self.plan(planned(1, 2, goal='Hidden goal', done_when=['Hidden\n# proof'], needs=['postgres'], risk='high'))
-        create = self.effects()[0]
-        texts = {}
-        for public in (True, False):
-            texts[public] = self.do(planner.claim, create, public=public)
-            self.sql('DROP TRIGGER IF EXISTS effect_status_legal')
-            self.sql("UPDATE effects SET status='intended'")
-        for text in ('- Hidden # proof', 'Risk: high', 'postgres', '- #2 Title 2'):
-            self.assertIn(text, texts[False]['body'])
-            self.assertEqual(text in texts[True]['body'], text == '- #2 Title 2')
-        self.assertNotIn('Hidden', texts[True]['title'] + texts[True]['body'])
-        for text in texts.values():
-            self.assertEqual((text['body'].count('<'), '@octo' in text['body']), (1, False))
+        done = ('Ask @octo', 'It is <small> # proof')
+        self.plan(planned(1, 2, goal='The goal', done_when=['Ask @octo', 'It is <small>\n# proof'], needs=['postgres'], risk='high'))
+        self.deliver()
+        parent = self.open[100]
+        self.assertEqual((parent.title, parent.body.count('<'), '@octo' in parent.body), ('The goal', 1, False))
+        for text in ('Risk: high', 'postgres', '- #2 Title 2'):
+            self.assertIn(text, parent.body)
+
+        def read(body):
+            self.change(100, body=body, title='Seen')
+            self.refresh()
+            self.assertEqual(self.only(1, 2).goal, 'Seen')
+            return self.only(1, 2).done_when
+        body = parent.body
+        self.assertEqual(read(body), done)
+        self.assertEqual(read(body.replace('\n', '\r\n')), done)
+        self.assertEqual(read(body.replace('# proof', 'now')), ('Ask @octo', 'It is <small> now'))
+        for other in (body.replace('Risk: high', 'Risk: low'), 'Only on phones.\n' + body, body + '\nOnly on phones.',
+                      body.replace('# proof', '# proof\nOnly on phones.'), body.replace(planner.DONE_WHEN, 'Ready if')):
+            [whole] = read(other)
+            self.assertEqual(('Only on phones.' in whole, self.only(1, 2).id in whole), ('Only on phones.' in other, False))
+            self.assertIn('Ask @octo', whole)
+        self.assertEqual((read('Just this.'), read('')), (('Just this.',), ()))
+
+    def test_a_plan_is_thrown_away_when_the_visibility_changed(self):
+        self.show(issue(1), issue(2))
+        self.run_planner(planned(1, 2))
+        self.assertEqual((self.refresh(public=True), self.works()), ((1, 2), []))  # Before the plan was used.
+        self.run_planner(planned(1, 2), public=True)
+        self.assertEqual(self.refresh(public=True), ())
+        self.assertEqual(self.deliver(public=False), [])  # Right before it was sent.
+        self.assertEqual((self.works(), self.effects(), self.refresh()), ([], [], (1, 2)))
+        self.run_planner(planned(1, 2))
+        self.refresh()
+        self.assertEqual(self.deliver(), ['create', 'link', 'link'])
 
 
 if __name__ == '__main__':
