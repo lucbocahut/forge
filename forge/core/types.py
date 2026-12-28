@@ -77,6 +77,8 @@ class Issue:
     text_hash: str
     latest_hash: str
     seen_hash: str | None = None
+    latest_title: str = ''
+    latest_body: str = ''   # The newest text on GitHub, approved or not.
 
     @property
     def changed(self):
@@ -109,6 +111,7 @@ class Result:
     findings: tuple = ()
     concern: Concern | None = None
     works: tuple = ()
+    difference: str = ''    # One plain sentence: what changed in an approved request.
 
 
 @dataclass(frozen=True)
@@ -127,7 +130,8 @@ class Run:
     state: str
     started_at: float
     minutes_reserved: int
-    output_oid: str | None = None
+    output_oid: str | None = None      # The worker's own commit.
+    published_oid: str | None = None   # GitHub's signed commit of the same tree, from the receipt.
     ending: str | None = None
     fault: str | None = None
     result: Result | None = None
