@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 STATES = ('planned', 'building', 'checking', 'waiting', 'finished')
 OUTCOMES = ('merged', 'dropped')
 RISKS = ('low', 'normal', 'high')
+OTHER_RISK = 'other'  # The area of a concern that names none.
 RUN_STATES = ('starting', 'running', 'ended')
 ENDINGS = ('done', 'blocked', 'failed', 'stopped')
 FAULTS = ('forge', 'provider')
@@ -71,7 +72,7 @@ class Concern:
     """
     about: str
     details: str = ''
-    areas: tuple = ()    # Set by code from the risks answered yes: keys of forms.RISK_QUESTIONS.
+    areas: tuple = ()    # Set by code: keys of forms.RISK_QUESTIONS. Once saved, all that nobody accepted yet.
 
 
 @dataclass(frozen=True)

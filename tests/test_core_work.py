@@ -514,7 +514,8 @@ class WorkTests(unittest.TestCase):
         self.assertEqual(judged(key, 'd', 'access'), 'ask')  # Asked, but nobody said yes yet.
         self.answer(key, 'accept_risk')
         self.assertEqual(judged(key, 'e', 'access'), 'pass')
-        self.assertEqual(judged(key, 'f', 'access', 'money'), 'ask')
+        self.assertEqual(judged(key, 'f', 'access', 'money'), 'pass')  # Both were still open, and shown.
+        self.assertEqual(judged(key, '0', 'access', 'network'), 'ask')
         self.assertEqual(judged(key, '1'), 'ask')  # Nothing named is nothing accepted.
         self.github(key, 'changes')
         run = self.start(key)
@@ -523,6 +524,49 @@ class WorkTests(unittest.TestCase):
         self.do(work.published, key, **self.publish(key, oid('2')))
         run = self.judge(key, 'security', 'ask')
         self.assertEqual([c.verdict for c in self.snapshot().checks if c.run_id == run.id], ['ask'])
+
+    def judged(self, key, base, result, template=SECURITY):
+        """The same head, judged on this base -> the check."""
+        self.do(work.published, key, **self.publish(key, oid('a'), base_oid=oid(base)))
+        run, name = self.start(key, template, 'two'), 'security' if template is SECURITY else 'review'
+        self.end(run, result=result)
+        self.record(run, name)
+        areas = next(r.result.concern and r.result.concern.areas for r in self.snapshot().runs if r.id == run.id)
+        return next((c.verdict, areas) for c in self.snapshot().checks if c.run_id == run.id)
+
+    def test_a_flagged_risk_stays_until_a_person_accepts_it(self):
+        def flags(*areas, about='It touches this.'):
+            return replace(SAID['ask'], concern=t.Concern(about, areas=areas))
+        key = self.built(self.approved())
+        vague = flags('access', about='')
+        self.assertEqual(self.judged(key, 'c', vague), ('ask', ('access',)))
+        self.assertEqual(self.judged(key, 'c', SAID['pass']), ('ask', ('access',)))  # The one repeat flags nothing.
+        self.no_start('already_judged', key, SECURITY, 'two')
+        self.assertEqual(self.judged(key, 'd', SAID['pass']), ('ask', ('access',)))  # The base moved.
+        self.assertEqual(self.judged(key, 'e', flags('network')), ('ask', ('access', 'network')))
+        self.answer(key, 'accept_risk')
+        self.assertEqual(self.judged(key, 'f', SAID['pass']), ('pass', None))
+        self.assertEqual(self.judged(key, '1', flags('access'))[0], 'pass')
+        self.assertEqual(self.judged(key, '2', flags('access', 'deletion')), ('ask', ('deletion',)))  # Only what is new.
+        # A risk without a name stays too, and a yes to one is no yes to the next.
+        self.answer(key, 'accept_risk')
+        self.assertEqual(self.judged(key, '3', flags()), ('ask', ('other',)))
+        self.assertEqual(self.judged(key, '4', SAID['pass']), ('ask', ('other',)))
+        self.assertEqual(self.judged(key, '5', flags('network')), ('ask', ('other',)))
+        self.answer(key, 'accept_risk')
+        self.assertEqual(self.judged(key, '6', SAID['pass']), ('pass', None))
+        self.assertEqual(self.judged(key, '7', flags()), ('ask', ('other',)))
+
+    def test_changes_stay_for_that_commit(self):
+        for template in (SECURITY, REVIEWER):
+            with self.subTest(template.name):
+                key = self.built(self.approved())
+                self.assertEqual(self.judged(key, 'c', SAID['changes'], template)[0], 'changes')
+                self.assertEqual(self.judged(key, 'd', SAID['pass'], template)[0], 'changes')
+                self.assertEqual(self.judged(key, 'e', SAID['pass'], template)[0], 'changes')
+                last = max(self.snapshot().checks, key=lambda check: check.at)
+                self.assertEqual(last.findings, SAID['changes'].findings)
+                self.do(work.drop, key, version=self.get(key).version, why='No')
 
     def test_an_answer_never_makes_an_approval(self):
         key = self.propose()
