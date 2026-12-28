@@ -1,11 +1,10 @@
-// Render installation-owned guides with the same Markdown parser and HTML
-// text allowlist as issue descriptions, plus catalogued Help images only.
+// Render installation-owned guides with a Markdown parser and an HTML
+// text allowlist, plus catalogued Help images only.
 // Diagrams remain plain source data until the
 // browser renders them with Mermaid's strict mode; raw document HTML is disabled.
 import path from 'node:path'
 import MarkdownIt from 'markdown-it'
 import sanitizeHtml from 'sanitize-html'
-import { MARKDOWN_ALLOWLIST } from './markdown'
 import { helpImage } from '../../shared/help-assets'
 import { HELP_TOPICS, helpTopic, helpTopicHref } from '../../shared/help-topics'
 
@@ -14,8 +13,17 @@ export type HelpBlock = { html: string } | { diagram: string; title: string }
 export type HelpDoc = { html: string; toc: TocEntry[]; blocks: HelpBlock[] }
 
 const DOCS_BASE = 'https://github.com/lucbocahut/forge/blob/main/docs/'
+const ALLOWED_TAGS = [
+  'p', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'strong', 'em', 'del', 's', 'a',
+  'code', 'pre', 'blockquote', 'ul', 'ol', 'li', 'table', 'thead', 'tbody', 'tr', 'th', 'td',
+  'details', 'summary', 'div', 'img',
+]
 const ALLOWED_ATTRIBUTES = {
-  ...Object.fromEntries(Object.entries(MARKDOWN_ALLOWLIST.attributes).filter(([tag]) => tag !== 'input')),
+  a: ['href', 'target', 'rel', 'title'],
+  ol: ['start'],
+  th: ['align'],
+  td: ['align'],
+  details: ['open'],
   h1: ['id'], h2: ['id'], h3: ['id'], h4: ['id'], h5: ['id'], h6: ['id'],
   div: ['class'],
   img: ['src', 'alt', 'width', 'height', 'loading', 'decoding'],
@@ -41,7 +49,7 @@ function resolveHref(href: string): string | null {
 
 function sanitize(html: string): string {
   return sanitizeHtml(html, {
-    allowedTags: [...MARKDOWN_ALLOWLIST.tags.filter(tag => tag !== 'input'), 'div', 'img'],
+    allowedTags: ALLOWED_TAGS,
     allowedAttributes: ALLOWED_ATTRIBUTES,
     allowedSchemes: ['http', 'https'],
     disallowedTagsMode: 'discard',

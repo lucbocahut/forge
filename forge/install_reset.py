@@ -19,8 +19,13 @@ def inspect(root):
             'SELECT domain,subject,revision FROM configuration WHERE active=1 ORDER BY domain,subject')]
         identity = [tuple(row) for row in db.execute('SELECT origin,client_id,credential_ref,credential_digest,source_epoch,authorization_epoch FROM operator_auth_configuration')]
         setup_fingerprint = digest({'setup_revision': setup_revision, 'configuration': configuration, 'identity': identity})
-        pending = db.execute("SELECT COUNT(*) FROM external_effects WHERE status IN ('pending','running','uncertain')").fetchone()[0]
-        leases = db.execute('SELECT (SELECT COUNT(*) FROM job_leases)+(SELECT COUNT(*) FROM auxiliary_leases)+(SELECT COUNT(*) FROM discussion_leases)').fetchone()[0]
+        if store.core:
+            effects, held = "effects WHERE status IN ('sent','uncertain')", ('leases WHERE released_at IS NULL', 'auxiliary_leases')
+        else:
+            effects, held = ("external_effects WHERE status IN ('pending','running','uncertain')",
+                             ('job_leases', 'auxiliary_leases', 'discussion_leases'))
+        pending = db.execute('SELECT COUNT(*) FROM ' + effects).fetchone()[0]
+        leases = sum(db.execute('SELECT COUNT(*) FROM ' + table).fetchone()[0] for table in held)
     managed = Record(root).data.get('managed', {})
     units = Path.home() / '.config/systemd/user'
     expected = [units / (name + '.service') for name in SERVICES]

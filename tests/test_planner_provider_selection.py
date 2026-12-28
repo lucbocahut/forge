@@ -70,7 +70,8 @@ class PlannerProviderSelectionTests(unittest.TestCase):
             self.assertIsNot(worker,base)
             self.assertIs(worker.environ,environment)
             # Exercise the real creation command and provider isolation policy.
-            with patch.object(ContainerRunner,'inspect',side_effect=[None,created]):
+            with patch.object(ContainerRunner,'inspect',side_effect=[None,created]), \
+                    patch.object(ContainerRunner,'installation',return_value='this-one'):
                 self.assertEqual(worker._create(job),'container')
             with patch.object(ContainerRunner,'inspect',return_value=created), \
                     patch.object(ContainerRunner,'capacity',return_value={'allowed':True}):

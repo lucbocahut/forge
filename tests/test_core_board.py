@@ -9,7 +9,7 @@ from forge.core import work as operations
 from forge.core.board import board
 from forge.core.store import create
 from forge.core.types import Answer, Approval, Check, Issue, Question, Run, Snapshot, Work
-from tests.test_dashboard import dashboard
+from tests.test_dashboard import dashboard, save_session
 from tests.test_settings_http import SettingsHTTPTests
 
 FIXTURE = Path(__file__).parents[1] / 'ui/tests/e2e/fixtures/default/board.json'
@@ -50,6 +50,12 @@ QUESTION = Question(kind='want', about='Stock warnings.', question='“Pause war
 
 class PaperTest(unittest.TestCase):
     """The four things that really happened, drawn from Work, Run and Check alone."""
+
+    def test_a_group_that_changed_says_what_to_do(self):
+        view = shown(work(parent_number=5, members=(1, 2)))
+        self.assertEqual((view['state'], view['approved'], view['why']), ('planned', None, 'The group changed. Set ready again to go on.'))
+        for other in (work(), work(parent_number=5, approval=APPROVED), work(parent_number=5, state='finished', outcome='dropped')):
+            self.assertIsNone(shown(other)['why'])
 
     def test_the_first_test_issue_shows_that_setup_approved_it(self):
         self.assertIsNone(shown(work())['approved'])
@@ -141,6 +147,7 @@ class BoardHTTPTest(unittest.TestCase):
     def select(self):
         """Select a real new store with one Work that waits for an answer -> its question id."""
         self.store = create(dashboard.WD)
+        save_session(self.store)  # The switch brings the sessions along.
         with self.store.write() as db:
             db.execute("INSERT INTO repositories VALUES(1,'example/shop',1)")
             db.execute("INSERT INTO operator_identities(id,github_id,login) VALUES('7',7,'operator')")

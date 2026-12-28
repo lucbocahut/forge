@@ -3,6 +3,8 @@ import json
 
 
 def deployment_views(store):
+    if store.core:
+        return {}  # The new core does not deploy.
     with store.read_snapshot() as db:
         rows = db.execute('SELECT d.*,r.full_name FROM deployment_profiles d JOIN repositories r ON r.id=d.repository_id').fetchall()
         result = {}

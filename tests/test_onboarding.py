@@ -15,7 +15,7 @@ from forge.factory.config import load as runtime_load
 from forge.factory.runner import RunnerError
 from forge.onboarding import Onboarding, ROLES
 from forge.settings import Settings, digest, read_json
-from forge.setup_service import Service
+from forge.factory.old_service import OldService as Service
 from forge.store.configuration import Configuration
 from forge.store.files import StateError
 from tests.test_sqlite_identity import selected_store

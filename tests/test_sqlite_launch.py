@@ -70,20 +70,20 @@ class LauncherTests(unittest.TestCase):
     def test_explicit_last_root_and_default_host_setup_root_are_qualified(self):
         checked = []
         with patch('forge.store.db.qualified_sqlite', return_value=True), \
-                patch('forge.launch.os.path.lexists', side_effect=lambda path: checked.append(str(path)) or True), \
+                patch('forge.store.runtime.os.path.lexists', side_effect=lambda path: checked.append(str(path)) or True), \
                 patch('forge.launch.runpy.run_module') as start, patch('forge.launch.Path.home', return_value=self.root):
             launch(['forge.host_setup', 'status'])
-            self.assertEqual(checked[-1], str(self.root / '.local/share/forge/state/storage'))
+            self.assertEqual(checked[-1], str(self.root / '.local/share/forge/state/storage-v2'))
             os.environ['FORGE_ROOT'] = '/environment'
             launch(['forge.setup_service', '--root', '/first', '--root=/last'])
-            self.assertEqual(checked[-1], '/last/state/storage')
+            self.assertEqual(checked[-1], '/last/state/storage-v2')
             self.assertEqual(start.call_args.args[0], 'forge.setup_service')
             self.assertEqual(sys.argv, ['forge.setup_service', '--root', '/first', '--root=/last'])
 
     def test_qualified_start_checks_selected_store_before_script(self):
         events = []
         with patch('forge.store.db.qualified_sqlite', return_value=True), \
-                patch('forge.launch.os.path.lexists', side_effect=lambda path: events.append('selected') or True), \
+                patch('forge.store.runtime.os.path.lexists', side_effect=lambda path: events.append('selected') or True), \
                 patch('forge.launch.runpy.run_path', side_effect=lambda *a, **k: events.append('script')):
             launch(['--script', '/source/status.py', '--root', str(self.root)])
         self.assertEqual(events[-2:], ['selected', 'script'])

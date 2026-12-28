@@ -66,7 +66,8 @@ class ProbeRunner(ContainerRunner):
             boundary.work_bytes = 256*1024**2
             return boundary.prepare({**job, 'execution_fence': job.get('execution_fence', 'setup:' + job['id'])},
                                     input_directory=path, broker_socket_directory=None)
-        boundary = WorkerBoundary(self.call, image=self.config['image'], work_bytes=256*1024**2)
+        boundary = WorkerBoundary(self.call, image=self.config['image'], work_bytes=256*1024**2,
+                                  installation=self.installation())
         volume, keeper = name + '-probe-work', name + '-probe-keeper'
         boundary.volume(volume, labels)
         boundary.endpoint(keeper, labels, 'none', ['-c', 'import time;time.sleep(86400)'],
@@ -92,7 +93,8 @@ class ProbeRunner(ContainerRunner):
     def reset(self, job):
         name, labels = self.identity(job)
         result = super().reset(job)
-        boundary = WorkerBoundary(self.call, image=self.config['image'], work_bytes=256*1024**2)
+        boundary = WorkerBoundary(self.call, image=self.config['image'], work_bytes=256*1024**2,
+                                  installation=self.installation())
         if job['kind'] == 'provider' and enabled(self.config):
             boundary.cleanup({**job, 'execution_fence': job.get('execution_fence', 'setup:' + job['id'])})
         targets = [('container', name+'-probe-keeper'), ('volume', name+'-probe-work')]

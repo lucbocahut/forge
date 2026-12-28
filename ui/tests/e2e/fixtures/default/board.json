@@ -30,6 +30,7 @@
     "security": "pending",
     "mac": null
    },
+   "why": null,
    "problem": null,
    "ask": null,
    "pull_url": null,
@@ -58,6 +59,7 @@
     "security": "pending",
     "mac": null
    },
+   "why": null,
    "problem": null,
    "ask": null,
    "pull_url": null,
@@ -112,6 +114,7 @@
     "security": "pending",
     "mac": null
    },
+   "why": null,
    "problem": null,
    "ask": null,
    "pull_url": "https://github.com/example/shop/pull/34",
@@ -155,6 +158,7 @@
     "security": "pending",
     "mac": "pending"
    },
+   "why": null,
    "problem": "The reviewer needs a newer database than it was given.",
    "ask": null,
    "pull_url": "https://github.com/example/shop/pull/32",
@@ -203,6 +207,7 @@
     "security": "pending",
     "mac": null
    },
+   "why": null,
    "problem": null,
    "ask": {
     "id": "ask-1",
@@ -276,6 +281,7 @@
     "security": "pass",
     "mac": null
    },
+   "why": null,
    "problem": null,
    "ask": null,
    "pull_url": "https://github.com/example/shop/pull/39",

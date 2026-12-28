@@ -9,7 +9,6 @@ from forge_client.contracts import digest, fields, repository, require
 from .core import setup_issue
 from .factory.config import load, validate
 from .factory.control import ControllerBusy, controller_lock
-from .factory.first_merge import proof
 from .factory.github import GitHub
 from .install_scope import accepted_triage_in, triage_in, triage_run_in
 from .onboarding import Onboarding
@@ -21,9 +20,15 @@ from .store.runtime import required, writable
 
 
 class InstallationSmoke:
-    def __init__(self, root, *, setup=None, github=None, clock=time.time, prove=proof):
-        self.root, self.setup, self.clock, self.prove = root, setup or Onboarding(root), clock, prove
+    def __init__(self, root, *, setup=None, github=None, clock=time.time, prove=None):
+        self.root, self.setup, self.clock = root, setup or Onboarding(root), clock
         self.store = required(root)
+        if prove is None:
+            if self.store.core:
+                from .core.setup_proof import proof as prove
+            else:
+                from .factory.first_merge import proof as prove
+        self.prove = prove
         self.configuration = Configuration(self.store, clock=clock)
         self.supplied_github = github
 
@@ -133,8 +138,10 @@ class InstallationSmoke:
                 and all(issue['settings']['binding'][key] == pinned[key] for key in
                         ('intent_digest', 'repository', 'started_at', 'setup_id', 'generation')), 'smoke_issue_required')
         with self.store.read_snapshot() as db:
-            require(not db.execute("SELECT 1 FROM units WHERE state NOT IN ('merged','closed','dissolved') LIMIT 1").fetchone()
-                    and not db.execute('SELECT 1 FROM jobs WHERE cleanup=0 LIMIT 1').fetchone()
+            work = ("SELECT 1 FROM works WHERE state!='finished' UNION ALL SELECT 1 FROM leases WHERE released_at IS NULL"
+                    if self.store.core else "SELECT 1 FROM units WHERE state NOT IN ('merged','closed','dissolved') "
+                    'UNION ALL SELECT 1 FROM jobs WHERE cleanup=0')
+            require(not db.execute(work + ' LIMIT 1').fetchone()
                     and not db.execute('SELECT 1 FROM auxiliary_executions WHERE cleanup=0 LIMIT 1').fetchone(),
                     'smoke_requires_idle', 'Finish or reset existing work before starting installation smoke work.')
         self.save({'binding': pinned, 'phase': 'pending', 'verified': None}, None)
@@ -156,6 +163,14 @@ class InstallationSmoke:
         require(self.setup.read()['phase'] == 'active', 'factory_not_started')
         if saved['settings']['phase'] == 'complete':
             return self.status()
+        if self.store.core:
+            # The approved installation plan is the approval; the engine reads it.
+            # Only an issue that a person chose needs that person's own label.
+            chosen = self.saved('installation_smoke_issue')['settings']['binding']['number'] is not None
+            observed = self.status()
+            if chosen and observed['status'] == 'smoke_pending' and 'work_state' not in observed:
+                observed['reason'] = 'Add the label "' + load(self.root)['ready_label'] + '" to the chosen issue on GitHub.'
+            return observed
         failure = self.triage_failure(binding)
         if failure:
             return failure
@@ -226,6 +241,8 @@ class InstallationSmoke:
 
     def triage_failure(self, binding):
         """A finished failed proposal needs repair and an explicit new request."""
+        if self.store.core:
+            return None
         with self.store.read_snapshot() as db:
             if triage_run_in(db, binding) or db.execute(
                     "SELECT 1 FROM repository_triage_runs WHERE repository_id=? "
@@ -254,6 +271,7 @@ class InstallationSmoke:
                     'Request new repository triage, then resume forge install.', 'path': '/issues'}}
 
     def retry(self, proposal_id):
+        require(not self.store.core, 'invalid_action')
         saved = self.saved()
         require(saved and saved['settings']['binding']['setup_id'] == self.setup_id, 'smoke_binding_required')
         require(self.setup.read()['phase'] == 'active' and saved['settings']['phase'] != 'complete', 'smoke_not_pending')
@@ -329,8 +347,8 @@ class InstallationSmoke:
         observed = self.prove(self.root, repository=binding['repository'], number=binding['number'],
                               started_at=binding['started_at'], clock=self.clock)
         with self.store.read_snapshot() as db:
-            triage = triage_in(db, binding)
-        return {**observed, 'status': 'smoke_merged' if observed['status'] == 'merged' and triage else 'smoke_pending',
+            triage = None if self.store.core else triage_in(db, binding)
+        return {**observed, 'status': 'smoke_merged' if observed['status'] == 'merged' and (triage or self.store.core) else 'smoke_pending',
                 'binding': binding, 'triage': triage}
 
     def handover(self):

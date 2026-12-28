@@ -12,7 +12,7 @@ from forge.factory.control import ControllerBusy, controller_lock
 from forge.operator_auth import OperatorAuth
 from forge.store import runtime
 from forge.store.db import StoreError
-from forge.store.fresh import initialize
+from tests.sqlite_fixture import old_store as initialize
 
 SECRET = 's' * 40
 

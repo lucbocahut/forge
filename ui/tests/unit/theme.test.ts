@@ -21,9 +21,9 @@ describe('theme', () => {
   it('keeps role colours in main.css only', () => {
     const base = import.meta.url
     const css = readFileSync(new URL('../../app/assets/css/main.css', base), 'utf8')
-    const roles = ['#94bfff', '#c9a4f4', '#80d7bd', '#edbd77', '#c0cbcd']
-    for (const role of ['build', 'review', 'audit', 'merge', 'controller', 'recovery']) expect(css).toContain(`--color-role-${role}:`)
-    for (const dir of ['../../app/components/', '../../app/pages/', '../../app/pages/settings/', '../../app/pages/issues/']) {
+    const roles = ['#94bfff', '#c9a4f4', '#80d7bd', '#edbd77']
+    for (const role of ['build', 'review', 'audit', 'controller']) expect(css).toContain(`--color-role-${role}:`)
+    for (const dir of ['../../app/components/', '../../app/pages/', '../../app/pages/settings/']) {
       const url = new URL(dir, base)
       for (const name of readdirSync(url).filter(file => file.endsWith('.vue'))) {
         const source = readFileSync(new URL(name, url), 'utf8').toLowerCase()

@@ -80,19 +80,11 @@ assert importlib.util.find_spec('forge_client.contracts') is not None
 assert importlib.util.find_spec('forge_client.cli') is None
 from forge.store.migration.host import Host,run
 from forge.store.migration.upgrade import Upgrade, package_version
-from forge.store.repository_planning import RepositoryPlanning
 from forge.store.fresh import initialize
-from forge.store.transitions import Lifecycle
 before=package_version(sys.argv[1])
 with tempfile.TemporaryDirectory() as runtime:
     root=Path(runtime).resolve()
     store=initialize(root)
-    Lifecycle(store).admit_issue(request_id='admit',actor_id='operator',unit_id='unit',issue_id='1:1',
-        repository_id=1,repository_name='example/project',issue_number=1,title='Work',body='',requirements='req',observed_at=1)
-    plans=RepositoryPlanning(store)
-    proposal=plans.queue(1,request_id='proposal',actor_id='operator',base_branch='main')
-    context=plans.context(proposal['proposal_id'],head='a'*40)
-    assert context['rows_schema']['anyOf'] and context['note_sources_schema']['anyOf']
     with patch.object(Host,'identity',return_value='a'*40):
         status=Upgrade(Host(root,sys.argv[1])).status()
         result=run(dict(action='upgrade',root=str(root),source=sys.argv[1],apply=False))
@@ -148,7 +140,7 @@ from unittest.mock import patch
 sys.path.insert(0,sys.argv[1])
 from forge.store.fresh import initialize
 from forge.onboarding import SetupState
-from forge.setup_service import Service
+from forge.factory.old_service import OldService as Service
 from forge.factory.probe_runner import ProbeRunner,PROVIDER
 from forge.factory.runner import ContainerRunner
 from forge.factory.worker_boundary import WorkerBoundary

@@ -297,7 +297,8 @@ def export_child(note, directory, inputs, git, *, result_path=Path('/work/result
         git('-C', str(directory), 'merge-base', '--is-ancestor', base, head)
         for output in inputs:
             git('-C', str(directory), 'merge-base', '--is-ancestor', output['commit_oid'], head)
-        git('-C', str(directory), 'bundle', 'create', bundle_path, 'HEAD', '^' + base)
+        # Without the input too: after a merge of a newer base, its old base would be a prerequisite nobody pinned.
+        git('-C', str(directory), 'bundle', 'create', bundle_path, 'HEAD', '^' + base, *(['^' + note['input_oid']] if template else []))
         if note.get('source_input'):
             import hashlib
             with open(bundle_path, 'rb') as stream:

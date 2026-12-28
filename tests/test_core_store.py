@@ -8,7 +8,7 @@ from forge.core import store as core
 from forge.factory.control import ControllerBusy, controller_lock
 from forge.store import runtime
 from forge.store.db import Store, StoreError
-from forge.store.fresh import initialize
+from tests.sqlite_fixture import old_store as initialize
 
 
 class CoreStoreTests(unittest.TestCase):
@@ -32,9 +32,11 @@ class CoreStoreTests(unittest.TestCase):
         new = core.create(self.root)
         self.assertEqual((new.root, core.selected(self.root)), (self.root / 'sqlite-v2', new))
         runtime._stores.clear()
-        self.assertEqual(runtime.required(self.root).root, old.root)
-        self.assertEqual(initialize(self.root).instance_id, old.instance_id)
+        self.assertEqual(runtime.required(self.root).root, new.root)
         self.assert_code('store_exists', core.create, self.root)
+        core.deselect(self.root)
+        self.assertEqual(runtime.required(self.root).root, old.root)
+        self.assertTrue((self.root / 'sqlite-v2/state/forge.sqlite3').is_file())
 
     def test_a_store_is_never_opened_with_the_other_schema(self):
         new = core.create(self.root)
@@ -92,12 +94,12 @@ class CoreStoreTests(unittest.TestCase):
         self.assert_code('store_exists', core.create, self.root)
         self.assertEqual(self.names(), before)
 
-    def test_only_a_staging_folder_with_our_mark_is_removed(self):
-        for name in ('ours', 'theirs'):
-            (self.root / ('.core-sqlite-' + name)).mkdir()
+    def test_a_staging_folder_left_behind_is_named_and_never_removed(self):
+        (self.root / '.core-sqlite-ours').mkdir()
         (self.root / '.core-sqlite-ours/.staging').touch()
         core.create(self.root)
-        self.assertEqual({path.name for path in self.root.glob('.core-*')}, {'.core-sqlite-theirs'})
+        self.assertTrue((self.root / '.core-sqlite-ours/.staging').is_file())
+        self.assertEqual(core.unused(self.root), [self.root / '.core-sqlite-ours'])
         self.assertFalse((self.root / 'sqlite-v2/.staging').exists())
 
     def test_it_waits_for_a_stopped_supervisor(self):

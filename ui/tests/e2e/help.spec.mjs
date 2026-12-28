@@ -50,7 +50,7 @@ export default async function (page, { base }) {
   assert.equal((await page.locator('nav[aria-label="Help topics"] p').textContent())?.trim(), 'On this page')
 
   // The result is server-rendered sanitized HTML (v-html), never a raw
-  // <script> — same defence the issue body renderer gets.
+  // <script>.
   assert.equal(await page.locator('.forge-help script').count(), 0)
 
   // A real same-origin asset is requested and decoded, with reserved space.
@@ -115,11 +115,9 @@ export default async function (page, { base }) {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `workflow overflow at ${width}`)
     await page.screenshot({ path: `/tmp/forge-help-${width}.png`, fullPage: true })
   }
-  await page.getByRole('navigation', { name: 'Help guides' }).getByRole('link', { name: 'Talking to a worker', exact: true }).click()
-  await page.waitForURL(base + '/setup-help?topic=discussions')
+  await page.getByRole('navigation', { name: 'Help guides' }).getByRole('link', { name: 'Workers, accounts and merging', exact: true }).click()
+  await page.waitForURL(base + '/setup-help?topic=runtime')
   await page.locator('.forge-help h1').waitFor()
-  await page.locator('.help-diagram svg').nth(1).waitFor({ timeout: 30000 })
-  assert.equal(await page.locator('.help-diagram svg').count(), 2)
   await page.goBack()
   await page.locator('.help-diagram svg').nth(2).waitFor({ timeout: 30000 })
 
@@ -143,7 +141,7 @@ export default async function (page, { base }) {
   // The app's existing dark shell is unchanged; illustrations support either scheme.
   for (const colorScheme of ['light', 'dark']) {
     await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
-    for (const topic of ['setup', 'workflow', 'discussions', 'runtime']) {
+    for (const topic of ['setup', 'workflow', 'runtime']) {
       await page.setViewportSize({ width: 320, height: 900 })
       await page.goto(base + '/setup-help?topic=' + topic)
       await page.locator('.forge-help img').first().waitFor()
@@ -152,7 +150,7 @@ export default async function (page, { base }) {
         await img.evaluate(el => el.decode())
         assert.ok(await img.evaluate(el => el.naturalWidth > 0 && el.clientWidth <= innerWidth))
       }
-      const expectedDiagrams = { setup: 0, workflow: 3, discussions: 2, runtime: 3 }[topic]
+      const expectedDiagrams = { setup: 0, workflow: 3, runtime: 3 }[topic]
       if (expectedDiagrams) await page.locator('.help-diagram svg').nth(expectedDiagrams - 1).waitFor({ timeout: 30000 })
       assert.equal(await page.getByText('Diagram unavailable.', { exact: false }).count(), 0, 'all diagrams must render')
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${topic} ${colorScheme} overflow`)

@@ -396,7 +396,7 @@ class TokenLoginTests(unittest.TestCase):
         self.assertTrue(call.call_args.kwargs['token'])
 
 
-PIPELINE_CYCLE = 'forge.factory.sqlite_runtime.cycle'
+PIPELINE_CYCLE = 'forge.factory.old_service.cycle'
 
 
 class PoolSetupTests(unittest.TestCase):

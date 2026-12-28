@@ -1,6 +1,7 @@
 """The rules of a Work: who approves, what counts, and what never happens twice."""
 from dataclasses import asdict, replace
 from pathlib import Path
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -807,6 +808,111 @@ class WorkTests(unittest.TestCase):
         self.edit(1, 'Third')
         self.assertFalse(self.may_merge(key))
 
+    # A group that changes
+
+    def ready(self, key, *members, **values):
+        """A person labels the parent issue 50 while it lists these issues."""
+        self.do(work.approve, key, **{**self.label(key), 'parent': 50, 'members': members, **values})
+
+    def group(self, key, *members):
+        return self.do(work.observe_group, key, members=members)
+
+    def test_an_approval_is_for_the_group_that_was_seen(self):
+        key = self.propose(1, 2)
+        for wrong in (dict(parent=None), dict(members=()), dict(members=(1, 3)), dict(members=(1, 2, 50)), dict(members=(1, 2, 2))):
+            self.refused('invalid_group', work.approve, key, **{**self.label(key), 'parent': 50, 'members': (1, 2), **wrong})
+        self.ready(key, 3, 2, 1)  # The third is closed already.
+        item = self.get(key)
+        self.assertEqual((item.parent_number, item.members, item.approved, item.lapsed), (50, (1, 2, 3), True, False))
+        self.assertFalse(self.group(key, 2, 1, 3))
+        self.assertEqual(self.get(key), item)
+        single = self.approved(9)
+        self.assertFalse(self.group(single, 9))
+        self.assertEqual((self.get(single).parent_number, self.get(single).members), (None, ()))
+
+    def test_a_group_that_changes_loses_its_approval(self):
+        for state in ('planned', 'building', 'checking', 'waiting'):
+            for members in ((1, 2, 3), (1,)):
+                with self.subTest(state=state, members=members):
+                    key = self.propose(1, 2)
+                    self.ready(key, 1, 2)
+                    if state != 'planned':
+                        run = self.start(key)
+                        self.end(run, output_oid=oid('9'))
+                    if state in ('checking', 'waiting'):
+                        self.receipt(run, oid('a'))
+                        self.do(work.published, key, **self.publish(key, oid('a')))
+                    if state == 'waiting':
+                        shown = self.ask(key)
+                    before = self.get(key)
+                    self.assertEqual(before.state, state)
+                    self.assertTrue(self.group(key, *members))
+                    item = self.get(key)
+                    self.assertEqual((item.state, item.approval, item.lapsed, item.ask, item.problem), ('planned', None, True, None, None))
+                    self.assertEqual((item.branch, item.head_oid, item.pull_number), (before.branch, before.head_oid, before.pull_number))
+                    self.assertEqual(self.sql('SELECT moved_why FROM works WHERE id=?', key), [(work.LAPSED,)])
+                    self.assertEqual([issue.number for issue in item.issues], [n for n in (1, 2) if n in members])
+                    self.no_start('not_approved', key)
+                    if state == 'waiting':
+                        self.refused('question_stale', work.answer, key, ask_id=shown, answer_id='resume', actor=OPERATOR)
+                    if state == 'building':
+                        self.receipt(run, oid('a'))
+                        self.refused('not_building', work.published, key, **self.publish(key, oid('a')))
+                    self.assertFalse(self.group(key, 1, 2))  # The old list again: only a person approves.
+                    self.assertFalse(self.get(key).approved)
+                    self.refused('issue_taken', work.propose, repository_id=REPO, issues=[(1, 'T', 'B')], goal='Other', done_when=[],
+                                 risk='low', needs=[], base_branch='main')
+                    self.do(work.drop, key, version=self.get(key).version, why='No')
+
+    def test_a_group_that_changes_stops_its_run(self):
+        key = self.propose(1, 2)
+        self.ready(key, 1, 2)
+        run = self.start(key)
+        self.group(key, 1, 2, 3)
+        now = self.snapshot().runs[0]
+        self.assertNotEqual(now.fence, run.fence)
+        self.assertFalse(self.end(run, output_oid=oid('8'), free=False))
+        self.end(now, output_oid=oid('9'))
+        self.assertEqual((self.snapshot().runs[0].ending, self.get(key).state), ('stopped', 'planned'))
+
+    def test_a_group_that_changes_never_merges_and_a_sent_merge_is_settled_first(self):
+        key = self.propose(1, 2)
+        self.ready(key, 1, 2)
+        self.built(key)
+        self.github(key)
+        self.judge(key, 'review')
+        self.judge(key, 'security')
+        effect = self.merge_intent(key)
+        self.do(work.claim_merge, effect, base_ref='main')
+        before = self.get(key)
+        self.assertFalse(self.group(key, 1))
+        self.assertEqual(self.get(key), before)
+        self.do(work.retire_merge, effect, pull_number=5, head_oid=oid('a'), state='closed', merged=False)
+        second = self.merge_intent(key, 'merge:2')
+        self.assertTrue(self.group(key, 1))
+        self.refused('may_not_merge', work.claim_merge, second, base_ref='main')
+        self.assertTrue(self.merge(key))  # A person still may.
+
+    def test_a_changed_group_is_approved_again_with_its_new_list(self):
+        for members in ((1, 2, 3), (1, 2)):
+            with self.subTest(members=members):
+                key = self.propose(1, 2)
+                self.ready(key, 1, 2)
+                self.built(key)
+                self.github(key)
+                before = self.get(key)
+                self.group(key, 1, 2, 3)
+                self.do(work.propose, repository_id=REPO, issues=[(n, f'Title {n}', f'Body {n}') for n in members], goal='Alerts work',
+                        done_when=['An alert arrives'], risk='normal', needs=[], base_branch='main', work_id=key)
+                self.refused('edited_after_ready', work.approve, key, **self.label(key), parent=50, members=members)  # The old label.
+                self.ready(key, *members, labeled_at=30)
+                item = self.get(key)
+                self.assertEqual((item.approved, item.lapsed, item.members, item.builds_used, item.branch, item.head_oid, item.pull_number),
+                                 (True, False, members, 0, 'forge/1', oid('a'), 5))
+                self.assertNotEqual(item.scope_hash, before.scope_hash)
+                self.assertEqual(self.start(key).ordinal, 2)
+                self.do(work.drop, key, version=self.get(key).version, why='No')
+
     def test_a_question_about_a_change_that_was_undone_goes_away(self):
         key = self.approved()
         self.edit(1, 'Second')
@@ -1065,12 +1171,33 @@ class WorkTests(unittest.TestCase):
         for proof in ({**seen}, {**seen, 'pull_number': 6, 'state': 'closed'}, {**seen, 'state': 'closed', 'merged': True}):
             self.illegal("UPDATE effects SET status='refused',proof_json=?", _json(proof))
         self.refused('merge_sent', work.drop, key, version=self.get(key).version, why='No')
+        sent_at = self.sql('SELECT updated_at FROM effects')[0][0]
+        for early in ({}, dict(read_at=sent_at + 599)):
+            self.assertFalse(self.do(work.retire_merge, effect, **seen, **early))
+        for proof in ({**seen, 'sent_at': sent_at, 'read_at': sent_at + 599}, {**seen, 'sent_at': sent_at - 600, 'read_at': sent_at},
+                      {**seen, 'merged': True, 'sent_at': sent_at, 'read_at': sent_at + 600}):
+            self.illegal("UPDATE effects SET status='refused',proof_json=?", _json(proof))
         self.assertTrue(self.do(work.retire_merge, effect, **{**seen, 'state': 'closed'}))
         self.assertEqual(self.sql("SELECT status,json_extract(proof_json,'$.state') FROM effects"), [('refused', 'closed')])
         self.illegal("UPDATE effects SET proof_json=NULL")
         self.illegal("UPDATE effects SET status='sent'")
         self.refused('merge_sent', work.claim_merge, effect, base_ref='main')
         self.merge_intent(key, 'merge:2')
+
+    def test_a_merge_that_never_came_is_retired_after_ten_minutes_and_still_known(self):
+        key = self.ready_to_merge()
+        effect = self.merge_intent(key, 'merge:1')
+        self.do(work.claim_merge, effect, base_ref='main')
+        sent_at = self.sql('SELECT updated_at FROM effects')[0][0]
+        seen = dict(pull_number=5, head_oid=oid('a'), state='open', merged=False)
+        self.assertTrue(self.do(work.retire_merge, effect, **seen, read_at=sent_at + 600))
+        proof = json.loads(self.sql('SELECT proof_json FROM effects')[0][0])
+        self.assertEqual(proof, {**seen, 'sent_at': sent_at, 'read_at': sent_at + 600})
+        self.refused('merge_sent', work.claim_merge, effect, base_ref='main')
+        self.assertTrue(self.do(work.claim_merge, self.merge_intent(key, 'merge:2'), base_ref='main'))
+        self.do(work.retire_merge, self.sql("SELECT id FROM effects WHERE key='merge:2'")[0][0], **seen,
+                read_at=self.sql("SELECT updated_at FROM effects WHERE key='merge:2'")[0][0] + 600)
+        self.assertTrue(self.merge(key, 'Bot'))  # It came after all.
 
     def test_a_merge_of_another_head_ends_the_wait_for_ours(self):
         for state in ('sent', 'uncertain'):

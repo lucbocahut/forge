@@ -33,11 +33,8 @@ Use **Settings → Worker capacity** to inspect the configured capacity. When an
 
 ## Watching work
 
-Open **Activity** to see issue work and independent pull request reviews. A PR
-review appears even when Forge did not create the PR and no issue is assigned.
-Open its work record to see the current commit, Review and Audit progress,
-blockers, retry timing and previous attempts. Worker output loads when opened.
-GitHub's Forge check links to that same record.
+The board on the home page shows planned, building, checking, waiting and finished
+work. Each box opens its issue on GitHub.
 
 Queued or blocked work remains visible without a running container. If the PR
 merges or closes on GitHub, Forge stops obsolete work and keeps its history.

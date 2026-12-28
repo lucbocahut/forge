@@ -24,6 +24,8 @@ def unstarted(job, current, *, interrupted=False):
 
 
 def cleanup_unstarted_auxiliary(root, store):
+    if store.core:
+        return 0  # The new core has neither deployment nor triage workers.
     observed = schema.inspect(store)
     if observed['current_schema'] != observed['target_schema']:
         return 0

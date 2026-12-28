@@ -891,7 +891,7 @@ class ObservationContractTests(unittest.TestCase):
 
 
 # The selected-store service runs the pipeline cycle through this function.
-PIPELINE_CYCLE = 'forge.factory.sqlite_runtime.cycle'
+PIPELINE_CYCLE = 'forge.factory.old_service.cycle'
 
 
 class ServiceHookTests(unittest.TestCase):
@@ -927,7 +927,7 @@ class ServiceHookTests(unittest.TestCase):
         self.setup.save_runtime(runtime, active=False)
 
     def service(self):
-        from forge.setup_service import Service
+        from forge.factory.old_service import OldService as Service
         engine = {}
 
         class Runner:
@@ -998,7 +998,7 @@ class ServiceHookTests(unittest.TestCase):
 
     def test_unexpected_deployment_failure_still_ticks_discussions(self):
         service = self.activated()
-        with patch('forge.factory.discussions.Discussions') as discussions:
+        with patch('forge.factory.old_service.Discussions') as discussions:
             deployments = self.cycle(service, **{'return_value.tick.side_effect': TypeError('private details')})
         deployments.return_value.fail.assert_called_once_with('Deployment tick failed (TypeError); retry pending')
         discussions.return_value.tick.assert_called_once()
@@ -1008,12 +1008,12 @@ class ServiceHookTests(unittest.TestCase):
         self.cycle(service)
         self.assertGreater(service.next_cycle, time.monotonic())
         # The service builds its discussions per tick; the selected store serves its own.
-        with patch('forge.factory.discussions.Discussions') as discussions:
+        with patch('forge.factory.old_service.Discussions') as discussions:
             discussions.return_value.live.return_value = False
             service.next_discussion = 0
             service.tick()
             discussions.return_value.tick.assert_not_called()
-        with patch('forge.factory.discussions.Discussions') as discussions, patch(PIPELINE_CYCLE) as pipeline:
+        with patch('forge.factory.old_service.Discussions') as discussions, patch(PIPELINE_CYCLE) as pipeline:
             discussions.return_value.live.return_value = True
             service.next_discussion = 0
             service.tick()

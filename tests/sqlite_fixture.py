@@ -4,8 +4,15 @@ from pathlib import Path
 from forge.store.db import Store
 
 
-def selected_store(root, instance_id=None):
-    store = Store.create(root, instance_id)
+def old_store(root):
+    """The store of the old core where an installation keeps it: <root>/sqlite."""
+    root = Path(root).absolute()
+    (root / 'state').mkdir(mode=0o700, exist_ok=True)
+    return selected_store(root, directory=root / 'sqlite')
+
+
+def selected_store(root, instance_id=None, directory=None):
+    store = Store.create(directory or root, instance_id)
     with store.write() as db:
         db.executemany('INSERT INTO store_metadata VALUES(?,?)', [('runtime_root', str(root)), ('runtime_active', 'true')])
     marker = Path(root) / 'state/storage'

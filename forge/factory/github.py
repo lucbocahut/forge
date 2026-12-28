@@ -327,12 +327,19 @@ class GitHub:
 
     def ready_approves(self, item, issue, ready_label):
         """Verify that the current ready label approves this exact issue text."""
+        return self.ready_approval(item, issue, ready_label) is not None
+
+    def ready_approval(self, item, issue, ready_label, person=lambda actor: actor['__typename'] == 'User'):
+        """Who put the current ready label on this exact issue text, and when; None when nobody may have.
+
+        `person(actor)` decides whether GitHub's actor, with login and __typename, counts as one.
+        """
         from ..store.remote_time import RemoteTimestampError, instant
         if ready_label not in {row['name'] if isinstance(row, dict) else row for row in issue.get('labels', [])}:
-            return False
+            return None
         node_id = issue.get('node_id')
         if not isinstance(node_id, str) or not node_id:
-            return False
+            return None
         query = '''query IssueReadyApproval($id: ID!, $before: String) {
           node(id: $id) { ... on Issue {
             number title body lastEditedAt
@@ -340,7 +347,7 @@ class GitHub:
               pageInfo { hasPreviousPage startCursor }
               nodes {
                 __typename
-                ... on LabeledEvent { createdAt label { name } actor { __typename } }
+                ... on LabeledEvent { createdAt label { name } actor { __typename login } }
                 ... on UnlabeledEvent { label { name } }
               }
             }
@@ -352,30 +359,31 @@ class GitHub:
                 observed = self.graphql('controller', item, query, {'id': node_id, 'before': before})['node']
                 if (observed['number'], observed['title'], observed['body'] or '') != (
                         item['number'], issue['title'], issue.get('body') or ''):
-                    return False
+                    return None
                 edited = observed['lastEditedAt']
                 timeline = observed['timelineItems']
                 # Work backwards so a removal or title edit after approval wins.
                 for event in reversed(timeline['nodes']):
                     kind = event['__typename']
-                    if kind == 'RenamedTitleEvent':
-                        return False
                     if kind not in {'LabeledEvent', 'UnlabeledEvent'}:
-                        return False
+                        return None
                     if event['label']['name'] == ready_label:
                         # A Forge label write is separate from the revision-checked
                         # operator decision and could race with an edit.
-                        if kind != 'LabeledEvent' or event['actor']['__typename'] != 'User':
-                            return False
+                        if kind != 'LabeledEvent' or not person(event['actor']):
+                            return None
                         applied = instant(event['createdAt'])
-                        return edited is None or instant(edited) < applied
+                        if edited is not None and instant(edited) >= applied:
+                            return None
+                        return {'person': event['actor'].get('login'), 'at': applied.timestamp(),
+                                'edited_at': edited and instant(edited).timestamp()}
                 page = timeline['pageInfo']
                 if page['hasPreviousPage'] is not True or not page['startCursor'] or page['startCursor'] == before:
-                    return False
+                    return None
                 before = page['startCursor']
         except (KeyError, TypeError, RemoteTimestampError):
-            return False
-        return False
+            return None
+        return None
 
     def pulls(self, item):
         rows = self.pages('controller', item, '/pulls?state=open')
@@ -527,6 +535,8 @@ class GitHub:
         if not isinstance(database, Store):
             return None
         with database.read_snapshot() as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='review_pull_requests'").fetchone():
+                return None  # The Work core: the board links to the pull request, not the reverse.
             binding = db.execute('SELECT 1 FROM review_pull_requests WHERE repository_id=? AND pull_number=? LIMIT 1',
                                  (item.get('repo_id'), selected.get('pr'))).fetchone()
             if binding is None:

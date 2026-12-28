@@ -74,6 +74,33 @@ class PublicationArtifactTests(unittest.TestCase):
         with self.assertRaises(PublicationClaim) as error:self.output(objects=wrong)
         self.assertEqual(error.exception.code,'base_objects_mismatch')
 
+    def merged(self,other,**options):
+        """A commit on the base, merged with `other`, and exported as a worker would."""
+        self.git('merge','--quiet','--no-edit','--allow-unrelated-histories',other)
+        return self.output(**options)
+
+    def test_a_merge_of_an_unrelated_history_cannot_publish(self):
+        self.git('checkout','--quiet','--orphan','foreign');(self.repo/'foreign.txt').write_text('foreign\n')
+        self.git('add','.');self.git('commit','--quiet','-m','foreign root');self.git('commit','--quiet','--allow-empty','-m','foreign child')
+        self.git('checkout','--quiet','-b','work',self.base);(self.repo/'mine.txt').write_text('mine\n')
+        self.git('add','.');self.git('commit','--quiet','-m','mine')
+        with self.assertRaises(PublicationClaim) as error:self.merged('foreign')
+        self.assertEqual(error.exception.code,'base_ancestry_missing')
+
+    def test_an_input_from_before_the_newest_base_can_publish(self):
+        self.git('checkout','--quiet','-b','work');(self.repo/'mine.txt').write_text('mine\n')
+        self.git('add','.');self.git('commit','--quiet','-m','input');given=self.git('rev-parse','HEAD').strip()
+        self.git('checkout','--quiet','-b','newer',self.base);(self.repo/'other.txt').write_text('other\n')
+        self.git('add','.');self.git('commit','--quiet','-m','newer base');newer=self.git('rev-parse','HEAD').strip()
+        self.git('checkout','--quiet','work');self.git('merge','--quiet','--no-edit','newer');head=self.git('rev-parse','HEAD').strip()
+        self.git('push','--quiet',str(self.snapshot),given+':refs/heads/given',newer+':refs/heads/newer')
+        source=create(repository_id=1,canonical_repository='owner/repo',base_oid=newer,input_oids=[given],
+            manifest={'base_oid':newer},dependency_policy_digest='1'*64,notes={})
+        bundle=self.root/'output.bundle';self.git('bundle','create',str(bundle),'HEAD','^'+newer,'^'+given)
+        objects=BaseObjects(1,digest(source),'sha1',(newer,given),self.snapshot)
+        output=inspect_output(bundle.read_bytes(),head,source,objects)
+        self.assertEqual([change.path for change in output.changes],['mine.txt'])
+
     def test_missing_assigned_input_cannot_publish(self):
         source={**self.source,'input_oids':['c'*40]}
         objects=BaseObjects(1,digest(source),'sha1',(self.base,'c'*40),self.snapshot)
