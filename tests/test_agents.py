@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from forge.agents import build, capabilities, files, forms, prove
+from forge.agents import build, capabilities, files, forms, prove, trial
 
 EXAMPLES = Path(files.__file__).parent / 'examples'
 KNOWN = (*build.ORDER, *capabilities.CONNECTED)
@@ -205,6 +205,38 @@ class Forms(unittest.TestCase):
         live = self.answer('live', {'commit': 'a' * 40, 'where': 'the site', 'how_checked': 'asked for its version'})
         self.assertTrue(forms.check('deployer', json.dumps(live), commit='a' * 40))
         self.refused('deployer', live, commit='b' * 40)
+
+
+class Trial(unittest.TestCase):
+    ANSWER = {'outcome': 'failed', 'summary': 'Something else is live.', 'missing': [], 'why': 'Another commit answers.', 'live': None}
+
+    def ask(self, program, answer, case='old'):
+        seen = []
+
+        def run(argv, **more):
+            seen.append((argv, more))
+            if program == 'claude':
+                return result(0, json.dumps({'structured_output': answer, 'usage': {'input_tokens': 5, 'cache_read_input_tokens': 2, 'output_tokens': 3}}))
+            return result(0, 'a warning\n' + '\n'.join(map(json.dumps, (
+                {'type': 'item.completed', 'item': {'type': 'agent_message', 'text': json.dumps(answer)}},
+                {'type': 'turn.completed', 'usage': {'input_tokens': 7, 'cached_input_tokens': 2, 'output_tokens': 3}}))))
+        return trial.ask(program, 'small', case, run), seen[0]
+
+    def test_a_fake_model_fills_in_the_form(self):
+        for program in ('claude', 'codex'):
+            found, (argv, more) = self.ask(program, self.ANSWER)
+            self.assertEqual((found['form'], found['right'], found['tokens']), (True, True, (5, 2, 3)))
+            self.assertIn('small', argv)
+            self.assertNotEqual(Path(more['cwd']).resolve(), Path.cwd())
+            self.assertEqual(json.loads(more['input'])['commit'], trial.COMMIT)
+
+    def test_a_wrong_form_and_a_wrong_answer_are_told_apart(self):
+        found, _ = self.ask('codex', {**self.ANSWER, 'why': None})
+        self.assertEqual((found['form'], found['right']), (False, False))
+        said = {'outcome': 'done', 'summary': 'Live.', 'missing': [], 'why': None,
+                'live': {'commit': trial.COMMIT, 'where': 'the site', 'how_checked': 'not at all'}}
+        found, _ = self.ask('claude', said)
+        self.assertEqual((found['form'], found['right']), (True, False))
 
 
 if __name__ == '__main__':
