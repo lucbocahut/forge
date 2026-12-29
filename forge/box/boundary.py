@@ -70,6 +70,30 @@ class Boundary:
     def labels(self, fence, given):
         return {'forge.box': self.name, 'forge.fence': fence, 'forge.given': given}
 
+    def closed(self, program):
+        """The filters every agent runs under."""
+        out = []
+        if self.apparmor:
+            out += ['--security-opt', 'apparmor=' + self.apparmor, '--security-opt', 'systempaths=unconfined']
+        elif program:
+            raise Refused("a model program needs the host's AppArmor profile, or its own sandbox does not work")
+        return out + (['--security-opt', f'seccomp={self.seccomp}'] if self.seccomp else [])
+
+    def gateway(self, base, net, labels, image, program, packages):
+        self.outside()
+        command = ['-I', '/opt/forge/gateway.py', *(['--provider', program] if program else []), *([] if packages else ['--no-registry']),
+                   *(['--registry-socket', '/packages/registry.sock'] if packages and self.packages else [])]
+        self.helper(base + '-gateway', networks=[net, self.uplink], labels=labels, image=image, command=command, memory_mb=GATEWAY_MB, processes=64,
+                    mounts=[('bind', str(self.packages), '/packages', False)] if packages and self.packages else [],
+                    aliases=['forge-egress', *(['forge-registry'] if packages else [])])
+
+    def answers(self, base):
+        for _ in range(50):
+            if b'ready' in self.docker(['logs', '--tail', '1', base + '-gateway']):
+                return
+            time.sleep(.1)
+        raise Unclear('the gateway does not answer')
+
     @staticmethod
     def same(value, labels, kind):
         actual = (value.get('Config', {}) if kind == 'container' else value).get('Labels') or {}
@@ -174,31 +198,15 @@ class Boundary:
                     memory_mb=KEEPER_MB, processes=16)
         packages = settings['network'] == 'packages'
         if program or packages:
-            self.outside()
-            command = ['-I', '/opt/forge/gateway.py', *(['--provider', program] if program else []), *([] if packages else ['--no-registry']),
-                       *(['--registry-socket', '/packages/registry.sock'] if packages and self.packages else [])]
-            self.helper(base + '-gateway', networks=[net, self.uplink], labels=labels, image=image, command=command, memory_mb=GATEWAY_MB, processes=64,
-                        mounts=[('bind', str(self.packages), '/packages', False)] if packages and self.packages else [],
-                        aliases=['forge-egress', *(['forge-registry'] if packages else [])])
-        extra = ['--dns', '127.0.0.1', '--tmpfs', '/tmp:rw,nosuid,nodev,size=256m', '--workdir', '/work', '--env', 'HOME=/work/home']
-        if self.apparmor:
-            extra += ['--security-opt', 'apparmor=' + self.apparmor, '--security-opt', 'systempaths=unconfined']
-        elif program:
-            raise Refused("a model program needs the host's AppArmor profile, or its own sandbox does not work")
-        if self.seccomp:
-            extra += ['--security-opt', f'seccomp={self.seccomp}']
+            self.gateway(base, net, labels, image, program, packages)
+        extra = ['--dns', '127.0.0.1', '--tmpfs', '/tmp:rw,nosuid,nodev,size=256m', '--workdir', '/work', '--env', 'HOME=/work/home', *self.closed(program)]
         made = self.container(base + '-agent', labels, image=image, command=['-I', '/opt/forge/job.py'], networks=[net], init=True, user='1000:1000',
                               mounts=[('volume', work, '/work', True), ('bind', str(folder), '/run/forge-input', False)], memory_mb=memory,
                               processes=limits['processes'], processor=limits['processor'], extra=extra)
         if made['State']['Status'] != 'created':
             raise Unclear('it was started before')
         if program or packages:                                # it starts while the rest is made
-            for _ in range(50):
-                if b'ready' in self.docker(['logs', '--tail', '1', base + '-gateway']):
-                    break
-                time.sleep(.1)
-            else:
-                raise Unclear('the gateway does not answer')
+            self.answers(base)
 
     @staticmethod
     def environment(settings):
@@ -273,6 +281,41 @@ class Boundary:
                 return pack.extractfile(files[0]).read() if len(files) == 1 and files[0].isfile() and files[0].size <= limit else None
         except tarfile.TarError:
             return None
+
+    # ---- one short job of Forge itself, as closed off as an agent and without any code of a project
+
+    def errand(self, name, image=None, script=None, *, program=None, folder=None, inside=None, user=None, memory_mb=1024, seconds=100):
+        """Runs `script` with the image's own Python -> (exit code, what it said). `program`: whose service it may reach; without it, nothing.
+        `folder` is the one thing it can change that stays, seen as `inside`. One that a crash left behind is first let to its end;
+        without a script that is all."""
+        fence = 'errand:' + name
+        base, labels, agent = self.base(fence), self.labels(fence, name), self.agent(fence)
+        left = self.inspect('container', agent)
+        if left and left['State'].get('Running'):
+            self.docker(['wait', agent], timeout=seconds, check=False)
+        if not self.remove(fence):
+            raise Unclear('something of it is still there')
+        if script is None:
+            return None
+        self.qualify()
+        user = user or self.user                               # a folder of this host needs the user it belongs to
+        number, group = user.split(':')
+        try:
+            self.network(base + '-net', labels)
+            if program:
+                self.gateway(base, base + '-net', labels, image, program, False)
+                self.answers(base)
+            way = self.environment({'program': program, 'network': 'none'})
+            extra = ['--dns', '127.0.0.1', '--tmpfs', '/tmp:rw,nosuid,nodev,size=64m', '--tmpfs', f'/work:rw,nosuid,nodev,size=64m,mode=0700,uid={number},gid={group}',
+                     '--workdir', '/work', '--env', 'HOME=/work/home', *[x for k, v in way.items() for x in ('--env', f'{k}={v}')], *self.closed(True)]
+            self.container(agent, labels, image=image, command=['-I', '-c', script], networks=[base + '-net'], init=True, user=user,
+                           mounts=[('bind', str(folder), inside, True)] if folder else [], memory_mb=memory_mb, processes=256, processor=1, extra=extra)
+            self.docker(['start', agent], timeout=60)
+            ended = self.docker(['wait', agent], timeout=seconds, check=False)
+            said = self.docker(['logs', '--tail', '40', agent], check=False) or b''
+            return int(ended) if ended and ended.strip().isdigit() else None, said.decode(errors='replace')
+        finally:
+            self.remove(fence)
 
     # ---- removing
 

@@ -39,7 +39,7 @@ class World:
         self.runner = self.new_runner()
 
     def new_runner(self):
-        self.runner = Runner(self.root / 'runner', 'server', self.place, Source(self.root / 'source'), self.prepare, self.login,
+        self.runner = Runner(self.root / 'runner', 'server', self.place, Source(lambda name: self.root / 'source' / (name + '.git')), self.prepare, self.login,
                              boot=lambda: self.boot(), clock=lambda: time.time() + self.late)
         return self.runner
 
@@ -80,6 +80,8 @@ class World:
                     s['seen'] = True
         s = self.sessions.get(fact.get('fence'))
         if s and fact['kind'] == 'done' and s['state'] != 'gone':
+            if 'head' in fact.get('result', {}):                      # as whoever publishes it does
+                git(self.root / 'source/atlas.git', 'fetch', '-q', str(self.runner.result(fact['fence'])), f'refs/forge/kept/head:refs/heads/{fact["fence"]}')
             s.setdefault('done', fact)
             s['state'] = 'ended'
         if s and fact['kind'] == 'gone':

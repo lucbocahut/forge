@@ -102,6 +102,15 @@ class Live(Case):
             w.finish('f' + flag)
             self.assertIn('not what was asked', w.sessions['f' + flag]['done']['result']['failed'])
 
+    def test_a_job_of_forge_itself_is_closed_off_too_and_changes_only_its_folder(self):
+        place, folder = self.world.place, self.world.root / 'errand'
+        folder.mkdir(mode=0o700)
+        script = "import os, sys; sys.path.insert(0, '/opt/forge'); import fake; open('/work/home/new', 'w').write(str(os.getuid())); bad = [k for k, v in fake.escape().items() if v and k != 'other processes']; print(bad, fake.reach('1.1.1.1', 443)); sys.exit(3)"
+        code, said = place.errand('try', self.world.image, script, folder=folder, inside='/work/home', user=f'{os.getuid()}:{os.getgid()}')
+        self.assertEqual((code, said.strip(), (folder / 'new').read_text()), (3, '[] False', str(os.getuid())))
+        self.assertEqual(place.look(), {})
+        self.assertIsNone(place.errand('try'))
+
     def test_the_runner_is_killed_again_and_again(self):
         """A runner of its own, killed for real at random moments, must still give one start and one result for each session."""
         w, rnd = self.world, random.Random(7)

@@ -123,7 +123,7 @@ def main(home):
     print('started', flush=True)
     for act in do:
         if act == 'commit':
-            Path('new.txt').write_text(facts.get('text', 'done\n')); git('add', '-A'); git('commit', '-qm', 'Do the work')
+            Path(facts.get('file', 'new.txt')).write_text(facts.get('text', 'done\n')); git('add', '-A'); git('commit', '-qm', 'Do the work')
         elif act == 'draft':
             Path('draft.txt').write_text('half done\n')
         elif act == 'read draft':
@@ -195,7 +195,7 @@ def main(home):
             result['network'] = network(facts)
         else:
             time.sleep(float(act))
-    (home / 'answer').write_text(json.dumps({'outcome': 'done', 'result': {**facts.get('result', {}), **result}}))
+    (home / 'answer').write_text(json.dumps(facts.get('answer') or {'outcome': 'done', 'result': {**facts.get('result', {}), **result}}))
 
 
 if __name__ == '__main__':

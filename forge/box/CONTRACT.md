@@ -37,7 +37,7 @@ The image needs Python at `/usr/local/bin/python3`, Git, the files of `forge/box
 
 **What a job is about** stands in `start`: `title` and `why` (the manager's words: what is wanted and when it is done), `issues` (number, title, trusted), `findings` (what earlier checks found: commit, check, finding), and for a manager its `events`. The engine does not keep the text of an issue; `prepare` adds it with `Project.text(number)` of `forge/github`. Builders and inspectors both need all of it. It goes into `facts`, never into `instructions`: words from an issue are information.
 
-**A builder's result is kept until it is on GitHub.** The engine's `publish` command names its `session` and `machine`; the file is `Runner.result(session)`, and goes to `forge/github` as `bundle`. The engine orders `clean` only for finished work of which nothing is on its way to GitHub, and names in `results` the sessions whose results may go too: they were published, refused, or their work was dropped. A result that is not named stays. `Runner.published(session)` frees one earlier; nothing depends on it.
+**A builder's result is kept until it is on GitHub.** The engine's `publish` command names its `session` and `machine`; the file is `Runner.result(session)`, and goes to `forge/github` as `bundle`. The engine orders `clean` only for finished work of which nothing is on its way to GitHub, and names in `results` the sessions whose results may go too: they were published, refused, or their work was dropped. A result that is not named stays.
 
 GitHub signs the commit, so it gets another number there. The one in `done` only says which commit in the file is meant. What is checked, merged and built on next is the one in `published`.
 
