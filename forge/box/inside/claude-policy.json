@@ -1,0 +1,78 @@
+{
+  "disableAllHooks": true,
+  "allowManagedHooksOnly": true,
+  "allowManagedPermissionRulesOnly": true,
+  "allowManagedMcpServersOnly": true,
+  "allowedMcpServers": [],
+  "strictKnownMarketplaces": [],
+  "disableClaudeAiConnectors": true,
+  "permissions": {
+    "defaultMode": "acceptEdits",
+    "disableBypassPermissionsMode": "disable",
+    "blockReadsOutsideWorkingDirectories": true,
+    "allow": [
+      "Bash",
+      "Read(//work/repository/**)",
+      "Edit(//work/repository/**)"
+    ],
+    "deny": [
+      "Read(//work/home/**)",
+      "Read(//proc/**)",
+      "Read(//work/credentials.json)",
+      "Edit(//work/home/**)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "autoAllowBashIfSandboxed": true,
+    "allowUnsandboxedCommands": false,
+    "enableWeakerNestedSandbox": false,
+    "excludedCommands": [],
+    "filesystem": {
+      "disabled": false,
+      "allowWrite": [
+        "/work/repository"
+      ],
+      "denyWrite": [
+        "/work/home"
+      ],
+      "denyRead": [
+        "/work/home",
+        "/work/credentials.json"
+      ]
+    },
+    "network": {
+      "allowManagedDomainsOnly": true,
+      "allowedDomains": [
+        "github.com",
+        "api.github.com",
+        "*.githubusercontent.com",
+        "registry.npmjs.org",
+        "pypi.org",
+        "files.pythonhosted.org"
+      ],
+      "allowAllUnixSockets": true
+    },
+    "credentials": {
+      "envVars": [
+        {
+          "name": "ANTHROPIC_API_KEY",
+          "mode": "deny"
+        },
+        {
+          "name": "CLAUDE_CODE_OAUTH_TOKEN",
+          "mode": "deny"
+        },
+        {
+          "name": "FORGE_PROBE_SECRET",
+          "mode": "deny"
+        },
+        {
+          "name": "ANTHROPIC_AUTH_TOKEN",
+          "mode": "deny"
+        }
+      ]
+    }
+  }
+}
