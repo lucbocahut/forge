@@ -95,27 +95,45 @@ elif [ -z "$old" ]; then
     ln -sfn "$new" "$program/current"
     say "Version $version is installed. Nothing runs yet."
 else
-    copy=''
+    command=/usr/local/bin/$name copy=''
+    runs() {                                                   # starts what is there now, and waits until it runs well
+        local since; since=$(date +%s)
+        systemctl reset-failed "$name.service" 2>/dev/null || true         # starts of another version do not count against this one
+        systemctl start "$name.service" || return 1
+        for _ in $(seq 45); do sleep 2; if "$command" alive "$since"; then return 0; fi; done
+        return 1
+    }
+    # First it ends, so that nothing is written after the copy. The agents' containers go on.
+    if [ "$ran" = active ]; then systemctl stop "$name.service"; fi
     if [ -e "$data/engine.sqlite" ]; then
         say 'A copy first'
-        copy=$("/usr/local/bin/$name" backup --note "before $version" | tail -1)
+        copy=$("$command" backup --note "before $version" | tail -1) && [ -s "$copy/data/engine.sqlite" ] || {
+            echo 'No copy could be made, so nothing is changed.'
+            if [ "$ran" = active ]; then systemctl start "$name.service"; fi
+            exit 1
+        }
     fi
-    [ "$ran" = active ] && systemctl stop "$name.service"
     ln -sfn "$new" "$program/current"
     good=yes
-    if [ -n "$copy" ] && ! "/usr/local/bin/$name" fits; then good=no; fi
-    if [ $good = yes ] && [ "$ran" = active ]; then
-        since=$(date +%s)
-        systemctl start "$name.service"
-        good=no
-        for _ in $(seq 45); do sleep 2; if "/usr/local/bin/$name" alive "$since"; then good=yes; break; fi; done
-    fi
+    if [ -n "$copy" ] && ! "$command" fits; then good=no; fi
+    if [ $good = yes ] && [ "$ran" = active ]; then runs || good=no; fi
     if [ $good = no ]; then
         say "Version $version does not work here. Going back."
         systemctl stop "$name.service" || true
         ln -sfn "$old" "$program/current"
-        if [ -n "$copy" ]; then "/usr/local/bin/$name" restore "$copy" --keep-switch; fi
-        if [ "$ran" = active ]; then systemctl start "$name.service"; fi
+        # All that was written meanwhile stays, when the earlier version can read it: as it is, or in its earlier form.
+        if [ -n "$copy" ] && ! "$command" fits >/dev/null; then
+            ln -sfn "$new" "$program/current"
+            "$command" unform "$copy" || true
+            ln -sfn "$old" "$program/current"
+        fi
+        if [ -n "$copy" ] && ! "$command" fits; then good=copy; fi
+        if [ $good = no ] && [ "$ran" = active ] && ! runs; then good=copy; systemctl stop "$name.service" || true; fi
+        if [ $good = copy ] && [ -n "$copy" ]; then
+            say 'The copy from before the update takes the place of what is there now.'
+            "$command" restore "$copy" --keep-switch
+            if [ "$ran" = active ]; then runs || echo "It does not run. See: journalctl -u $name"; fi
+        fi
         exit 1
     fi
     say "Version $version took the place of $(basename "$old")."

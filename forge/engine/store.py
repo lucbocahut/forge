@@ -9,10 +9,32 @@ import sqlite3
 STEPS = (
     'ALTER TABLE machine ADD COLUMN power TEXT',
 )
+# The way back from each step, for an update that fails after it: the earlier version then goes on with everything that was written since.
+BACK = (
+    'ALTER TABLE machine DROP COLUMN power',
+)
 
 
 class Newer(Exception):
     """A later version of Forge made or changed this store."""
+
+
+def back(path, steps):
+    """Give a store the form it had after so many steps, in one transaction. No program may be using it."""
+    db = sqlite3.connect(path, isolation_level=None)
+    try:
+        db.execute('BEGIN IMMEDIATE')
+        had = db.execute('PRAGMA user_version').fetchone()[0]
+        if not 0 <= steps <= had <= len(BACK):
+            raise Newer(f'There is no way back from step {had} to step {steps}.')
+        for step in reversed(BACK[steps:had]):
+            db.execute(step)
+        if db.execute('PRAGMA foreign_key_check').fetchone() or db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+            raise sqlite3.DatabaseError('the store is not whole')
+        db.execute(f'PRAGMA user_version = {steps}')
+        db.execute('COMMIT')
+    finally:
+        db.close()                             # what was not committed never happened
 
 
 class Store:

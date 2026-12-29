@@ -1,5 +1,7 @@
 """Forge on a server: one program, and the commands for the person who looks after it. See docs/service.md."""
 import argparse
+from contextlib import closing, contextmanager
+import fcntl
 import json
 import logging
 import os
@@ -14,7 +16,7 @@ import threading
 import time
 
 from forge.engine import Engine, Store
-from forge.engine.store import Newer
+from forge.engine.store import Newer, back
 from forge.github.store import Store as Remembered
 from forge.web.door import MINUTES, Door
 
@@ -147,6 +149,12 @@ class Command:
         print('\n'.join(['This version cannot read:', *old]) if old else 'This version can go on with what is here.')
         return bool(old)
 
+    def unform(self, args):
+        """For the installer: give the store the form that it has in this copy, and keep all that was written since."""
+        with self.alone(), closing(sqlite3.connect(f'{(Path(args.copy) / "data/engine.sqlite").as_uri()}?mode=ro', uri=True)) as copy:
+            back(self.store, copy.execute('PRAGMA user_version').fetchone()[0])
+        print('The store has its earlier form again. Nothing in it was lost.')
+
     def alive(self, args):
         """For the installer: did the program begin after this moment, and does it run well?"""
         try:
@@ -230,13 +238,17 @@ class Command:
     def backup(self, args):
         print(backup.make(self.settings, self.path, args.folder or self.settings.root / 'backups', args.note))
 
-    def restore(self, args):
-        import fcntl
+    @contextmanager
+    def alone(self):
         with open(self.settings.root / 'forge.lock', 'a') as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 raise SystemExit('Forge is running. End the program first.') from None
+            yield
+
+    def restore(self, args):
+        with self.alone():
             aside = backup.back(self.settings, args.folder, stop=not args.keep_switch)
             print('Done.' + ('' if args.keep_switch else ' New work is stopped.'), 'What was there is kept in', aside)
 
@@ -257,6 +269,7 @@ def main():
     r = do.add_parser('restore', help='go back to a copy')
     r.add_argument('folder'), r.add_argument('--keep-switch', action='store_true', help='only right after an update')
     do.add_parser('fits', help='for the installer')
+    do.add_parser('unform', help='for the installer').add_argument('copy')
     do.add_parser('alive', help='for the installer').add_argument('since', type=float)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format='%(name)s: %(message)s')
