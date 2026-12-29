@@ -12,7 +12,6 @@ final class Phone: XCTestCase {
 
     let given = ProcessInfo.processInfo.environment
     var app: XCUIApplication!, scale = 1.0, dark = false, large = false, screen = CGSize.zero
-    let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 
     override func setUp() { continueAfterFailure = true }
 
@@ -73,25 +72,27 @@ final class Phone: XCTestCase {
             guard app.keyboards.firstMatch.exists else { throw Wrong(why: "No field is ready for typing. Tap one first.") }
             app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 60))
         case "restart": begin()
-        case "dark": try style(a.on ?? false)
+        case "dark": try goDark()
         case "large_text": large = a.on ?? false; begin()
         default: throw Wrong(why: "There is no such action.")
         }
     }
 
-    /// XCUITest's own switch does nothing in a simulator. look.py does it, and says what the simulator then reports: never claim a dark screen that is light.
-    func style(_ on: Bool) throws {
-        let file = given["FORGE_KEY_FILE"] ?? "", want = on ? "dark" : "light"
-        try? FileManager.default.removeItem(atPath: file + ".done")
-        try? want.write(toFile: file + ".wish", atomically: true, encoding: .utf8)
-        for _ in 0..<200 {
-            Thread.sleep(forTimeInterval: 0.1)
-            guard let said = try? String(contentsOfFile: file + ".done", encoding: .utf8) else { continue }
-            if said != want { break }
-            dark = on
-            return Thread.sleep(forTimeInterval: 1)                          // the app draws itself anew
+    /// Only once and only to dark: every further switch can leave the screen as it was, while the simulator reports the new style.
+    /// XCUITest's own switch is no better, so look.py does it.
+    func goDark() throws {
+        if dark { return }
+        let file = given["FORGE_KEY_FILE"] ?? "", before = XCUIScreen.main.screenshot().pngRepresentation
+        try? "dark".write(toFile: file + ".wish", atomically: true, encoding: .utf8)
+        dark = true
+        var last = before
+        for _ in 0..<40 {                                                    // until it has changed and stands still
+            Thread.sleep(forTimeInterval: 0.25)
+            let now = XCUIScreen.main.screenshot().pngRepresentation
+            if now != before, now == last { return }
+            last = now
         }
-        throw Wrong(why: "Dark mode could not be switched.")
+        throw Wrong(why: last == before ? "The picture did not change: this screen ignores dark mode, or the switch did not work. Do not judge dark mode from it." : "The screen keeps moving.")
     }
 
     func begin() {
@@ -106,12 +107,11 @@ final class Phone: XCTestCase {
         if app.state != .runningForeground { throw Wrong(why: "The app is not in front (it closed, crashed or opened another one). Start it again.") }
     }
 
-    /// A place in the picture. Taps stay on the app, or on a question of the system above it.
+    /// A place in the picture. (The system itself is never asked: in an account without a screen that takes a minute.)
     func point(_ x: Double?, _ y: Double?) throws -> XCUICoordinate {
         try inFront()
         guard let x, let y, x.isFinite, y.isFinite, x >= 0, y >= 0, x / scale < screen.width, y / scale < screen.height else { throw Wrong(why: "This place is not on the screen.") }
-        let top = springboard.alerts.firstMatch.exists ? springboard : app!
-        return top.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x / scale, dy: y / scale))
+        return app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x / scale, dy: y / scale))
     }
 
     // ---- what is on the screen
@@ -126,7 +126,6 @@ final class Phone: XCTestCase {
         let picture = UIGraphicsImageRenderer(size: size, format: form).jpegData(withCompressionQuality: 0.8) { _ in shot.draw(in: CGRect(origin: .zero, size: size)) }
         var things: [[String: Any]] = []
         let front = app.state == .runningForeground
-        if springboard.alerts.firstMatch.exists, let tree = try? springboard.alerts.firstMatch.snapshot() { list(tree, &things) }
         if front, let tree = try? app.snapshot() { list(tree, &things) }
         return ["picture": picture.base64EncodedString(), "width": size.width, "height": size.height, "things": things, "front": front, "dark": dark, "large_text": large]
     }

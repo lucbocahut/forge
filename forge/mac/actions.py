@@ -11,7 +11,7 @@ ACTIONS = {            # name: its fields and their type. `x` and `y` are places
     'tap': {'x': PLACE, 'y': PLACE}, 'hold': {'x': PLACE, 'y': PLACE},
     'swipe': {'x': PLACE, 'y': PLACE, 'tox': PLACE, 'toy': PLACE},
     'type': {'text': str},
-    'dark': {'on': YES}, 'large_text': {'on': YES},
+    'dark': {}, 'large_text': {'on': YES},
 }
 LONGEST_TEXT, THINGS, WORDS, PICTURE = 500, 300, 200, 3 * 1024 * 1024
 SIDE = 4096

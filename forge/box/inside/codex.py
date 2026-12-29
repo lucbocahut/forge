@@ -9,7 +9,7 @@ PUBLIC = ('NO_PROXY', 'no_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'npm_config_regis
 # Codex runs its tools from small scripts and does not list these ones there by itself.
 PHONE = '''
 
-The tools of `phone` are in `exec`: `tools.mcp__phone__look({})`, `tap({x, y})`, `hold({x, y})`, `swipe({x, y, tox, toy})`, `type({text})`, `erase({})`, `back({})`, `restart({})`, `dark({on})`, `large_text({on})`, all with the same beginning `mcp__phone__`. You see the picture only when you pass it on:
+The tools of `phone` are in `exec`: `tools.mcp__phone__look({})`, `tap({x, y})`, `hold({x, y})`, `swipe({x, y, tox, toy})`, `type({text})`, `erase({})`, `back({})`, `restart({})`, `dark({})`, `large_text({on})`, all with the same beginning `mcp__phone__`. You see the picture only when you pass it on:
 const r = await tools.mcp__phone__look({}); for (const c of r.content) c.type === "image" ? image(c) : text(c.text)'''
 
 
