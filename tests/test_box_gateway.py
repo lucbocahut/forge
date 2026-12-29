@@ -118,6 +118,39 @@ class GatewayTests(unittest.TestCase):
         html=gateway.metadata(b'<a href="https://files.pythonhosted.org/a.whl#sha256=abc">a</a>','text/html')
         self.assertIn(b'http://forge-registry:8081/files.pythonhosted.org/a.whl#sha256=abc',html)
 
+    def test_the_packages_of_rust_are_only_for_an_image_with_rust(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(gateway.registries(Path(folder)), gateway.REGISTRIES)
+            Path(folder, 'evil.example').touch()
+            self.assertEqual(gateway.registries(Path(folder)), gateway.REGISTRIES)
+            Path(folder, 'rust').touch()
+            allowed = gateway.registries(Path(folder))
+        self.assertEqual(allowed - gateway.REGISTRIES, {'index.crates.io', 'static.crates.io'})
+        asked = (b'/index.crates.io/config.json', b'/static.crates.io/crates/itoa/1.0.11/download')
+        with patch.object(gateway, 'connect_public') as connect:
+            for path in asked:
+                self.assertIn(b'403 Forbidden', self.request('registry', b'GET ' + path + b' HTTP/1.1\r\n\r\n'))
+            with patch.object(gateway, 'REGISTRIES', allowed):
+                for path in (b'/crates.io/api/v1/crates', b'/github.com/rust-lang/crates.io-index', b'/static.rust-lang.org/dist/a', b'/static.crates.io:443/a',
+                             b'/static.crates.io.evil.test/a', b'/1.1.1.1/a', b'/127.0.0.1/a', b'/169.254.169.254/a'):
+                    with self.subTest(path=path):
+                        self.assertIn(b'403 Forbidden', self.request('registry', b'GET ' + path + b' HTTP/1.1\r\n\r\n'))
+                for method in (b'PUT', b'POST', b'DELETE', b'CONNECT'):
+                    self.assertIn(b'403 Forbidden', self.request('registry', method + b' ' + asked[1] + b' HTTP/1.1\r\n\r\n'))
+                self.assertIn(b'403 Forbidden', self.request('registry', b'GET ' + asked[1] + b' HTTP/1.1\r\nContent-Length: 4\r\n\r\n'))
+                self.assertIn(b'403 Forbidden', self.request('provider', b'CONNECT static.crates.io:443 HTTP/1.1\r\n\r\n'))
+            connect.assert_not_called()
+
+    def test_the_index_of_rust_points_back_here_and_a_redirect_elsewhere_is_refused(self):
+        body = b'{"dl":"https://static.crates.io/crates","api":"https://crates.io"}'
+        answer = self.upstream(b'HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\r\n' + body)
+        away = self.upstream(b'HTTP/1.1 302 Found\r\nLocation: https://elsewhere.example/a.crate\r\nContent-Length: 0\r\n\r\n')
+        with patch.object(gateway, 'REGISTRIES', gateway.REGISTRIES | gateway.MORE['rust']), patch.object(gateway, 'PublicHTTPS', side_effect=[answer, away]):
+            self.assertIn(b'{"dl":"http://forge-registry:8081/static.crates.io/crates","api":"https://crates.io"}',
+                          self.request('registry', b'GET /index.crates.io/config.json HTTP/1.1\r\n\r\n'))
+            result = self.request('registry', b'GET /static.crates.io/crates/a/1.0.0/download HTTP/1.1\r\n\r\n')
+        self.assertIn(b'403 Forbidden', result); self.assertNotIn(b'elsewhere', result)
+
     def test_public_resolution_checks_every_address(self):
         address=lambda ip:(socket.AF_INET,socket.SOCK_STREAM,6,'',(ip,443))
         self.assertEqual(gateway.destinations('api.openai.com',lambda *a,**k:[address('8.8.8.8')])[0][4][0],'8.8.8.8')

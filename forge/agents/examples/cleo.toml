@@ -1,5 +1,5 @@
 name = "cleo"
 kind = "builder"
 model = "codex"
-needs = ["web", "browser"]
+needs = ["web", "browser", "rust"]
 memory = 4

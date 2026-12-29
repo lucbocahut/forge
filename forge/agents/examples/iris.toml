@@ -3,5 +3,5 @@ name = "iris"
 kind = "inspector"
 looks_at = "code"
 model = "claude"
-needs = ["web"]
+needs = ["web", "rust"]
 memory = 2

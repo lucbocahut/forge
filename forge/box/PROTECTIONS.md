@@ -4,7 +4,7 @@
 - No way to the container program, to files of the host or to another project. One work folder and one read-only package are all that is mounted.
 - No rights (`cap-drop ALL`, `no-new-privileges`), user 1000, read-only system, own process, IPC and network spaces, the AppArmor profile and the system-call filter.
 - Limits for memory (no swap), processor, processes, work folder and log.
-- A network without a way out. Only the gateway has one: to the hosts of the model on port 443, checked against the name in the TLS greeting, and read-only to four package registries. Private and local addresses are refused, also when a public name points to them.
+- A network without a way out. Only the gateway has one: to the hosts of the model on port 443, checked against the name in the TLS greeting, and read-only to four package registries, and to the two of Rust when the image has Rust. Private and local addresses are refused, also when a public name points to them.
 - Names follow from the session, every part carries its label, and what is found is compared with what was asked. Everything is looked at before anything is removed.
 - The model program's own sandbox hides the login and the report from every command it runs. Its policy belongs to the image. Without the AppArmor profile no model program starts.
 - The login is handed over last, is never in a command, setting or image, and is removed from what is kept. Work that contains it is refused.

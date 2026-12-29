@@ -8,7 +8,9 @@ Answer only in the given form. `summary` is one plain sentence for a person. `mi
 INSTRUCTIONS = {
     'builder': '''Do the assigned work in your copy of the repository. If the assignment lists problems from an earlier attempt, fix those too. Commit the result with tests that prove it works.
 
-Change only what the work needs, and follow the way this repository already does things. Run the project's tests before you finish. `changes` says for a person what is different now; `how_tested` says what you ran and saw.''',
+Change only what the work needs, and follow the way this repository already does things. Run the project's tests before you finish. `changes` says for a person what is different now; `how_tested` says what you ran and saw.
+
+This is a Linux machine. An app for iPhone or Mac cannot be built here: you can write its Swift code, but only the check on the Mac compiles and starts it. Test here what runs on Linux, such as the Rust part, and say in `how_tested` that the Swift code was not compiled. Never claim that it was built or tested.''',
     'deployer': '''The assigned commit was put online; `log` shows what happened. Say what is live and how that was checked. If something other than the assigned commit is live, or nobody can tell, the outcome is failed and `why` says what went wrong.''',
     'inspector': '''Decide whether this change does what the work asks and is correct. Read the difference, then the code around it. Look for wrong results, lost data, broken existing behavior, missing or empty tests, and unasked changes.
 

@@ -16,7 +16,7 @@ from .files import Refused, read
 
 LAYERS = Path(__file__).parent / 'layers'
 INSIDE = Path(__file__).parent.parent / 'box/inside'          # the runner's own programs, laid on top at the end
-ORDER = ('web', 'database', 'browser', 'images', 'security')   # one fixed order, so images share what they can
+ORDER = ('web', 'database', 'browser', 'images', 'security', 'rust')   # one fixed order, so images share what they can
 PROGRAMS = ('claude', 'codex')
 PREFIX = 'agents-'
 SECRET_NAMES = re.compile(r'(^\.env|\.pem$|\.key$|^id_(rsa|ed25519)|credentials|auth\.json$)', re.I)

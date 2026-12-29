@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -132,6 +133,23 @@ class Images(unittest.TestCase):
                     self.assertRegex(line, r'@sha256:[0-9a-f]{64}')
                 if 'npm install' in line:
                     self.assertRegex(line, r'--global \S+@\d+\.\d+\.\d+')
+
+    def test_another_version_of_rust_is_named_and_never_fetched(self):
+        with tempfile.TemporaryDirectory() as folder:
+            place = Path(folder).resolve()
+            (place / 'version').write_text('1.99.1\n')
+            program = (Path(files.__file__).parent / 'layers/rust/cargo.py').read_text().replace('/usr/local/rust', folder)
+            (place / 'bin').mkdir()
+            (place / 'bin/cargo').write_text('#!/bin/sh\necho "real cargo $* in ${CARGO_HOME##*/}"\n')
+            (place / 'bin/cargo').chmod(0o755)
+            (place / 'cargo.py').write_text(program.replace('/opt/forge/cargo.toml', str(place / 'version')))
+            (place / 'Cargo.lock').touch()
+            for asked, fits in (('1.99.1', True), ('1.99', True), ('stable', True), ('1.99.2', False), ('1.100.0', False), ('nightly-2026-12-01', False)):
+                (place / 'rust-toolchain.toml').write_text(f'[toolchain]\nchannel = "{asked}"\ntargets = ["aarch64-apple-ios"]\n')
+                done = subprocess.run([sys.executable, '-I', str(place / 'cargo.py'), 'test'], cwd=place, capture_output=True, text=True, env={})
+                with self.subTest(asked=asked):
+                    self.assertEqual((done.returncode, done.stdout), (0, 'real cargo test in cargo-packages\n') if fits else (78, ''))
+                    self.assertEqual(f'Rust {asked} is missing' in done.stderr, not fits)
 
     def test_the_runner_gets_exactly_what_it_needs(self):
         self.assertEqual(build.start(self.agents['bolt'], 'sha256:1'), {
