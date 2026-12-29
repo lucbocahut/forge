@@ -182,8 +182,8 @@ class GitHubApp(unittest.TestCase):
             def do(self):
                 body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or 'null')
                 asked.append((self.path, body, self.headers['Authorization'].removeprefix('Bearer ')))
-                more = body and 'checks' in body['permissions']
-                raw = json.dumps({'id': 7} if not body else {} if more else {'token': f't{len(asked)}', 'expires_at': datetime.fromtimestamp(time.time() + HOUR, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}).encode()
+                more = body and 'statuses' in body['permissions']         # this App may not see those
+                raw = json.dumps({'id': 7, 'permissions': {'checks': 'write', 'actions': 'read', 'contents': 'write'}} if not body else {} if more else {'token': f't{len(asked)}', 'expires_at': datetime.fromtimestamp(time.time() + HOUR, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}).encode()
                 self.send_response(422 if more else 200); self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw)
             do_GET = do_POST = do
         server = HTTPServer(('127.0.0.1', 0), Hub)
@@ -191,8 +191,9 @@ class GitHubApp(unittest.TestCase):
         self.addCleanup(server.server_close), self.addCleanup(server.shutdown)
         app = App(12, root / 'key.pem', f'http://127.0.0.1:{server.server_port}')
         first = app.token('someone/thing')
-        self.assertEqual((first, app.token('someone/thing'), len(asked)), ('t3', 't3', 3))
-        self.assertEqual((asked[2][0], asked[2][1]['repositories']), ('/app/installations/7/access_tokens', ['thing']))
+        self.assertEqual((first, app.token('someone/thing'), len(asked)), ('t2', 't2', 2))
+        self.assertEqual((asked[1][0], asked[1][1]['repositories']), ('/app/installations/7/access_tokens', ['thing']))
+        self.assertEqual({k: asked[1][1]['permissions'].get(k) for k in ('contents', 'checks', 'actions', 'statuses')}, {'contents': 'write', 'checks': 'read', 'actions': 'read', 'statuses': None})
         self.assertNotEqual(app.token('someone/thing', fresh=True), first)
         head, body, signature = asked[0][2].split('.')
         (root / 'signature').write_bytes(base64.urlsafe_b64decode(signature + '=='))

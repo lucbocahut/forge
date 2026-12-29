@@ -17,7 +17,6 @@ import logging
 from pathlib import Path
 import subprocess
 import time
-from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from forge.box.package import leaves
@@ -254,14 +253,10 @@ class App:
         token, ends = self.tokens.get(repo, (None, 0))
         if token and not fresh and ends - self.clock() > 600:
             return token
-        installation = self.ask('GET', f'/repos/{repo}/installation')['id']
-        place, want = f'/app/installations/{installation}/access_tokens', {'repositories': [repo.split('/')[1]], 'permissions': {**self.NEEDS, **self.LIKES}}
-        try:
-            got = self.ask('POST', place, want)
-        except HTTPError as error:
-            if error.code != 422:
-                raise
-            got = self.ask('POST', place, {**want, 'permissions': self.NEEDS})      # the App was not given the others
+        there = self.ask('GET', f'/repos/{repo}/installation')
+        # Asking for one permission too many gets none at all, so only what the App was given.
+        likes = {name: how for name, how in self.LIKES.items() if name in there.get('permissions', {})}
+        got = self.ask('POST', f'/app/installations/{there["id"]}/access_tokens', {'repositories': [repo.split('/')[1]], 'permissions': {**self.NEEDS, **likes}})
         self.tokens[repo] = got['token'], datetime.fromisoformat(got['expires_at'].replace('Z', '+00:00')).timestamp()
         return got['token']
 
