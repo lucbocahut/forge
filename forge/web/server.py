@@ -1,10 +1,12 @@
 """A small web server for one person on this computer. It sends the newest picture and takes what the person decides.
 
-It listens on 127.0.0.1 only, answers only requests meant for that address, and takes decisions only from its own page.
+It listens on 127.0.0.1 only, answers only requests meant for that address or for the private one in front of it, and takes decisions only
+from its own page. With a `door` it knows only the devices that were signed in; without one it is for a person at this computer.
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import json
+from urllib.parse import parse_qs
 import queue
 import socketserver
 import sys
@@ -13,6 +15,7 @@ import time
 
 from forge.engine import Engine, Store
 
+from .door import device, key, page
 from .picture import take
 
 PAGE = Path(__file__).with_name('page')
@@ -142,23 +145,46 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-    def answer(self, code, body=b'', kind='text/plain; charset=utf-8'):
+    def answer(self, code, body=b'', kind='text/plain; charset=utf-8', **more):
         self.send_response(code)
-        for name, value in {**SAFE, 'Content-Type': kind, 'Content-Length': str(len(body))}.items():
+        for name, value in {**SAFE, 'Content-Type': kind, 'Content-Length': str(len(body)), **{k.replace('_', '-'): v for k, v in more.items()}}.items():
             self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
 
     def mine(self):
         """Another website may point its name at this address, or send a form here."""
-        names = {f'{h}:{self.server.server_port}' for h in ('127.0.0.1', 'localhost')}
-        origin = self.headers.get('Origin')
-        return self.headers.get('Host') in names and (origin is None or origin in {f'http://{n}' for n in names})
+        places = {f'http://{h}:{self.server.server_port}' for h in ('127.0.0.1', 'localhost')} | {self.server.address}
+        origin, host = self.headers.get('Origin'), self.headers.get('Host')
+        return bool(host) and host in {p.split('//')[-1] for p in places} and (origin is None or origin in places and origin.split('//')[-1] == host)
+
+    def welcome(self):
+        return self.server.door is None or self.server.door.knows(key(self.headers.get('Cookie')))
+
+    def enter(self, code=None):
+        """The page behind a link, and its button. Opening the link alone changes nothing, because programs that show a preview open it too."""
+        secure = "default-src 'none'; style-src 'self' 'unsafe-inline'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+        more = {'Content_Security_Policy': secure, 'Referrer_Policy': 'same-origin'}
+        if code is not None:
+            return self.answer(200, page('Sign in to Forge', 'This device can then see everything, answer questions, and stop and start Forge.', code), 'text/html; charset=utf-8', **more)
+        size = self.headers.get('Content-Length', '')
+        if not size.isdigit() or int(size) > 1000:
+            self.close_connection = True
+            return self.answer(400)
+        new = self.server.door.enter(parse_qs(self.rfile.read(int(size)).decode(errors='replace')).get('code', [''])[0], device(self.headers.get('User-Agent')))
+        if not new:
+            return self.answer(403, page('This link no longer works', 'It works once, for ten minutes. Make a new one on the server: forge device'), 'text/html; charset=utf-8', **more)
+        away = '; Secure' if self.headers.get('Origin', '').startswith('https:') else ''
+        self.answer(303, Location='/', Set_Cookie=f'forge={new}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax{away}')
 
     def do_GET(self):
         path = self.path.split('?')[0]
         if not self.mine():
             return self.answer(403)
+        if self.server.door and path.startswith('/in/'):
+            return self.enter(path[4:])
+        if not self.welcome() and path not in ('/style.css', '/nunito.woff2'):
+            return self.answer(401, page('This device is not signed in', 'Make a link for it on the server: forge device'), 'text/html; charset=utf-8', Content_Security_Policy="default-src 'none'; style-src 'self' 'unsafe-inline'; font-src 'self'")
         if path == '/events':
             return self.events()
         if path not in FILES:
@@ -176,7 +202,7 @@ class Handler(BaseHTTPRequestHandler):
         with host.changed:
             host.watching += 1
         try:
-            while not host.over:
+            while not host.over and self.welcome():
                 number, text = host.next(number)
                 self.wfile.write(f'data: {text}\n\n'.encode() if text else b': still here\n\n')
                 self.wfile.flush()
@@ -187,8 +213,10 @@ class Handler(BaseHTTPRequestHandler):
                 host.watching -= 1
 
     def do_POST(self):
+        if self.server.door and self.path == '/in' and self.mine() and self.headers.get('Origin'):
+            return self.enter()
         size = self.headers.get('Content-Length', '')
-        if not self.mine() or self.headers.get('Origin') is None or self.headers.get('Content-Type') != 'application/json' or not size.isdigit() or int(size) > 20000:
+        if not self.mine() or not self.welcome() or self.headers.get('Origin') is None or self.headers.get('Content-Type') != 'application/json' or not size.isdigit() or int(size) > 20000:
             self.close_connection = True
             return self.answer(403)
         body = self.rfile.read(int(size))
@@ -207,9 +235,10 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     daemon_threads, request_queue_size = True, 32
 
-    def __init__(self, host, port=0):
+    def __init__(self, host, port=0, door=None, address=None):
+        """`address`: where a phone finds these screens, such as https://forge.example.net, when something private passes them on."""
         super().__init__(('127.0.0.1', port), Handler)
-        self.host = host
+        self.host, self.door, self.address = host, door, address or f'http://127.0.0.1:{self.server_port}'
 
     def server_bind(self):
         socketserver.TCPServer.server_bind(self)       # the usual one also asks the network for this computer's name, which can take half a minute

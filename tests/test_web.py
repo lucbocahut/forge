@@ -8,6 +8,7 @@ import threading
 import unittest
 
 from forge.engine import Store
+from forge.web.door import Door
 from forge.machines.allocate import CODES
 from forge.web.picture import Picture, take
 from forge.web.server import FILES, PAGE, Live, Server, fact
@@ -201,6 +202,51 @@ class Wire(unittest.TestCase):
         for f in PAGE.iterdir():
             if f.suffix in ('.html', '.css', '.js'):
                 self.assertFalse(re.search(r'https?://(?!www\.w3\.org/2000/svg)', f.read_text()), f)
+
+    def guarded(self):
+        """The same screens behind a door, with a private address in front."""
+        self.door = Door(Path(self.enterContext(tempfile.TemporaryDirectory())) / 'devices.json')
+        self.host, self.server = Simulation(7, opens=500, playing=False), None
+        self.server = Server(self.host, door=self.door, address='https://forge.example.net')
+        self.host.start()
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.stop, self.server, self.host)
+
+    def enter(self, code, **more):
+        return self.ask('POST', '/in', 'code=' + code, **{'Host': 'forge.example.net', 'Origin': 'https://forge.example.net', 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'Mozilla (iPhone)', **more})
+
+    def test_a_device_gets_in_once_with_a_link(self):
+        self.guarded()
+        for path in ('/', '/events', '/app.js'):
+            self.assertEqual(self.ask('GET', path).status, 401)
+        self.assertEqual(self.act({'do': 'step'}).status, 403)
+        code = self.door.link()
+        self.assertIn(code, self.ask('GET', '/in/' + code, Host='forge.example.net').read().decode())
+        self.assertEqual(self.enter(code, Origin='https://evil.example').status, 403)
+        r = self.enter(code)                                   # opening the page has not used it up
+        cookie = r.headers['Set-Cookie']
+        self.assertEqual(r.status, 303)
+        for word in ('HttpOnly', 'SameSite=Lax', 'Secure'):
+            self.assertIn(word, cookie)
+        self.assertEqual(self.enter(code).status, 403)
+        key = cookie.split(';')[0]
+        self.assertEqual(self.ask('GET', '/', Host='forge.example.net', Cookie=key).status, 200)
+        self.assertEqual(self.act({'do': 'step'}, Host='forge.example.net', Origin='https://forge.example.net', Cookie=key).status, 200)
+        self.assertEqual(self.act({'do': 'step'}, Host='forge.example.net', Origin='https://evil.example', Cookie=key).status, 403)
+        self.assertNotIn(key.split('=')[1], self.door.path.read_text())
+        self.assertEqual(self.door.devices()[0]['name'], 'iPhone')
+        self.door.remove(self.door.devices()[0]['id'])
+        self.assertEqual(self.ask('GET', '/', Host='forge.example.net', Cookie=key).status, 401)
+
+    def test_a_link_and_a_forgotten_device_end(self):
+        self.guarded()
+        code, now = self.door.link(), self.door.clock
+        self.door.clock = lambda: now() + 601
+        self.assertIsNone(self.door.enter(code, 'x'))
+        key = self.door.enter(self.door.link(), 'x')
+        self.assertTrue(self.door.knows(key))
+        self.door.clock = lambda: now() + 181 * 86400
+        self.assertFalse(self.door.knows(key))
 
 
 class Real(unittest.TestCase):
