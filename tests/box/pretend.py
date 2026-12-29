@@ -58,16 +58,35 @@ class Pretend:
         Path(path).write_bytes(out)
         return True
 
+    def alive(self, name=''):
+        """The processes of one container, or of all: each has the folder of its container in its command."""
+        rows = subprocess.run(['ps', '-axww', '-o', 'pid=,stat=,command='], capture_output=True, text=True, check=True).stdout.splitlines()
+        where = str(self.folder / name.removesuffix('-agent'))
+        return [int(r.split()[0]) for r in rows if where in r and not r.split()[1].startswith('Z')]
+
+    def end(self, name):
+        """When the first program of a container ends, the kernel ends all the others in it. Here that has to be done by hand."""
+        child = self.children[name]
+        if child.poll() is None:
+            child.kill(); child.wait()
+        for pid in self.alive(name):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
     def close(self):
-        for child in self.children.values():
-            if child.poll() is None:
-                os.kill(child.pid, signal.SIGCONT)
-                child.kill()
-                child.wait()
+        for name in self.children:
+            self.end(name)
+        end = time.monotonic() + 5
+        while (left := self.alive()) and time.monotonic() < end:
+            time.sleep(.05)
+        assert not left, f'still running: {left}'
 
     def state(self, name):
         value, child = self.things['container'][name], self.children.get(name)
         if child and child.poll() is not None and value['State']['Status'] == 'running':
+            self.end(name)
             code = child.returncode
             value['State'] = {'Status': 'exited', 'Running': False, 'ExitCode': code if code >= 0 else 128 - code, 'OOMKilled': False}
         return value
@@ -117,9 +136,8 @@ class Pretend:
             self.things['container'][args[-1]]['NetworkSettings']['Networks'][args[-2]] = {}
             return b''
         if do == 'rm':
-            child = self.children.pop(args[-1], None)
-            if child and child.poll() is None:
-                os.kill(child.pid, signal.SIGCONT); child.kill(); child.wait()
+            if args[-1] in self.children:
+                self.end(args[-1]); del self.children[args[-1]]
             if things.pop(args[-1], None) and kind == 'volume':
                 shutil.rmtree(self.folder / args[-1])
             return b''
@@ -136,7 +154,7 @@ class Pretend:
             return b''
         if do == 'kill':
             if self.children.get(name) and self.children[name].poll() is None:
-                self.children[name].send_signal(signal.SIGTERM if '--signal' in args else signal.SIGKILL)
+                self.children[name].send_signal(signal.SIGTERM) if '--signal' in args else self.end(name)
             return b''
         if do == 'logs':
             log = self.folder / (name + '.log')

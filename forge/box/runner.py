@@ -292,8 +292,10 @@ class Runner:
 
     def tell(self, s, report):
         out, program = s.read('outcome'), s.settings.get('program')
-        used = {k: v for k, v in (out.get('used') or s.read('pulse', {})).items() if k in ('memory', 'processor', 'disk')}
-        fact = {'kind': 'done', 'fence': s.fence, 'used': used}
+        measured = {k: v for k, v in (out.get('used') or s.read('pulse', {})).items() if k in ('memory', 'processor', 'disk')}
+        fact = {'kind': 'done', 'fence': s.fence, 'measured': measured}
+        if out.get('tokens'):
+            fact['used'] = {k: out['tokens'][k] for k in ('in', 'cached', 'out')} | ({'model': s.settings['model']} if s.settings.get('model') else {})
         if out['status'] in ('stopped', 'lost'):                # the engine knows, or hears that it is gone
             return s.mark('told')
         if out['status'] == 'refused':

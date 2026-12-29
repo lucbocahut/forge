@@ -44,6 +44,9 @@ def read(fence, got, secrets):
         return {'status': 'failed', 'why': 'It ended without a usable report.'}
     if not isinstance(out.get('conversation'), str) or not TALK.fullmatch(out['conversation']) or not got['conversation'] or holds(got['conversation'], secrets):
         out['conversation'] = None
+    use = out.get('tokens')
+    if not isinstance(use, dict) or any(type(use.get(k)) is not int or not 0 <= use[k] < 10**12 for k in ('in', 'cached', 'out')):
+        out['tokens'] = None                                   # not counted, rather than counted wrong
     if out['status'] == 'ok' and holds(raw, secrets):
         out.update(status='failed', why='There is a login in its report.')
     return out

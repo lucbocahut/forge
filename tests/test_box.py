@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 from tempfile import mkdtemp
 import time
 import unittest
@@ -15,6 +16,14 @@ from tests.box.pretend import Killed, Pretend
 from tests.box.world import KEY, World, git, project
 
 LIVE = os.environ.get('FORGE_BOX_LIVE')
+
+
+def running(world):
+    """The agents' own programs, as this machine sees them, in or out of a container."""
+    if not LIVE:
+        return world.docker.alive()
+    found = subprocess.run(['pgrep', '-f', 'python.* /opt/forge/(fake|job).py'], capture_output=True, text=True).stdout.split()
+    return [int(p) for p in found]
 
 
 class Case(unittest.TestCase):
@@ -50,7 +59,7 @@ class Sessions(Case):
         self.assertEqual(git(w.root / 'source/atlas.git', 'show', head + ':new.txt'), 'done')
         self.assertEqual(git(w.root / 'source/atlas.git', 'rev-parse', head + '^'), w.commits[1])
         self.assertEqual(w.place.look(), {})
-        self.assertGreater(done['used']['disk'], 0)
+        self.assertGreater(done['measured']['disk'], 0)
         self.assertNotIn(KEY.encode(), w.on_disk())
 
     def test_an_inspector_gives_a_verdict_and_can_hand_in_no_code(self):
@@ -113,6 +122,14 @@ class Sessions(Case):
         w.start('f1', ['flood', 'commit'])
         self.assertIn('head', w.finish('f1')['result'])
         self.assertLess(len(w.on_disk()), 200_000)
+
+    def test_nothing_of_a_session_runs_once_it_is_gone(self):
+        w = self.world
+        w.start('f1', ['freeze job']); w.start('f2', ['forge report'], task='check', about='code', head=w.commits[0]); w.start('f3', ['ignore stop', 'hang'])
+        w.until(lambda: len(running(w)) >= 3)
+        w.stop('f1'); w.stop('f3')
+        w.finish('f1', 'f2', 'f3', seconds=90)
+        self.assertEqual(running(w), [])
 
     def test_paused_work_keeps_disk_only_and_goes_on(self):
         w = self.world
@@ -280,6 +297,13 @@ class Packages(Case):
         for wrong in ({'code': 137}, {'memory': True}, {'report': None}, {'report': b'[]'}, {'report': b'{"status": "ok", "fence": "f0"}'}, {'report': b'\xff'}):
             self.assertEqual(read('f1', {**got, **wrong}, [])['status'], 'failed', wrong)
 
+    def test_only_sensible_numbers_of_tokens_are_passed_on(self):
+        for tokens, right in (({'in': 5, 'cached': 2, 'out': 1}, True), ({'in': -5, 'cached': 2, 'out': 1}, False), ({'in': '5', 'cached': 2, 'out': 1}, False),
+                              ({'in': 5}, False), ({'in': 10**40, 'cached': 2, 'out': 1}, False), ([], False)):
+            report = json.dumps({'status': 'ok', 'fence': 'f1', 'tokens': tokens}).encode()
+            got = read('f1', {'code': 0, 'memory': False, 'report': report, 'conversation': None, 'changes': None}, [])
+            self.assertEqual((got['status'], got['tokens']), ('ok', tokens if right else None))
+
     def test_a_forged_report_is_no_pass(self):
         w = self.world
         w.start('f1', ['forge report'], task='check', about='code', head=w.commits[0])
@@ -300,7 +324,7 @@ class Packages(Case):
         source = Source(self.root / 'before')
         w.start('f1', ['commit']); head = w.finish('f1')['result']['head']
         bundle = w.runner.folder('f1') / 'kept/changes'
-        for change in ((head, w.commits[0][:-1] + 'f'), (w.commits[0], w.commits[1]), (None, w.commits[1]), ('x', w.commits[1])):
+        for change in ((head, w.commits[0][:-1] + ('e' if w.commits[0][-1] == 'f' else 'f')), (w.commits[0], w.commits[1]), (None, w.commits[1]), ('x', w.commits[1])):
             with self.assertRaises(Unusable):
                 source.accept('atlas', bundle, 'f9', *change, [])
         bundle.write_bytes(bundle.read_bytes()[:-30])

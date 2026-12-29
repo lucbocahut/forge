@@ -28,7 +28,7 @@ The image needs Python at `/usr/local/bin/python3`, Git, the files of `forge/box
 | Reports | When |
 |---|---|
 | `machine` | each pass: version, boot, disk, `running` (whatever may still hold memory), `moved`, and what each one used |
-| `done` | once its package is on disk: `result`, or `away` when the model could not be used; also `used` |
+| `done` | once its package is on disk: `result`, or `away` when the model could not be used; `used`: the tokens the model program counted (`in` with the cached ones, `cached`, `out`), left out when it did not say; `measured`: memory, processor, disk |
 | `model` | when the model refused: `limit` or `signed out` |
 | `gone` | when nothing of it is left: proven, not assumed |
 | `effect` | when finished work was cleaned |
@@ -43,7 +43,7 @@ What the engine does not have yet, and what is done instead:
 - **It does not read `published`.** Until it does, nothing may use this runner for real work.
 - **"It failed" has no form.** The result is then `{"failed": "why"}`. It has nothing the engine needs, so the engine counts it as failed. A real form would keep the reason.
 - **The engine's time limit is not in the command.** The one in the settings is used, and it should be the shorter one.
-- **`used` is not read by the engine.** It is there for dividing the machine.
+- **`measured` is not read by the engine.** It is there for dividing the machine.
 - **After a restart of the machine** the sessions that ran are left out of the first machine report, so they count as the machine's trouble.
 
 ## Ready packages

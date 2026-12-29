@@ -6,6 +6,7 @@ import time
 import unittest
 
 from forge.engine import Engine, Store
+from forge.github.source import Source
 from tests.box.pretend import Pretend
 from tests.box.world import World, git
 
@@ -18,8 +19,7 @@ class Together(unittest.TestCase):
         self.docker = Pretend(self.root / 'docker')
         self.addCleanup(self.docker.close)
         self.world = World(self.root, self.docker)
-        self.world.prepare, self.commit = self.prepare, self.world.commits[1]
-        self.world.new_runner()
+        self.commit = self.world.commits[1]
         self.db, self.ahead, self.facts, self.refuse = Store(':memory:'), 0, [], set()
         self.addCleanup(self.db.db.close)
         with self.db.together():
@@ -54,6 +54,8 @@ class Together(unittest.TestCase):
             self.engine.report(time.time() + self.ahead, fact)
 
     def until_merge(self):
+        self.world.prepare = self.prepare
+        self.world.new_runner()
         end = time.monotonic() + 60
         self.report({'kind': 'issue', 'project': 'atlas', 'number': 1, 'version': 1, 'open': True, 'trusted': True, 'title': 'Say done', 'text_hash': 'a'})
         self.ahead = 90                                        # the engine lets a burst of comments end first
@@ -76,6 +78,15 @@ class Together(unittest.TestCase):
         self.assertEqual(self.endings(), [('manage', '', 'done'), ('check', 'test', 'done'), ('build', '', 'done'), ('check', 'test', 'done'), ('check', 'code', 'done')])
         self.assertEqual(self.db.value('SELECT count(*) FROM trial WHERE head = ?', ''), 1)      # the main branch alone came first
         self.assertEqual(self.docker.starts, sorted(set(self.docker.starts), key=self.docker.starts.index))
+        spent = {tuple(r) for r in self.db.all("SELECT tokens_in, tokens_cached, tokens_out FROM session WHERE about != 'test'")}
+        self.assertEqual(spent, {(30, 20, 5)})
+
+    def test_the_part_for_github_can_read_what_the_runner_kept(self):
+        w = self.world
+        w.start('f1', ['commit'])
+        result = w.finish('f1')['result']
+        taken = Source(self.root / 'source/atlas.git', None, None).take(w.runner.folder('f1') / 'kept/changes', result['head'], self.commit, self.commit)
+        self.assertEqual([(c.path, c.content) for c in taken.changes], [('new.txt', b'done\n')])
 
     def test_a_crash_counts_as_a_failure_and_the_work_goes_on(self):
         self.refuse.add('build')
