@@ -3,20 +3,15 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "forge-agent-client"
+name = "forge"
 version = "0.1.0"
-description = "Local Forge installation and agent connections"
+description = "Forge, being rebuilt: an engine that turns GitHub issues into reviewed changes"
 requires-python = ">=3.10"
-dependencies = ["keyring>=25,<26"]
-
-[project.scripts]
-forge = "forge_client.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["forge_client", "forge_client.*", "forge", "forge.*"]
 
 [tool.setuptools.package-data]
 forge = ["harnesses/*/manifest.json", "templates/*.toml"]
-forge_client = ["skills/*/SKILL.md"]
 "forge.core" = ["schema/*.sql"]
 "forge.store" = ["schema/*.sql", "sqlite.json"]

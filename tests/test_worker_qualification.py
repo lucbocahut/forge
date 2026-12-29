@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import threading
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from forge.worker_qualification import Fixture, WORKER, qualify
 from forge.factory.worker_boundary import BoundaryError
@@ -13,8 +13,6 @@ from forge.mirror.frontend import Frontend
 from forge.mirror.git_store import run_git
 from forge.mirror.policy import MirrorError
 from forge.mirror.service import SessionServer
-from forge_client.boundary_qualification import execute
-from forge_client.contracts import SetupError
 from tests.test_worker_boundary import Engine
 
 
@@ -63,55 +61,3 @@ class QualificationTests(unittest.TestCase):
             self.assertTrue(all(identifier in started for identifier in finished))
             self.assertEqual(len(finished),len(set(finished)), 'each terminal receipt belongs to one request')
             compile(WORKER,'<worker-qualification>','exec')
-
-    def test_cli_plan_is_read_only_and_failed_receipt_cannot_be_success(self):
-        args=SimpleNamespace(image='sha256:'+'a'*64,ssh='anvil',apply=False)
-        installation=Mock()
-        self.assertEqual(execute(args,installation=installation)['status'],'planned')
-        installation.host.rpc.assert_not_called()
-        args.apply=True;installation.journal.read.return_value={'host_key':'verified'}
-        installation.host.rpc.return_value={'ok':True,'result':{'status':'failed','reason':'canary failed','image':args.image}}
-        with self.assertRaisesRegex(SetupError,'canary failed'):execute(args,installation=installation)
-        self.assertEqual(installation.host.fingerprint,'verified')
-        installation.host.rpc.return_value={'ok':True,'result':{'status':'qualified','cleanup':'unconfirmed','image':args.image}}
-        with self.assertRaises(SetupError):execute(args,installation=installation)
-        installation.host.rpc.return_value={'ok':True,'result':{'status':'qualified','cleanup':'confirmed','image':args.image}}
-        self.assertEqual(execute(args,installation=installation)['status'],'qualified')
-
-
-    def test_cli_default_plan_queries_host_and_apply_selects_installed_image(self):
-        args=SimpleNamespace(image=None,ssh='anvil',apply=False)
-        installation=Mock();installation.journal.read.return_value={}
-        installed='sha256:'+'b'*64
-        installation.host.rpc.return_value={'ok':True,'result':dict(status='planned',image=installed,image_selection='installed',source_revision='a'*40)}
-        report=execute(args,installation=installation)
-        self.assertEqual(report['image'],installed)
-        self.assertEqual(installation.host.rpc.call_args.args[1],dict(version=1,image=None,apply=False,provider_proxy=False))
-        args.apply=True
-        installation.host.rpc.return_value={'ok':True,'result':dict(status='qualified',image=installed,cleanup='confirmed')}
-        self.assertEqual(execute(args,installation=installation)['image'],installed)
-        self.assertEqual(installation.host.rpc.call_args.args[1],dict(version=1,image=None,apply=True,provider_proxy=False))
-
-    def test_remote_default_plan_only_inspects_and_apply_passes_selected_image(self):
-        import io
-        from forge_client.boundary_qualification import HOST
-        namespace={};exec(HOST,namespace)
-        namespace['Path']=Mock(return_value=SimpleNamespace(is_symlink=lambda:False,stat=lambda:SimpleNamespace(st_uid=1000)))
-        installed='sha256:'+'b'*64
-        observed=dict(image=installed,source_revision='a'*40,engine_version='29.1.3',seccomp='/installed/runner-seccomp.json')
-        for apply, provider in ((False,False),(True,False),(True,True)):
-            with self.subTest(apply=apply,provider=provider), patch('pwd.getpwnam',return_value=SimpleNamespace(pw_uid=1000,pw_dir='/home/forge')), \
-                    patch('sys.stdin',SimpleNamespace(buffer=io.BytesIO(json.dumps(dict(version=1,image=None,apply=apply,provider_proxy=provider)).encode()))), \
-                    patch('subprocess.run',side_effect=[SimpleNamespace(returncode=0,stdout=json.dumps(observed)),
-                        SimpleNamespace(returncode=0,stdout=json.dumps(dict(status='qualified',cleanup='confirmed')))]) as run, \
-                    patch('builtins.print') as output:
-                self.assertEqual(namespace['main'](None),0)
-                result=json.loads(output.call_args.args[0])['result']
-                self.assertEqual(result['image'],installed)
-                self.assertEqual(result['image_selection'],'installed')
-                self.assertEqual(run.call_count,2 if apply else 1)
-                if apply:
-                    expected=['--image',installed]+(['--provider-proxy','--seccomp',observed['seccomp']] if provider else [])
-                    self.assertEqual(run.call_args.args[0][-len(expected):],expected)
-                else:
-                    self.assertEqual(result['status'],'planned')

@@ -1,12 +1,9 @@
 """The CLI hands preparation to the server before waiting for browser consent."""
 from copy import deepcopy
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
-from forge_client.cli import parser
 from forge_client.contracts import SetupError
-from forge_client.installation import execute
-from forge_client import install_prepare
 from tests import test_install_coordinator
 
 
@@ -67,35 +64,6 @@ class ServerHandoffTests(unittest.TestCase):
         saved = self.journal.read()['server_preparation']['plan']
         self.assertEqual(saved['providers'], [{'id': 'codex', 'kind': 'browser'}])
         self.assertNotIn('github_protection', saved['repositories'][0])
-
-    def test_unconfirmed_handoff_keeps_cli_resume_and_adopts_lost_reply(self):
-        factory = self.server()
-        original = factory.call.side_effect
-        def lose_reply(action, **parameters):
-            result = original(action, **parameters)
-            if action == 'prepare':
-                raise SetupError('connection_lost', 'Reply lost')
-            return result
-        factory.call.side_effect = lose_reply
-        with self.assertRaises(SetupError):
-            self.install.apply()
-        saved = self.journal.read()['server_preparation']
-        self.assertFalse(saved['registered'])
-        result = self.install.status()
-        self.assertFalse(result['web_owned'])
-        self.assertIsNone(result['setup_url'])
-        self.assertEqual(result['next_action'], ['forge', 'install', '--ssh', 'anvil', '--resume'])
-        from forge_client.installation import display
-        lines = []; display(result, tell=lines.append)
-        self.assertNotIn('You can close this terminal', '\n'.join(lines))
-        self.assertIn('Setup still needs this CLI', '\n'.join(lines))
-        factory.call.side_effect = original
-        result = self.install.apply()
-        self.assertTrue(result['web_owned'])
-        self.assertIsNone(result['next_action'])
-        self.assertEqual(sum(call.args[0] == 'prepare' for call in factory.call.call_args_list), 1)
-        lines = []; display(result, tell=lines.append)
-        self.assertIn('You can close this terminal', '\n'.join(lines))
 
     def test_operator_attention_never_replays_retired_rule_repairs(self):
         factory = self.server(); self.install.apply()
@@ -177,54 +145,6 @@ class ServerHandoffTests(unittest.TestCase):
         factory.prepare_repository.assert_not_called()
         self.assertNotIn('device_account', [call.args[0] for call in factory.call.call_args_list])
         self.assertEqual(self.install.state['stages']['preparation']['receipt']['status'], 'preparation_needs_operator')
-
-    def test_online_status_adopts_server_smoke_and_normalized_handover(self):
-        factory = self.server(); self.install.apply(); self.server_smoke(merged=True)
-        self.assertNotIn('smoke', self.install.state)
-        self.observe.reset_mock(); self.host.execute.reset_mock()
-        with patch('forge_client.installation.Install', return_value=self.install):
-            result = execute(parser().parse_args(['install', '--ssh', 'anvil', '--status', '--refresh', '--json']))
-        self.assertTrue(result['handover_complete'])
-        self.assertEqual(self.journal.read()['smoke']['number'], 7)
-        self.observe.assert_not_called(); self.host.execute.assert_not_called()
-
-    def test_mismatched_preparation_or_smoke_cannot_be_adopted(self):
-        factory = self.server(); self.install.apply(); self.server_smoke()
-        valid = deepcopy(self.remote)
-        for field in ('setup_id', 'generation', 'intent_digest', 'repositories', 'smoke_repository'):
-            with self.subTest(field=field):
-                bad = deepcopy(valid); bad[field] = None
-                with self.assertRaises(SetupError): install_prepare.observe(self.install.state, factory, bad)
-                self.assertNotIn('smoke', self.install.state)
-        for field, invalid in (('repository', {'id': 999, 'name': 'other/private'}), ('number', True), ('smoke_policy', 'human')):
-            bad = deepcopy(valid); bad['smoke'][field] = invalid
-            with self.assertRaises(SetupError): install_prepare.observe(self.install.state, factory, bad)
-            self.assertNotIn('smoke', self.install.state)
-
-    def test_unknown_status_and_non_boolean_ready_are_rejected(self):
-        factory = self.server(); self.install.apply()
-        for field, invalid in (('status', 'unknown'), ('ready', 'false'), ('ready', True)):
-            bad = deepcopy(self.remote); bad[field] = invalid
-            with self.subTest(field=field, invalid=invalid), self.assertRaises(SetupError):
-                install_prepare.observe(self.install.state, factory, bad)
-
-    def test_human_cli_returns_web_destination_without_waiting(self):
-        self.server()
-        with patch('forge_client.installation.Install', return_value=self.install), patch('forge_client.installation.time.sleep') as sleep:
-            result = execute(parser().parse_args(['install', '--ssh', 'anvil', '--apply', '--wait', '3600']))
-        self.assertTrue(result['web_owned']); self.assertEqual(result['setup_url'], 'https://anvil.example.ts.net/installation')
-        sleep.assert_not_called()
-
-    def test_json_wait_keeps_following_server_until_handover(self):
-        self.server()
-        polls = []
-        def finish(_):
-            polls.append(True)
-            self.server_smoke(merged=len(polls) > 1)
-        with patch('forge_client.installation.Install', return_value=self.install), patch('forge_client.installation.time.sleep', side_effect=finish) as sleep:
-            result = execute(parser().parse_args(['install', '--ssh', 'anvil', '--apply', '--wait', '3600', '--json']))
-        self.assertTrue(result['handover_complete']); self.assertEqual(sleep.call_count, 2)
-
 
 if __name__ == '__main__':
     unittest.main()
