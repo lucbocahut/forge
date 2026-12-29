@@ -8,6 +8,7 @@ import sqlite3
 
 BAD = (KeyError, TypeError, ValueError, IndexError, AttributeError, sqlite3.IntegrityError)
 FLOOD = 5
+EXTRA = ('tryout', 'privacy', 'security', 'simulator')      # the checks that a manager may add
 UNKNOWN = 900        # nobody said when a model can be used again: try after so long
 STOP = {'text': 'Stop this project', 'then': 'Nothing starts there until you switch it on.', 'do': 'stop'}
 TRY = {'text': 'Try again', 'then': 'It starts once more.', 'do': 'try'}
@@ -191,7 +192,10 @@ class Reports:
                 self.note(f'Not planned: "{str(x["title"])[:200]}". Its issue is closed, not allowed or already being done.', p['id'])
                 continue
             checks = json.loads(p['checks'])
-            checks += [words(c, 40) for c in x.get('checks', []) if c not in checks]
+            asked = [words(c, 40) for c in x.get('checks', []) if c not in checks]
+            checks += [c for c in asked if c in EXTRA]
+            if odd := [c for c in asked if c not in EXTRA]:          # nobody could ever do it, and the work would wait for ever
+                self.note(f'There is no such check: {", ".join(odd)[:200]}. The work goes on without it.', p['id'])
             wish = db.value("SELECT a.id FROM agent a JOIN allowed l ON l.agent = a.id WHERE a.name = ? AND l.project = ? AND a.role = 'builder'", x.get('wish'), p['id'])
             made.append(db.add('work', project=p['id'], title=words(x['title'], 300), why=str(x.get('why', '')), urgent=int(x.get('urgent') is True), rank=int(x.get('rank', 0)),
                                checks=checks, needs=[words(n, 40) for n in x.get('needs', [])], wish=wish, wish_by=wish and 'manager', final=int(x.get('final') is True), permit=x.get('permit') if x.get('final') is True else None,
