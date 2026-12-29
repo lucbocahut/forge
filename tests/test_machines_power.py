@@ -68,6 +68,15 @@ class Levels(unittest.TestCase):
         self.assertEqual([power.view(low, t)['level'] for t in (0, HOUR, 3 * HOUR)], ['empty', 'empty', 'little'])
         self.assertIs(power.follow(full, sample(0, .1)), full)
 
+    def test_why_it_waits_and_until_when(self):
+        def words(battery, now=0, **more):
+            return power.waits(power.follow(None, sample(0, battery, **more)), now)
+        self.assertEqual([words(b) for b in (.9, .28, .2, .08)], [None, 'one heavy job at a time: battery 28%, until 50%', 'waits: battery 20%, goes on at 30%', 'waits: battery 8%, goes on at 30%'])
+        self.assertEqual(words(.9, speed=.1), 'one heavy job at a time: the processors are held back')
+        self.assertEqual(words(None, speed=.1), 'one heavy job at a time: the processors are held back')
+        self.assertEqual(words(.9, 3 * HOUR), 'one heavy job at a time: nothing was heard about the battery lately')
+        self.assertIsNone(power.waits(None, 0))
+
     def test_held_back_is_seen_and_left_clearly(self):
         state, held = None, []
         for t, speed in enumerate((1, .3, .01, .3, .5, None, .7, .5)):

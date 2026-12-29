@@ -1,6 +1,8 @@
 """Power, from the numbers on the Mac to what the engine does with them."""
+from contextlib import redirect_stdout
 from dataclasses import replace
 import http.client
+from io import StringIO
 import json
 from pathlib import Path
 import tempfile
@@ -14,6 +16,7 @@ from forge.mac import power as door
 from forge.mac import reader
 from forge.mac.phones import Mac
 from forge.machines import power
+from forge.service.__main__ import Command
 from forge.service.service import Power
 from forge.service.settings import Refused, furnish, read
 from forge.web.picture import take
@@ -224,6 +227,12 @@ class Service(unittest.TestCase):
             self.assertEqual((kept['mac']['battery'], kept['mac']['level'], kept['server']), (.5, 'enough', {'on': 'mac'}))
             furnish(db, settings, 32768, 8)
             self.assertEqual(db.value('SELECT count(*) FROM machine WHERE power IS NOT NULL'), 2)
+            db.set('mode', 'running')
+            for battery, words in ((.5, 'New work: allowed.'), (.2, 'New work: waits: battery 20%, goes on at 30%.')):
+                db.write("UPDATE machine SET power = ? WHERE name = 'mac'", json.dumps(power.follow(None, {'at': db.setting('time'), **SAID, 'battery': battery})))
+                with redirect_stdout(StringIO()) as said:
+                    Command(root / 'forge.toml').status(None)
+                self.assertIn(words, said.getvalue())
             furnish(db, replace(settings, power=None), 32768, 8)        # nobody listens any more
             self.assertEqual(db.value('SELECT count(*) FROM machine WHERE power IS NOT NULL'), 0)
 

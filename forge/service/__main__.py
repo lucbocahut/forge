@@ -18,6 +18,7 @@ import time
 from forge.engine import Engine, Store
 from forge.engine.store import Newer, back
 from forge.github.store import Store as Remembered
+from forge.machines import power
 from forge.web.door import MINUTES, Door
 
 from . import backup
@@ -170,7 +171,9 @@ class Command:
         except (OSError, ValueError):
             parts = {'at': 0, 'failed': {}}
         alive = time.time() - parts['at'] < 40
-        print(f'The program {"runs" if alive else "does not run"}. New work: {"allowed" if db.setting("mode") == "running" else "stopped"}.')
+        states = [json.loads(r[0]) for r in db.all('SELECT power FROM machine WHERE power IS NOT NULL')]
+        slow = next(filter(None, (power.waits(s, db.setting('time', 0)) for s in states if 'on' not in s)), None)
+        print(f'The program {"runs" if alive else "does not run"}. New work: {slow or "allowed" if db.setting("mode") == "running" else "stopped"}.')
         for p in db.all('SELECT * FROM project ORDER BY rank'):
             works = db.value('SELECT count(*) FROM work WHERE project = ? AND merged IS NULL AND dropped IS NULL', p['id'])
             print(f'  {p["name"]}: {p["state"]}, {works} works, main {p["tip"][:9] or "not read yet"}')

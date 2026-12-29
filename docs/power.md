@@ -16,6 +16,8 @@ A laptop can say "charging" and still run empty, because the charger is too weak
 - **Somebody else builds an app on the same Mac:** Forge waits with its own app builds, for an hour at most.
 - **No word from the Mac:** after 10 minutes "enough" becomes "little". Without a battery, or without this setup, nothing changes.
 - The resources screen shows the charger, the use, the battery and what follows from them.
+- `forge status` says why less begins and until when, such as "waits: battery 20%, goes on at 30%".
+- **Short checks do not go on at 20%.** In the simulator that shipped no more, and more of them were cut off later.
 
 A build that GitHub already started on the Mac cannot be stopped by Forge. It ends by itself.
 
