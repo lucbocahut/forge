@@ -1,0 +1,27 @@
+# The engine
+
+`forge/engine` decides what happens next in Forge. It is new, stands beside the running code, imports nothing from it and is not used by it yet.
+
+- `schema.sql`: the facts, the views that follow from them (stage of work, place of an agent, room on a machine, inbox), and guards that refuse what may never happen.
+- `reports.py`: `Engine.report(now, fact)` takes in one fact from the world. It may come late, twice or in the wrong order.
+- `engine.py`: `Engine.step(now)` decides, writes the decisions down and returns what should be happening outside. `RULES` lists the recovery rules.
+- `store.py`: SQLite; each report and each step is one transaction.
+
+The engine reads no clock, starts nothing and uses no network. Whoever carries out its commands must follow four rules:
+
+1. Deliver waiting reports first, then ask for a step. After a start, that includes what runs on each machine.
+2. A command is repeated until a report answers it. Do each thing once for its key, and answer the same when asked again.
+3. A session that was told to stop may never begin afterwards.
+4. Repeat a report until it was accepted.
+
+`simulation` is a made-up world that keeps its own record of what really happened and checks the engine against it.
+
+```sh
+python3 -m simulation.run scenarios      # every scenario
+python3 -m simulation.run rules          # leave out one rule after another
+python3 -m simulation.run weeks 0 250    # random weeks of disasters, the engine dying at random writes
+python3 -m simulation.run crashes        # die before every single write of every scenario
+python3 -m simulation.record --scenario "A bad day" --out day.json   # one change at a time, for a screen to play back
+```
+
+In a recording, `start` is the picture at the first minute and each entry of `events` is one change; `simulation.record.apply` shows what each does to the picture. Besides the changes themselves, `stage` says that work moved because of something else, and `session_queued` / `session_unqueued` say that a turn waits, changes place, or no longer waits.

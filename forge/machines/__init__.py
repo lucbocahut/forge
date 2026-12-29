@@ -4,6 +4,7 @@ allocate    the rules: facts, bookings and an ordered list of requests in; an an
 inventory   what a machine has and offers
 usage       what a container really used
 disk        removing the copies of finished work
+models      what an answer says about a model's limit
 
 `allocate` is pure: no clock, no network, no processes. It never starts or stops anything. The work engine writes every
 decision, in one transaction with the session that uses it.

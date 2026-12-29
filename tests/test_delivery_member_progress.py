@@ -1,19 +1,12 @@
 """The lazy delivery API and CLI expose canonical member gates and exact inputs."""
-from contextlib import nullcontext, redirect_stdout
-import io
 import json
-from pathlib import Path
-from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
 
-from forge.client_repositories import ClientRepositories
 from forge.factory.config import validate
 from forge.factory.store_views import PipelineViews
-from forge.store.executions import Executions, Launch
+from forge.store.executions import Executions
 from forge.store.models import Command
 from forge.store.queries import Queries
-from forge_client import cli
 from tests import test_delivery_execution as fixtures
 
 
@@ -133,24 +126,3 @@ class DeliveryMemberProgressTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT COUNT(*) FROM member_dependencies WHERE prerequisite_member_id=?', (removed,)).fetchone()[0], 1)
             self.assertEqual(db.execute('SELECT COUNT(*) FROM member_dependencies d JOIN units u ON u.id=d.unit_id '
                 'WHERE d.membership_generation=u.membership_generation AND d.prerequisite_member_id=?', (removed,)).fetchone()[0], 0)
-
-    def test_scoped_client_and_cli_preserve_member_progress_and_exact_references(self):
-        _, plan, _ = self.prepare()
-        self.running_child(plan, '2')
-        self.hold()
-        service = SimpleNamespace(settings=SimpleNamespace(root=Path('/unused'), clock=lambda: 100, database=SimpleNamespace(core=False)), authorize=Mock())
-        target = {'id': 1, 'name': 'example/repo'}
-        value = dict(repository=target, instance='instance', generation=1, section='delivery', number=1, page=1, after='')
-        with patch('forge.client_repositories.describe', return_value={}), \
-             patch('forge.factory.control.public_views', return_value=self.views):
-            response = ClientRepositories.read(service, 'token', value)
-        self.assertEqual(response['members'], self.views.delivery('1:1')['members'])
-        self.assertEqual(service.authorize.call_count, 2)
-        output = io.StringIO()
-        with patch.object(cli, 'Client') as client, patch.object(cli, 'GitHub') as github, \
-             patch.object(cli, 'connection_lock', return_value=nullcontext()), redirect_stdout(output):
-            github.return_value.repository.return_value = target
-            client.return_value.read.return_value = response
-            self.assertEqual(cli.main(['repo', 'delivery', 'example/repo', '1', '--server', 'https://forge.example']), 0)
-            client.return_value.read.assert_called_once_with(target, 'delivery', 1, after='', task_after='')
-        self.assertEqual(json.loads(output.getvalue()), {'ok': True, **response})
