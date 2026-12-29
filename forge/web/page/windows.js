@@ -38,7 +38,7 @@ export function personWindow(pic, a, p) {
     crew.length ? h('div', {}, h('h3', {}, `Working for ${name} now`), h('div', { class: 'chips' }, crew.map((x) => chip(head(x.art), x.name, open(x.id))))) : '',
     tiles(can),
     line.length ? h('div', {}, h('h3', {}, me ? (job ? 'Also waiting for you' : 'Waiting for you') : `Next for ${name}`), h('div', { class: 'chips' }, jobs(line.slice(0, 6), (j) => open(j.id)), line.length > 6 ? h('span', { class: 'soft' }, `+ ${line.length - 6} more`) : '')) : '',
-    gives.length ? h('div', {}, h('h3', {}, `Give ${name} a job`), h('div', { class: 'chips' }, jobs(gives, (j) => () => { shut(); act({ do: 'give', work: +j.id.slice(1), agent: a.name }); }))) : ''),
+    gives.length ? h('div', {}, h('h3', {}, `Give ${name} a job`), h('div', { class: 'chips' }, jobs(gives, (j) => () => { shut(); act({ do: 'give', work: +j.id.slice(1), agent: a.send }); }))) : ''),
   h('div', { class: 'keys' }, p ? h('button', { class: 'pill quiet', onclick: () => act({ do: 'switch', project: p.send, on: p.state !== 'on' }) }, `${p.state === 'on' ? 'Stop' : 'Start'} ${p.name}`) : '', close(!me || !pic.questions.length),
     me && pic.questions.length ? h('button', { class: 'pill yellow', onclick: ask(null) }, `Answer ${many(pic.questions.length, 'question')}`) : ''));
 }

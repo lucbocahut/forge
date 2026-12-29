@@ -10,12 +10,15 @@ import unittest
 from forge.engine import Store
 from forge.web.door import Door
 from forge.machines.allocate import CODES
-from forge.web.picture import Picture, take
+from forge.web.picture import Picture, shown, take
 from forge.web.server import FILES, PAGE, Live, Server, fact
 from forge.web.simulate import OPENS, Shop, Simulation, essence
 
 
 class Pictures(unittest.TestCase):
+    def test_everybody_has_a_name(self):
+        self.assertEqual([shown(*x) for x in (('bolt',), ('tests 2',), ('Mac builds',), ('Manager of someone/atlas', 2), ('Manager of someone/atlas', 99))], ['Bolt', 'Tock', 'Mac builds', 'Otis', 'The manager'])
+
     @classmethod
     def setUpClass(cls):
         cls.shop = Shop(7)
@@ -104,7 +107,7 @@ class People(unittest.TestCase):
             free = [a for a in take(shop.db)['agents'] if a['gives']]
             if free:
                 break
-        name, job = free[0]['name'], free[0]['gives'][0]
+        name, job = free[0]['send'], free[0]['gives'][0]
         self.assertFalse(free[0]['busy'])
         self.assertFalse(set(free[0]['gives']) & set(free[0]['queue']))         # what it gets anyway is no choice
         self.assertEqual(shop.tell_now(fact({'do': 'give', 'work': int(job[1:]), 'agent': name})), 'taken')
