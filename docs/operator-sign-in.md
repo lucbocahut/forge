@@ -2,11 +2,11 @@
 
 Operator sign-in is the authorization prerequisite for external agent connections
 (#15, #122). It protects dashboard data and actions; external CLI connection
-approval and scoped client tokens are described in [agent connections](agent-connections.md).
+approval and scoped client tokens are described in agent connections.
 
 ## Setup and identity
 
-Start a fresh server with [`forge install`](cli-fresh-host.md). It registers one
+Start a fresh server with `forge install`. It registers one
 Forge App, uses that App for GitHub sign-in fallback, and links the installing
 operator's observed Tailscale identity to their authorized GitHub ID.
 
@@ -18,7 +18,7 @@ GitHub sign-in remains available when the Tailscale identity is absent or unlink
 The service account and local proxy remain trusted administrative boundaries.
 
 An older server with a separate identity App can continue using
-[`forge server setup`](cli-server-setup.md). That command configures an existing
+`forge server setup`. That command configures an existing
 host; it is not the default fresh-install path. Sign-in is configured per factory,
 not per repository. No personal GitHub administration token is uploaded to Forge.
 
