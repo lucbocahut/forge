@@ -1,0 +1,64 @@
+"""Codex in a session. Its policy file (codex-policy.toml) belongs to the image and hides the login from every command it runs."""
+import json
+import re
+import shutil
+import uuid
+
+PUBLIC = ('NO_PROXY', 'no_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'npm_config_registry', 'PIP_INDEX_URL', 'PIP_TRUSTED_HOST')
+
+
+def command(job, secret, kept):
+    task, client = job.task, job.home / '.codex'
+    client.mkdir(mode=0o700, exist_ok=True)
+    login = secret.pop('login', None)
+    if login is not None:
+        (client / 'auth.json').touch(0o600)
+        (client / 'auth.json').write_text(json.dumps(login))
+    tools = {**{k: v for k, v in job.env.items() if k in PUBLIC or k.startswith('GIT_') or k in task.get('environment', {})},
+             'PATH': job.env['PATH'], 'HOME': '/tmp'}
+    config = ['developer_instructions = ' + json.dumps(task['instructions'], ensure_ascii=False), 'default_permissions = "forge_runner"',
+              'approval_policy = "never"', 'web_search = "disabled"', 'cli_auth_credentials_store = "file"',
+              '[shell_environment_policy]', 'inherit = "none"', '[shell_environment_policy.set]', *(f'{k} = {json.dumps(v)}' for k, v in tools.items())]
+    (client / 'config.toml').write_text('\n'.join(config) + '\n')
+    (job.home / 'schema.json').write_text(json.dumps(task['schema']))
+    argv = ['codex', '-a', 'never', 'exec', *(['resume'] if kept else ['--cd', str(job.repository)]), '--json', '--output-last-message', str(job.home / 'answer.json'),
+            '--output-schema', str(job.home / 'schema.json'), *(['--model', task['model']] if task.get('model') else []), *([kept] if kept else []), '-']
+    return argv, json.dumps(task['facts'], ensure_ascii=False), {**job.env, **secret}, job.repository
+
+
+def outcome(job, code, tail):
+    kinds = []
+    for line in tail.splitlines():
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(value, dict) and value.get('type') in ('turn.failed', 'turn.completed'):
+            kinds.append(value['type'])
+    if kinds and kinds[-1] == 'turn.failed':          # it does not say in a fixed form whether it was the login, a limit or the service
+        return {'status': 'refused', 'why': 'busy', 'seconds': 900}
+    try:
+        answer = json.loads((job.home / 'answer.json').read_text())
+    except (OSError, ValueError):
+        answer = None
+    if code or not isinstance(answer, dict):
+        return {'status': 'failed', 'why': 'Codex ended without a usable answer.'}
+    return {'status': 'ok', 'answer': answer}
+
+
+def conversation(job):
+    found = sorted((job.home / '.codex/sessions').rglob('rollout-*.jsonl'), key=lambda p: p.stat().st_mtime)
+    name = found and re.search(r'([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$', found[-1].name)
+    if not name:
+        return None
+    shutil.copyfile(found[-1], job.home / 'conversation')
+    return name[1]
+
+
+def restore(job, source):
+    """Codex finds a conversation by its number in the file name, in the folder of any day."""
+    name = str(uuid.UUID(job.task['conversation']))
+    folder = job.home / '.codex/sessions/2000/01/01'
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    shutil.copyfile(source, folder / f'rollout-2000-01-01T00-00-00-{name}.jsonl')
+    return name
