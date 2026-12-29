@@ -9,7 +9,7 @@ KIND = {'manage': 'manager', 'build': 'builder', 'check': 'inspector', 'scan': '
 MORE = {
     'manage': '`events` is what happened since you last looked. If the owner is silent for a day after a question, the answer you advise is followed.',
     'build': 'You have no branch and cannot push: commit where you are. If `sent_back` says something, repair exactly that. If your commit no longer fits together with the main branch, merge the commit in `main` into yours.',
-    'check': 'The change is what `git diff {base}...HEAD` shows. {looks}',
+    'check': 'The change is what `git diff {base}...HEAD` shows. {looks}\n\nForge runs the project\'s tests by itself: `test_run` says how that ended and what they printed. Do not run them all again, and do not install anything. Judge whether they prove enough.',
 }
 LOOKS = {
     'code': '',
@@ -51,11 +51,13 @@ def facts(db, c, project, read, tail, release):
         back.append({'commit': w['head'] or c['tip'], 'by': 'tests', 'found': 'It does not fit together with the main branch any more.' if trial['result'] == 'conflict' else f'`{project.test}` failed on this commit, together with the main branch.\n' + tail(trial['fence'])})
     if w['repairs'] == 'release' and not w['head']:
         back.append({'commit': c['tip'], 'by': 'release', 'found': release()})
+    if c['task'] == 'check':
+        out['test_run'] = 'not known yet' if not trial else {'result': trial['result'], 'together_with_main': trial['tip'], 'printed': tail(trial['fence'])}
     return {**out, 'why_you': c['reason'], 'sent_back' if c['task'] == 'build' else 'earlier_findings': back}
 
 
-def assignment(db, c, agent, project, image, read, tail=lambda session: '', release=lambda: ''):
-    """Everything `forge/box` wants to know about one session."""
+def assignment(db, c, agent, project, image, read, tail=lambda session: '', release=lambda: '', tests=None):
+    """Everything `forge/box` wants to know about one session. `tests`: the image in which the project's packages are made."""
     test = {'ready': project.install, 'check': c['about'] == 'test' and project.test}.get(c['task'])
     settings = start(agent, image)
     settings['limits'] = {**settings['limits'], 'minutes': agent.minutes}
@@ -65,7 +67,7 @@ def assignment(db, c, agent, project, image, read, tail=lambda session: '', rele
         return {'settings': settings, 'instructions': '', 'schema': {}, 'facts': {}, 'test': test, 'ready': ready}
     words = [INSTRUCTIONS[KIND[c['task']]], MORE.get(c['task'], '').format(base=c['tip'], looks=LOOKS.get(c['about'], '')), COMMON, agent.extra]
     return {'settings': settings, 'instructions': '\n\n'.join(w.strip() for w in words if w.strip()), 'schema': forms.schema(KIND[c['task']]),
-            'facts': facts(db, c, project, read, tail, release), 'test': None, 'ready': ready if settings['code'] == 'write' else None}
+            'facts': facts(db, c, project, read, tail, release), 'test': None, 'ready': {**ready, 'image': tests or image} if ready and c['task'] in ('build', 'check') else None}
 
 
 def form(command, answer):

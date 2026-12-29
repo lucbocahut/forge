@@ -24,6 +24,9 @@ WAIT = 'import signal; signal.signal(signal.SIGTERM, lambda *_: exit()); signal.
 PARTS = (('container', '-agent'), ('container', '-gateway'), ('container', '-keeper'), ('volume', '-work'), ('network', '-net'))
 ID = re.compile(r'(?:[^\s@]+@)?sha256:[0-9a-f]{64}')
 
+OWN = ('PATH', 'HOME', 'LANG')                              # these the program inside sets itself
+SECRET = re.compile('KEY|TOKEN|SECRET|PASS|AUTH|CREDENTIAL|LOGIN', re.I)
+
 
 class Refused(RuntimeError):
     """This can never become right by trying again."""
@@ -33,7 +36,7 @@ class Boundary:
     def __init__(self, docker, *, name='forge', apparmor=None, seccomp=None, user='1000:1000', packages=None):
         """`packages`: the folder with the socket of the host's package cache. Without it the gateway asks the public registries."""
         self.docker, self.name, self.apparmor, self.seccomp, self.user, self.packages = docker, name, apparmor, seccomp, user, packages
-        self.uplink = name + '-uplink'
+        self.uplink, self.said = name + '-uplink', {}
 
     def base(self, fence):
         return f'{self.name}-{hashlib.sha256(fence.encode()).hexdigest()[:24]}'
@@ -217,6 +220,13 @@ class Boundary:
             out.update(npm_config_registry='http://forge-registry:8081/registry.npmjs.org/', PIP_INDEX_URL='http://forge-registry:8081/pypi.org/simple/',
                        PIP_TRUSTED_HOST='forge-registry')
         return {**out, 'NO_PROXY': skip, 'no_proxy': skip}
+
+    def declared(self, image):
+        """What the image itself says about its tools, such as where a package manager lies. Images hold no secret; a name that sounds like one stays behind all the same."""
+        if image not in self.said:
+            said = json.loads(self.docker(['image', 'inspect', '--format', '{{json .Config.Env}}', image])) or []
+            self.said[image] = {k: v for k, _, v in (x.partition('=') for x in said) if k not in OWN and not k.startswith(('GIT_', 'LD_')) and not SECRET.search(k)}
+        return self.said[image]
 
     # ---- running
 

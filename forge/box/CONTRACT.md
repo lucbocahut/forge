@@ -48,11 +48,15 @@ What the engine does not have yet, and what is done instead:
 
 ## Ready packages
 
-`prepare` may say which file locks a project's packages and which folder they are installed in: `ready: {"lock": "package-lock.json", "folder": "node_modules"}`.
+`prepare` may say which file locks a project's packages and which folder they are installed in: `ready: {"lock": "package-lock.json", "folder": "node_modules"}`. With `image` it also says in which image they were made; without it, only packages made in the session's own image are used.
 
 A session with the task `ready` makes them. It gets the newest commit of the main branch and never a job's code, has no model, and installs. The runner keeps that folder as one file that it never unpacks itself, named by project, lock file, image and place. Any other session of that project with the same lock file gets a copy of its own; what it does to it stays with it. A job that changes the lock file installs for itself, and that is never kept. Nothing is shared between projects, and no build results are shared at all.
 
 The engine orders one for each machine that runs the project's tests, once for each lock file. It has to be told: the fact `lock` {project, tip, version, lock} says what the packages of that main version depend on, such as `Source.number(project, tip, lock file)` with the image's number, or nothing when there are none. It is sent after every new `tip`. `about` of the session is that text. After four failures it waits for another lock file; meanwhile everyone installs for themselves.
+
+An agent gets them only when they leave half of its disk free.
+
+What an image declares about its tools (`ENV`, such as where a package manager lies) also holds for the tests and for the agent's commands. `PATH`, `HOME`, Git's own names and every name that sounds like a secret are left out.
 
 ## Going on
 

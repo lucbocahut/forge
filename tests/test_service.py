@@ -89,6 +89,25 @@ class Case(unittest.TestCase):
         return self.db.value('SELECT count(*) FROM work WHERE merged IS NOT NULL') >= n
 
 
+class Packages(Case):
+    MORE = 'lock = "test.sh"\npackages = "packages"\ninstall = "mkdir packages && echo here > packages/one"\n'
+
+    def test_everybody_gets_the_packages_that_were_made_once(self):
+        """The main version brings the order for them by itself. Tests, builders and inspectors then find them."""
+        self.start()
+        made = self.until(lambda: self.db.row("SELECT * FROM session WHERE task = 'ready' AND ended_at IS NOT NULL"), 120)
+        self.assertEqual(made['ending'], 'done')
+        self.hub.issue('Owner', 'Say done', '', ['ready'])
+        self.until(self.merged, 120)
+        found = {}
+        for folder in (self.root / 'forge/data/runner/sessions').iterdir():
+            c = json.loads((folder / 'session.json').read_text())['command']
+            if c['task'] in ('build', 'check') and (folder / 'outcome').exists() and c['work']:
+                found[c['task'], c['about']] = json.loads((folder / 'outcome').read_text())['ready']
+        self.assertEqual(found, {('build', ''): True, ('check', 'test'): True, ('check', 'code'): True})
+        self.assertEqual(self.db.value("SELECT count(*) FROM session WHERE task = 'ready' AND about = ?", made['about']), 1)
+
+
 class OnAMac(Case):
     MORE = 'mac = 17\n'
 
@@ -134,6 +153,7 @@ class Whole(Case):
         self.until(self.merged)
         self.assertEqual([s for s in self.sessions() if s[0] == 'build' or s[1] == 'code'], [('build', '', 'done'), ('check', 'code', 'done')] * 2)
         self.assertEqual([len(t['facts']['sent_back']) for t in self.told('build')], [0, 1])
+        self.assertEqual({t['facts']['test_run']['result'] for t in self.told('check')}, {'passed'})
         self.assertIn('It says too little', self.told('build')[1]['facts']['sent_back'][0]['found'])
 
     def test_a_question_and_its_answer(self):

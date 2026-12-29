@@ -67,6 +67,8 @@ live = "/etc/forge-release/shop-live"
 close = "/etc/forge-release/shop-close"
 ```
 
+The packages are made once, from the main branch, and every test run, builder and inspector gets a copy. For Rust: `needs = ["web", "rust"]`, `lock = "Cargo.lock"`, `packages = "cargo-packages"`, `install = "cargo fetch --locked"`. An inspector also gets the outcome of the test run on the same commit, with the end of what it printed, and does not repeat it.
+
 `release new|back COMMIT FOLDER` puts the files in FOLDER online, for good (`new`) or because a release failed (`back`). It may be asked twice for the same. `live` prints the full commit that is online: ask the running program, do not remember it, because this answer decides whether a release worked. `close` and `open` shut a project off and open it again when there are signs of a break-in; without them Forge stops its own work and asks you.
 
 When `release` fails, the end of what it wrote to standard error goes to the builder who repairs it, and so to a model: write no secret there.
