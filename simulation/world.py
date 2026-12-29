@@ -15,11 +15,12 @@ CREW = [  # name, role, model, machine (None: any that offers what it needs), GB
     ('Ember', 'builder', 'claude', None, 8, ['ios']), ('Bolt', 'builder', 'codex', 'linux', 8, ['database']), ('Juno', 'builder', 'claude', 'linux', 12, ['big', 'database']),
     ('Cleo', 'builder', 'claude', 'linux', 6, []), ('Dash', 'builder', 'codex', 'linux', 4, []), ('Iris', 'code', 'claude', 'linux', 3, []), ('Rune', 'code', 'codex', 'linux', 3, []),
     ('Kit', 'tryout', 'claude', 'linux', 4, []), ('Moss', 'privacy', 'claude', 'linux', 3, []), ('Flint', 'security', 'codex', 'linux', 3, []), ('Pixel', 'simulator', 'codex', None, 8, []),
-    ('Hoot', 'watch', 'claude', 'linux', 2, []), ('Tests 1', 'test', None, 'linux', 4, []), ('Tests 2', 'test', None, 'linux', 4, [])]
+    ('Hoot', 'watch', 'claude', 'linux', 2, []), ('Tests 1', 'test', None, 'linux', 4, []), ('Tests 2', 'test', None, 'linux', 4, []), ('Mac builds', 'mac', None, 'mac', 10, [])]
+MAC_PROJECT = 'pocket'                         # an iPhone app: every commit is also built on the Mac, by GitHub
 PROJECTS = [('atlas', 'script', [{'name': 'logs', 'every': 86400}]), ('pocket', 'iphone', []), ('letters', 'merge', [])]
 THINGS = ['Search by date', 'Faster start', 'Clearer errors', 'Export to a table', 'Dark colors', 'Larger text', 'Undo for lists', 'Fewer notices', 'Shared folders', 'Better pictures', 'Sort by name', 'Offline notes',
           'Shorter sign-up', 'Print a page', 'Keyboard keys', 'Weekly summary']
-NEEDS = {'Ember': ['xcode'], 'Pixel': ['xcode'], 'Kit': ['browser'], 'Bolt': ['database'], 'Juno': ['database']}
+NEEDS = {'Mac builds': ['xcode'], 'Ember': ['xcode'], 'Pixel': ['xcode'], 'Kit': ['browser'], 'Bolt': ['database'], 'Juno': ['database']}
 GB = 1024
 MACHINES = {  # name: size, never for agents, inside, offers
     'one mac': {'mac': (64, 12 + 6, None, {'xcode': 1}), 'linux': (32, 4, 'mac', {'browser': 2, 'database': 2})},
@@ -42,7 +43,7 @@ def furnish(db, day_minutes=None, layout='one mac'):
         for name in ('claude', 'codex'):
             db.add('model', name=name)
         for rank, (name, ship, scans) in enumerate(PROJECTS, 1):
-            p = db.add('project', name=name, rank=rank, state='on', ship=ship, scans=scans, checks_when={'security': ['**/auth*']}, tip=f'{name}@0', live=f'{name}@0')
+            p = db.add('project', name=name, rank=rank, state='on', ship=ship, scans=scans, checks=['test', 'code'] + ['mac'] * (name == MAC_PROJECT), checks_when={'security': ['**/auth*']}, tip=f'{name}@0', live=f'{name}@0')
             db.add('agent', name=f'Manager of {name}', role='manager', model='claude', machine=ids['linux'], memory_mb=2 * GB, manages=p)
         for name, role, model, machine, memory, can in CREW:
             a = db.add('agent', name=name, role=role, model=model, machine=ids.get(machine), memory_mb=memory * GB, can=can, needs=NEEDS.get(name, []))
@@ -77,6 +78,7 @@ class World:
         self.heads, self.saved, self.merged, self.effects = {}, {}, {}, {}
         self.results, self.pulls, self.by_person = {}, {}, set()      # what agents hold ready; pull requests; merged by a person
         self.public_fails, self.install_fails, self.takes = 0.0, False, True
+        self.builds, self.mac_free, self.mac_silent = {}, 0.0, 0.0     # what GitHub's runner on the Mac did with each commit; how often the Mac itself fails
         self.kept, self.packages = {}, []                             # results on the machines; packages made: (machine, project, lock)
         self.passed = set()                   # (head, tip) for tests, (head, name) for inspectors
         # how bad it is
@@ -221,6 +223,10 @@ class World:
             if self.home not in (name, n):
                 self.tell(1, kind='machine', name=n, version=m['version'], up=False)
             self.at(self.now + minutes, m.update, {'up': True})
+            if n == 'mac':
+                for b in (b for builds in self.builds.values() for b in builds if b['end'] > self.now):
+                    b.update(end=self.now + minutes, result='machine')
+                self.mac_free = max(self.mac_free, self.now + minutes)
         if self.home == name:                 # the engine lives there, so nobody reports it
             self.off = (self.now, self.now + minutes)
 
@@ -349,15 +355,17 @@ class World:
         spec, p, work = self.spec(c), c['project'], c['work']
         n = sum(1 for h in self.results.values() if h['work'] == work)
         chance = spec.get('fail', .15) * (.5 if n else 1)
-        bugs = {'code'} if spec.get('impossible') or spec.get('hard_for') == c['model'] else {k for k in ('test', 'code', *spec.get('checks', ())) if self.rnd.random() < chance / 2}
+        bugs = {'code'} if spec.get('impossible') or spec.get('hard_for') == c['model'] else {k for k in ('test', 'code', *(['mac'] if p == MAC_PROJECT else []), *spec.get('checks', ())) if self.rnd.random() < chance / 2}
         if spec.get('twice'):
             bugs = {'code'} if n < 2 else set()
+        if spec.get('first') and not n:
+            bugs = {spec['first']}
         breaks = spec.get('breaks', False)
         if spec.get('repairs') == 'release' and self.repair_fails > 0:
             breaks = True
         made = f'r{len(self.results) + 1}'
         self.results[made] = {'work': work, 'project': p, 'base': next(i for i, x in enumerate(self.main[p]) if x['tip'] == c['tip']), 'bugs': bugs, 'area': spec.get('area'), 'breaks': breaks,
-                              'repairs': spec.get('repairs'), 'needs': {'code', *spec.get('checks', ()), *(['security'] if spec.get('files') else [])}, 'number': spec.get('number'), 'files': spec.get('files', ['a.py']), 'lock': made if spec.get('packages') else None}
+                              'repairs': spec.get('repairs'), 'needs': {'code', *(['mac'] if p == MAC_PROJECT else []), *spec.get('checks', ()), *(['security'] if spec.get('files') else [])}, 'number': spec.get('number'), 'files': spec.get('files', ['a.py']), 'lock': made if spec.get('packages') else None}
         self.kept[c['fence']] = made
         self.saved.pop(work, None)
         self.machines[c['machine']]['disk'] += self.grows
@@ -373,11 +381,57 @@ class World:
         if pull['state'] != 'open' or pull['strange']:
             return {'kind': 'published', 'ok': False, 'work': c['work'], 'why': 'The branch is not as Forge left it.'}
         head = f'c{len(self.heads) + 1}'
-        self.heads[head] = self.results[c['head']]
+        self.heads[head] = {**self.results[c['head']], 'on': self.main[c['project']][self.results[c['head']]['base']]['tip']}
+        return self.new_head(c, pull, head, c['with'])
+
+    def new_head(self, c, pull, head, holds):
         pull['head'] = head
+        self.build(c['project'], c['work'], head)
         self.tell(.2, kind='checks', project=c['project'], work=c['work'], head=head, state='running', failed=[])
         self.tell(6, kind='checks', project=c['project'], work=c['work'], head=head, state='failed' if self.rnd.random() < self.public_fails else 'passed', failed=[])
-        return {'kind': 'published', 'ok': True, 'work': c['work'], 'head': head, 'pull': pull['number'], 'files': self.heads[head]['files']}
+        return {'kind': 'published', 'ok': True, 'work': c['work'], 'head': head, 'pull': pull['number'], 'files': self.heads[head]['files'], 'with': holds}
+
+    def build(self, p, work, head):
+        """GitHub's runner on the Mac takes one build after another."""
+        if p != MAC_PROJECT:
+            return
+        begin = max(self.now + .5, self.mac_free)
+        self.mac_free = begin + 15 + 20 * self.rnd.random()
+        result = 'machine' if self.rnd.random() < self.mac_silent else 'failed' if 'mac' in self.heads[head]['bugs'] else 'passed'
+        self.builds.setdefault(head, []).append({'begin': begin, 'end': self.mac_free, 'result': result})
+        if result != 'passed':
+            self.tell(self.mac_free - self.now, kind='checks', project=p, work=work, head=head, state='failed', failed=['mac'])
+
+    def obey_look(self, c):
+        """What `forge/mac` reads on GitHub. It says nothing while a build waits or runs."""
+        builds, f = self.builds[c['head']], {'fence': c['fence']}
+        if not self.github or builds[-1]['end'] > self.now:
+            return
+        if c['over']:
+            return self.tell(kind='gone', **f)
+        state = builds[-1]['result']
+        if state == 'passed':
+            self.passed.add((c['head'], 'mac'))
+        self.tell(kind='done', **f, result={'head': c['head'], 'state': state, **({'finding': 'A.swift:3: it does not compile'} if state == 'failed' else
+                                            {'why': 'The app or its tests did not start.', 'again': len(builds) < 2} if state == 'machine' else {})})
+
+    def do_again(self, c):
+        pull = self.pulls[c['work']]
+        if pull['state'] != 'open' or pull['head'] != c['head']:
+            return {'ok': False}
+        self.build(c['project'], c['work'], c['head'])
+        return {'ok': True}
+
+    def do_update(self, c):
+        """The same work on a newer main version is another commit: nothing that was checked before counts for it."""
+        p, pull, old = c['project'], self.pulls[c['work']], self.heads[c['head']]
+        at = next(i for i, x in enumerate(self.main[p]) if x['tip'] == c['tip'])
+        clash = old['area'] and any(x['area'] == old['area'] for x in self.main[p][old['base'] + 1:at + 1])
+        if pull['state'] != 'open' or pull['strange'] or pull['head'] != c['head'] or clash:
+            return {'kind': 'published', 'ok': False, 'work': c['work'], 'why': 'It cannot be brought up to date.'}
+        head = f'c{len(self.heads) + 1}'
+        self.heads[head] = {**old, 'base': at, 'on': c['tip']}
+        return self.new_head(c, pull, head, [c['tip']])
 
     def pull_of(self, p, n):
         return next(w for w in reversed(self.issues[p][n]['works']) if self.pulls.get(w, {}).get('state') == 'open' and not self.pulls[w]['strange'])
@@ -529,6 +583,8 @@ class World:
             self.wrong('merged twice')
         if (c['head'], c['tip']) not in self.passed or any((c['head'], n) not in self.passed for n in h['needs']):
             self.wrong('merged without every check on that commit')
+        if 'mac' in h['needs'] and h['on'] != on:
+            self.wrong('merged a Mac build of something else')
         pull['state'] = 'merged'
         self.apply_merge(p, h['work'], c['head'])
         return {'ok': True, 'on': on}
@@ -564,7 +620,7 @@ class World:
     def obey_effect(self, c):
         """GitHub and the machines do each thing once for its key and answer the same when asked again."""
         kind, key = c['do'], c['key']
-        if kind in ('publish', 'merge', 'issue', 'close', 'sync') and not self.github or kind == 'publish' and not self.takes:
+        if kind in ('publish', 'update', 'again', 'merge', 'issue', 'close', 'sync') and not self.github or kind == 'publish' and not self.takes:
             return
         if key not in self.effects:
             extra = getattr(self, 'do_' + kind)(c)

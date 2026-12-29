@@ -321,6 +321,27 @@ class WritingTest(Case):
         self.assertEqual(git(self.hub.repo, 'rev-parse', second['head'] + '^@').split(), [first['head'], tip])
         self.assertTrue(self.merge(second['head'])['ok'])
 
+    def test_a_branch_is_brought_up_to_date(self):
+        first = self.publish()
+        tip = self.hub.commit('main', {'other.txt': 'x'})
+        ask = dict(do='update', project='thing', work=1, tip=tip)
+        self.p.want(self.now, {**ask, 'key': 'update:1:0', 'head': first['head']})
+        new = next(f for f in self.finish() if f['kind'] == 'published')
+        self.assertEqual((new['ok'], new['pull'], new['files'], new['with']), (True, first['pull'], ['new.txt'], [tip]))
+        self.assertEqual(git(self.hub.repo, 'rev-parse', new['head'] + '^@').split(), [first['head'], tip])
+        self.assertEqual(git(self.hub.repo, 'ls-tree', '--name-only', new['head']).split(), ['new.txt', 'other.txt', 'readme.md'])
+        self.assertEqual(self.read('strange'), [])
+        self.p.want(self.now, {**ask, 'key': 'update:1:1', 'head': first['head']})
+        self.assertIn('not the commit', self.finish()[0]['why'])
+        self.assertTrue(self.merge(new['head'])['ok'])
+
+    def test_a_branch_that_does_not_fit_is_left_alone(self):
+        first = self.publish()
+        tip = self.hub.commit('main', {'new.txt': 'something else'})
+        self.p.want(self.now, dict(do='update', key='update:1:0', project='thing', work=1, head=first['head'], tip=tip))
+        self.assertIn('does not fit', self.finish()[0]['why'])
+        self.assertEqual(self.hub.ref('forge/work-1'), first['head'])
+
     def test_a_result_begun_before_the_last_one_arrived(self):
         base = self.hub.ref('main')
         first = self.publish()
