@@ -195,6 +195,33 @@ class Facts(unittest.TestCase):
         self.assertGreaterEqual(sum(r['release_failed'] for r in built), 1)
 
 
+class Waiting(unittest.TestCase):
+    def ending(self, minutes, waits):
+        """A session whose container does not come. Its machine speaks every minute."""
+        db = Store(':memory:'); self.addCleanup(db.db.close)
+        furnish(db)
+        engine = Engine(db)
+        engine.report(0, {'kind': 'machine', 'name': 'linux', 'version': 1, 'boot': 1, 'up': True, 'running': [], 'moved': []})
+        engine.step(0)
+        s = db.row('SELECT * FROM session')
+        for n in range(1, minutes + 1):
+            engine.report(60 * n, {'kind': 'machine', 'name': 'linux', 'version': n + 1, 'boot': 1, 'up': True, 'running': [], 'moved': []})
+            if n <= waits:
+                engine.report(60 * n, {'kind': 'waits', 'fence': s['fence']})
+            engine.step(60 * n)
+        return s, db.row('SELECT * FROM session WHERE id = ?', s['id'])
+
+    def test_what_forge_still_gets_ready_costs_a_session_nothing(self):
+        s, now = self.ending(200, 200)
+        self.assertIsNone(now['ending'])
+        self.assertEqual((now['deadline'] - s['deadline'], now['started_at'] - s['started_at']), (12000, 12000))
+
+    def test_without_that_it_is_away_after_ten_minutes(self):
+        self.assertEqual(self.ending(12, 0)[1]['ending'], 'away')
+        s, now = self.ending(45, 30)                             # it waited, and then its image could not be made
+        self.assertEqual((now['ending'], now['ended_at']), ('away', 41 * 60))
+
+
 class GitHub(unittest.TestCase):
     def test_the_github_part_takes_every_command(self):
         w, bad = play(number['A scan goes wild and finds 200 things'], log=[])

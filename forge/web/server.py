@@ -112,7 +112,7 @@ class Host(threading.Thread):
             self.changed.notify_all()
 
     def extra(self):
-        return {'sim': None}
+        return {'sim': None, 'ready': None}
 
     def do(self, ask):
         if ask['do'] == 'hide':
@@ -132,9 +132,10 @@ class Host(threading.Thread):
 class Live(Host):
     """The store of a running engine, which may live in another process."""
 
-    def __init__(self, path):
+    def __init__(self, path, progress=lambda: None):
+        """`progress()` -> [how many images are ready, how many there are], or None when nobody waits for one."""
         super().__init__()
-        self.path, self.seen = Path(path), None
+        self.path, self.seen, self.progress = Path(path), None, progress
         if not self.path.is_file():
             raise FileNotFoundError(f'there is no store at {path}')
 
@@ -142,8 +143,11 @@ class Live(Host):
         self.db = Store(str(self.path))
         self.engine = Engine(self.db)
 
+    def extra(self):
+        return {'sim': None, 'ready': self.progress()}
+
     def tick(self):
-        version = self.db.value('PRAGMA data_version')
+        version = self.db.value('PRAGMA data_version'), self.progress()
         if version != self.seen:
             self.seen = version
             self.publish()

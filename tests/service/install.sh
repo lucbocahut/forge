@@ -46,6 +46,7 @@ link=$($n device | tail -1); code=${link##*/}
 curl -s -o /dev/null -c /tmp/box-cookie -H 'Origin: http://127.0.0.1:18790' --data-urlencode "code=$code" http://127.0.0.1:18790/in
 [ "$(curl -s -o /dev/null -w '%{http_code}' -b /tmp/box-cookie http://127.0.0.1:18790/)" = 200 ] || bad 'a signed-in device'; rm /tmp/box-cookie
 ok 'it runs, and only a signed-in device sees the screens'
+[ "$(stat -c '%U %a' /var/lib/$n/proofs.json)" = "$n 600" ] && grep -q '"on": "' /var/lib/$n/proofs.json || bad 'its account cannot keep what was proven'; ok 'what was proven can be kept, for its account only'
 $n start; $n status | grep -q allowed || bad start; $n stop; $n status | grep -q 'work: stopped' || bad stop; ok 'start and stop'
 copy=$($n backup | tail -1); [ -s "$copy/data/engine.sqlite" ] || bad 'backup'; find "$copy" | grep -q login && bad 'a sign-in in the backup'; ok 'backup'
 $n restore "$copy" 2>/dev/null && bad 'restore while it runs'

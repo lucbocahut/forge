@@ -25,6 +25,8 @@ While other checks run on a commit, the engine looks at its Mac build too, with 
 
 Such a build says something about one commit alone. So when the main branch moved, the next to merge gets a new commit on top of it (`update`, answered by `published`) and all its checks run again. Only one at a time, and for at most six hours the others wait for it; an urgent job may pass.
 
+The fact `waits` {fence} says that Forge itself still gets something ready for a session that has not begun, such as its image. That time is not the session's: its start and its end move along, and it does not end as `away`.
+
 The fact `stop` {work} is the person stopping one job. Its issue stays open, and nobody plans it again by itself. Repairs are Forge's own and cannot be stopped this way.
 
 Of a model at its limit the store keeps until when, and in `sure` whether somebody said so or it is only the time to try again; `used` is the part of the limit that is used, empty when unknown.

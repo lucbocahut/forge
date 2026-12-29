@@ -147,7 +147,7 @@ function player() {
 function whole() {
   const at = pic.agents.filter((a) => a.busy).length, asks = pic.questions.length, view = (id, name) => h('button', { 'aria-pressed': String(state.view === id), onclick: () => show({ view: id, open: null }) }, name);
   return [
-    h('header', { key: 'top' }, h('strong', { class: 'name' }, 'Forge'), h('button', { class: 'link busyness', onclick: open('mac'), 'aria-haspopup': 'dialog' }, `${at} of ${pic.agents.length} at work, ${pic.mac.used / 1024} of ${pic.mac.total / 1024} GB memory`),
+    h('header', { key: 'top' }, h('strong', { class: 'name' }, 'Forge'), h('button', { class: 'link busyness', onclick: open('mac'), 'aria-haspopup': 'dialog' }, `${pic.ready ? `Getting ready: ${pic.ready[0]} of ${pic.ready[1]}` : `${at} of ${pic.agents.length} at work`}, ${pic.mac.used / 1024} of ${pic.mac.total / 1024} GB memory`),
       h('div', { class: 'views', role: 'group', 'aria-label': 'View' }, view('floor', 'Factory'), view('board', 'Board')),
       h('button', { class: 'pill stop' + (pic.running ? '' : ' light'), onclick: () => act({ do: 'switch', on: !pic.running }) }, pic.running ? 'Stop everything' : 'Start again')),
     h('main', { key: 'main', inert: state.open ? true : null }, h('div', { class: 'title' }, h('h1', {}, state.view === 'board' ? 'Board' : 'Factory floor'),

@@ -62,6 +62,12 @@ class Reports:
         n = self.db.write('UPDATE session SET seen = ?, progress_at = ? WHERE fence = ? AND ended_at IS NULL AND seen IS NULL', f['version'], self.t, f['fence']).rowcount
         return 'taken' if n else 'known'
 
+    def on_waits(self, f):
+        """Forge itself still gets something ready for this session. That is not its time: it begins later, and ends as much later."""
+        n = self.db.write('UPDATE session SET deadline = deadline + ? - progress_at, started_at = started_at + ? - progress_at, progress_at = ? WHERE fence = ? AND ended_at IS NULL AND seen IS NULL',
+                          self.t, self.t, self.t, f['fence']).rowcount
+        return 'taken' if n else 'known'
+
     def on_gone(self, f):
         """One container is proven gone, or never was."""
         s = self.db.row('SELECT * FROM session WHERE fence = ?', f['fence'])

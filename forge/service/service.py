@@ -31,6 +31,7 @@ from forge.machines import inventory
 
 from . import briefs
 from .logins import Lost
+from .proofs import Proofs, ground
 from .sandbox import HOURS
 from .settings import MAC, furnish
 
@@ -69,7 +70,7 @@ class Part(threading.Thread):
             self.db.db.execute('COMMIT')
 
     def run(self):
-        tries, opened = 0, False
+        tries, opened, said = 0, False, None
         while not self.forge.over.is_set():
             self.poked.clear()
             try:
@@ -77,10 +78,12 @@ class Part(threading.Thread):
                     self.open()
                     opened = True
                 again = self.turn()
-                tries, self.failed = 0, None
+                tries, self.failed, said = 0, None, None
             except NotYet as why:
                 again, self.failed = 1, None
-                LOG.info('%s waits: %s', self.name, why)
+                if str(why) != said:
+                    said = str(why)
+                    LOG.info('%s waits: %s', self.name, why)
             except Exception as error:
                 tries += 1
                 again, self.failed = min(SLOWEST, 2 ** min(tries, 9)), f'{type(error).__name__}: {error}'[:500]
@@ -151,7 +154,7 @@ class Hands(Part):
         agent = f.agent(c, project)
         image = f.images.of(agent)
         if not image:
-            raise NotYet(f'the image of {agent.name} is still being made')
+            raise NotYet(f'the image of {agent.name} is being made or proven', free=f.images.coming(agent))
         if c['task'] != 'scan' and not f.hubs[c['project']].has(*[x for x in (c['head'], c['tip']) if x]):
             raise NotYet('its commits are being fetched')
         return briefs.assignment(self.db, c, agent, project, image, f.hubs[c['project']].text, self.said, lambda: self.failed_release(c['project']), f.images.of(f.tester(project)))
@@ -279,47 +282,100 @@ class Hub(Part):
 
 
 class Images(Part):
-    """Builds what the agents need, and proves that it works before anyone relies on it."""
+    """Builds what the agents need, and proves that it works before anyone relies on it. What is waited for comes first, and each image
+    can be used as soon as it has passed. An hour before a proof ends it is made anew, while the old one still counts."""
 
     def __init__(self, forge):
         super().__init__(forge, 'images')
-        self.offers, self.ids, self.proven, self.guard = None, {}, {}, threading.Lock()
+        self.offers, self.ids, self.guard, self.total, self.bad = None, {}, threading.Lock(), None, {}
+        self.proofs = Proofs(forge.root / 'proofs.json', HOURS)
 
     def open(self):
-        pass
+        super().open()
+        self.before = json.loads(self.db.value('SELECT offers FROM machine WHERE name = ?', self.forge.settings.machine) or '{}')
+
+    def wanted(self):
+        """{name of the image: an agent that uses it}, those that are waited for most first."""
+        f = self.forge
+        crew = [a for a in f.settings.crew.values() if a.kind != 'deployer' and not build.on_a_mac(a)]
+        testers = [f.tester(p) for p in f.settings.projects.values()]
+        turns = [f.agent(c, f.settings.projects[c['project']]) for c in self.commands()
+                 if c['do'] == 'start' and c['project'] in f.settings.projects and (c['task'] != 'build' and c['task'] != 'check' or c.get('about') == 'test' or c['agent'] in f.settings.crew)]
+        out = {}
+        for agent in [a for a in crew if a.kind == 'manager'] + testers + [a for a in turns if not build.on_a_mac(a)] + crew:
+            out.setdefault(build.plan(agent)[-1][0], agent)
+        return out
 
     def turn(self):
-        f, found = self.forge, {}
-        everyone = [a for a in f.settings.crew.values() if a.kind != 'deployer' and not build.on_a_mac(a)] + [f.tester(p) for p in f.settings.projects.values()]
-        for agent in everyone:
-            name = build.plan(agent)[-1][0]
-            if name not in self.ids:
-                image, took = build.build(agent)
-                if any(took.values()):
-                    LOG.info('built the image of %s in %.0f s', agent.name, sum(took.values()))
-                for what in ('program', *(n for n in agent.needs if n in build.ORDER)):
-                    prove.prove(what, image)
-                self.sandbox(name, agent, image)
-            elif time.monotonic() > self.proven[name] + HOURS * 3600:
-                image = self.ids[name]
+        on = ground(self.forge.place)
+        if on and self.proofs.on and on != self.proofs.on:
+            LOG.info('the machine, Docker or the protection changed: every image is proven again')
+            with self.guard:
+                self.ids = {}
+        self.proofs.stand(on)
+        done = set()
+        while left := {n: a for n, a in self.wanted().items() if n not in done}:      # asked anew each time: somebody else may wait by now
+            self.total = len(left) + len(done)
+            name, agent = next(iter(left.items()))
+            done.add(name)
+            try:
+                self.ready(name, agent)
+            except Exception as error:                         # the others need not wait for this one
                 with self.guard:
-                    del self.ids[name]                         # nobody starts with it before it has passed again
-                self.sandbox(name, agent, image)
-            found.update({n: None for n in agent.needs if n in build.ORDER})
-        if self.offers is None or self.offers != found:
-            self.offers = found
-            f.hands.poke()
+                    self.ids.pop(name, None)
+                    self.bad[name] = error                     # until it has passed: a session must not wait for it without end
+                LOG.warning('the image of %s cannot be used: %s', agent.name, str(error)[-600:])
+        if bad := [f'{type(e).__name__}: {e}' for n, e in self.bad.items() if n in done]:
+            raise RuntimeError('; '.join(bad))
+        self.offer(self.found())
         return SLOWEST
 
-    def sandbox(self, name, agent, image):
-        self.forge.sandboxes.prove(agent.program, image)
+    def ready(self, name, agent):
+        what = [agent.program, 'program', *(n for n in agent.needs if n in build.ORDER)]
+        image = self.ids.get(name)
+        if not image:
+            image, took = build.build(agent)
+            if any(took.values()):
+                LOG.info('built the image of %s in %.0f s', agent.name, sum(took.values()))
+        age = self.proofs.age(image, what)
+        if age is None:
+            with self.guard:
+                self.ids.pop(name, None)                       # nobody starts with it before it has passed again
+        if age is None or age > (HOURS - 1) * 3600:
+            began = self.proofs.clock()
+            self.proofs.begin(image)
+            for n in what[1:]:
+                prove.prove(n, image)
+            self.forge.sandboxes.prove(agent.program, image)
+            self.proofs.pass_(image, what, began, ground(self.forge.place))
         with self.guard:
-            self.ids[name], self.proven[name] = image, time.monotonic()
+            self.ids[name] = image
+            self.bad.pop(name, None)
+        self.offer({**self.before, **(self.offers or {}), **{n: None for n in what[2:]}})
         self.forge.hands.poke()
+
+    def found(self):
+        return {n: None for a in self.wanted().values() for n in a.needs if n in build.ORDER}
+
+    def offer(self, found):
+        """While not everything has been looked at, what this machine offered before still counts: a turn then waits for its image, not for all."""
+        if self.offers != found:
+            self.offers = found
+            self.forge.hands.poke()
 
     def of(self, agent):
         with self.guard:
             return self.ids.get(build.plan(agent)[-1][0])
+
+    def coming(self, agent):
+        """Whether waiting for it makes sense."""
+        with self.guard:
+            return build.plan(agent)[-1][0] not in self.bad
+
+    def progress(self):
+        """[how many are ready, how many there are], or None when nobody has to wait."""
+        with self.guard:
+            return [len(self.ids), self.total] if self.total and len(self.ids) < self.total else None
 
     def any(self, program):
         """Some image that holds this program."""

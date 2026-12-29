@@ -111,7 +111,7 @@ class Command:
             signal.signal(number, lambda *_: over.set())
         with forge.alone():
             forge.start()
-            host = Live(forge.path)
+            host = Live(forge.path, forge.images.progress)
             server = Server(host, s.screens, door=self.door, address=s.address or None)
             host.start()
             threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -120,7 +120,7 @@ class Command:
                 dead = [p.name for p in forge.parts if not p.is_alive()]
                 if dead or not host.is_alive():                # systemd starts it again, and it goes on where it was
                     raise SystemExit(f'A part of Forge ended: {", ".join(dead) or "screens"}')
-                (s.root / 'parts.json').write_text(json.dumps({'at': time.time(), 'failed': {p.name: p.failed for p in forge.parts if p.failed}}))
+                (s.root / 'parts.json').write_text(json.dumps({'at': time.time(), 'ready': forge.images.progress(), 'failed': {p.name: p.failed for p in forge.parts if p.failed}}))
             host.stop(), server.shutdown(), forge.stop()
 
     def check(self, _):
@@ -153,7 +153,12 @@ class Command:
         for p in db.all('SELECT * FROM project ORDER BY rank'):
             works = db.value('SELECT count(*) FROM work WHERE project = ? AND merged IS NULL AND dropped IS NULL', p['id'])
             print(f'  {p["name"]}: {p["state"]}, {works} works, main {p["tip"][:9] or "not read yet"}')
-        print(f'  {db.value("SELECT count(*) FROM session WHERE released_at IS NULL")} agents at work')
+        ready = alive and parts.get('ready')
+        if ready:
+            print(f'  getting ready: {ready[0]} of {ready[1]}')
+        busy = db.value('SELECT count(*) FROM session WHERE released_at IS NULL AND (seen IS NOT NULL OR on_mac)')
+        if busy or not ready:
+            print(f'  {busy} agents at work')
         for m in db.all("SELECT * FROM model WHERE state <> 'ok'"):
             print(f'  {m["name"]}: {m["state"]}')
         for name, why in parts['failed'].items():

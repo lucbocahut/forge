@@ -180,7 +180,7 @@ class Simulation(Host):
         self.world.run(self.opens)
 
     def extra(self):
-        return {'sim': {'playing': self.playing, 'speed': self.speed}}
+        return {'sim': {'playing': self.playing, 'speed': self.speed}, 'ready': None}
 
     def tick(self):
         now, self.mark, before = time.monotonic(), time.monotonic(), self.mark

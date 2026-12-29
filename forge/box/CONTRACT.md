@@ -30,6 +30,7 @@ The image needs Python at `/usr/local/bin/python3`, Git, the files of `forge/box
 | `machine` | each pass: version, boot, disk, `running` (whatever may still hold memory), `moved`, and what each one used |
 | `done` | once its package is on disk: `result`, or `away` when the model could not be used; `used`: the tokens the model program counted (`in` with the cached ones, `cached`, `out`), left out when it did not say; `measured`: memory, processor, disk. Without a result `{"failed": why}`, and `cannot` when the agent itself said that it cannot do this |
 | `model` | when the model refused: `limit` or `signed out`; `seconds` until it works again, left out when it did not say. Whoever knows it may add `used`: the part of the limit that is used, 0 to 1 |
+| `waits` | each pass while Forge itself still gets ready what a session needs, such as its image: this time is not the session's |
 | `gone` | when nothing of it is left: proven, not assumed |
 | `effect` | when finished work was cleaned |
 
