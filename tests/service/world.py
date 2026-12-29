@@ -62,7 +62,7 @@ class Model:
                     ask.append({'number': i['number'], 'text': 'Which colour?', 'why': 'It is a matter of taste.', 'advice': 0, 'final': False,
                                 'options': [{'text': x, 'then': '', 'allows': False} for x in ('Blue', 'Green')]})
                 elif i['open'] and not any(i['number'] in w['issues'] for w in facts['work']):
-                    works.append({'title': i['title'], 'why': i['text'], 'issues': [i['number']], 'checks': [], 'needs': [], 'wish': 'juno', 'urgent': False, 'after': None, 'final': False, 'permit': None})
+                    works.append({'title': i['title'], 'why': i['text'], 'issues': [i['number']], 'checks': [c for c in facts['checks'] if c in i['title']], 'needs': [], 'wish': 'juno', 'urgent': False, 'after': None, 'final': False, 'permit': None})
             named = {n for w in works for n in w['issues']} | {a['number'] for a in ask}
             return [], done({'works': works, 'ask': ask, 'drop': [], 'nothing': sorted({e['issue'] for e in facts['events'] if e['issue']} - named)})
         if c['task'] == 'build':
