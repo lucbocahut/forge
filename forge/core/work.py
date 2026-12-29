@@ -151,7 +151,9 @@ def _check(row):
 
 def _work(db, row):
     needs = tuple(json.loads(row['needs_json']))
+    waits = row['state'] == 'planned' and not row['approval_json'] and row['moved_why'] != 'Planned'
     return t.Work(**_plain(row, 'moved_why', 'merge_oid', 'go_ahead', 'ready_at', 'github_tests', 'tests_now'), needs=needs,
+                  why=row['moved_why'] if waits else None,
                   required=required_checks(needs, row['tests_now']), github_tests=row['tests_now'],
                   issues=tuple(t.Issue(*issue) for issue in db.execute(
                       'SELECT number,title,body,text_hash,latest_hash,seen_hash,latest_title,latest_body '
@@ -316,11 +318,17 @@ def propose(db, *, repository_id, issues, goal, done_when, risk, needs, base_bra
     return work_id
 
 
+def say(db, work, why=None):
+    """What this planned Work waits for, on the board. None: nothing special."""
+    if work.why != why:
+        _set(db, work.id, moved_why=why or 'Planned')
+
+
 def _approve(db, work, scope, person, source, now, **fields):
     _require(work.state == 'planned', 'not_planned', 'Only a planned Work can be approved')
     _require(work.scope_hash == scope, 'stale', 'The approval is for another scope')
     if not work.approved:
-        _set(db, work.id, approval_json=_json(asdict(t.Approval(person, source, scope, now))), **fields)
+        _set(db, work.id, approval_json=_json(asdict(t.Approval(person, source, scope, now))), moved_why='Planned', **fields)
 
 
 def approve(db, work_id, *, scope_hash, actor, labeled_at, edited_at, now, parent=None, members=()):
