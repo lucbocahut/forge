@@ -163,7 +163,7 @@ class Runner:
         base = c.get('head') or c.get('tip')
         task = {'fence': c['fence'], 'task': c['task'], 'about': c.get('about', ''), 'program': settings.get('program'), 'model': settings.get('model'),
                 'code': settings['code'], 'base': base, 'merge': c['tip'] if c.get('about') == 'test' and c.get('head') and c.get('tip') else None,
-                'deadline': self.clock() + 60 * settings['limits']['minutes'], 'grace': GRACE, 'environment': self.place.environment(settings),
+                'deadline': self.clock() + 60 * settings['limits']['minutes'], 'grace': GRACE, 'environment': {**self.place.declared(settings['image']), **self.place.environment(settings)},
                 **{k: given.get(k) for k in ('instructions', 'facts', 'schema', 'test')}}
         problem = None
         try:
@@ -187,7 +187,8 @@ class Runner:
 
     def packages_for(self, c, settings, task, ready, folder):
         """Installed packages of this project, for this image and for the lock file on the main branch. Only a session with the task
-        'ready' makes them: it gets the main branch alone, never a job's code. A job with another lock file installs for itself."""
+        'ready' makes them: it gets the main branch alone, never a job's code. A job with another lock file installs for itself.
+        `image` names the image they were made in, when that is not this session's own."""
         if not ready:
             return
         if any(not re.fullmatch(r'(?!\.)[A-Za-z0-9._-]+(/(?!\.)[A-Za-z0-9._-]+)*', ready[k]) for k in ('lock', 'folder')):
@@ -195,7 +196,7 @@ class Runner:
         number = self.source.number(c['project'], c['tip'], ready['lock'])
         if c['task'] == 'ready' and (c.get('head') or settings.get('program') or settings['code'] != 'read' or not number):
             raise Unusable('packages are made from the main branch alone')
-        name = hashlib.sha256(json.dumps([c['project'], number, settings['image'], ready['lock'], ready['folder']]).encode()).hexdigest()[:32]
+        name = hashlib.sha256(json.dumps([c['project'], number, c['task'] != 'ready' and ready.get('image') or settings['image'], ready['lock'], ready['folder']]).encode()).hexdigest()[:32]
         place = self.packages / hashlib.sha256(c['project'].encode()).hexdigest()[:16]
         if number:
             task['ready'] = {'lock': ready['lock'], 'folder': ready['folder'], 'number': number, 'file': f'{place.name}/{name}.tar'}

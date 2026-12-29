@@ -323,6 +323,21 @@ class Speed(Case):
         if not LIVE:
             w.image = 'sha256:' + 'b' * 64                             # another image: other packages
             self.assertFalse(self.check('five', job, main)[1])
+            self.READY = {**self.READY, 'image': 'sha256:' + 'a' * 64}  # unless it says where they were made
+            self.assertEqual(self.check('six', job, main), ('passed', True, 'A'))
+
+    def test_an_agent_gets_the_packages_of_the_tests(self):
+        w = self.world
+        main = self.lock('A')
+        self.make_ready('r1', main)
+        w.start('b1', ['commit'], tip=main, ready={**self.READY, 'image': w.image}); w.finish('b1')
+        self.assertTrue(w.outcome('b1')['ready'])
+
+    def test_what_the_image_says_about_its_tools_holds_and_nothing_secret(self):
+        w = self.world
+        w.start('f1', task='check', about='test', head=w.commits[1], settings={'program': None}, test='echo "$PYTHON_VERSION ${GPG_KEY:-none} ${LD_PRELOAD:-none} $PATH"')
+        w.finish('f1')
+        self.assertRegex(w.outcome('f1')['said'], r'^3\.12\.\d+ none none /usr/local/bin:/usr/bin:/bin')
 
     def test_nothing_but_the_main_branch_makes_ready_packages(self):
         w = self.world

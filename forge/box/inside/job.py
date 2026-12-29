@@ -76,6 +76,8 @@ class Job:
         lock, folder = self.repository / ready['lock'], self.repository / ready['folder']
         if not lock.is_file() or lock.is_symlink() or hashlib.sha256(lock.read_bytes()).hexdigest() != ready['number'] or folder.exists() or folder.is_symlink():
             return False
+        if self.task.get('program') and pack.stat().st_size * 2 > shutil.disk_usage(self.work).free:
+            return False                                       # an agent needs room to work more than it needs these
         if subprocess.run(['tar', '-xf', str(pack), '-C', str(folder.parent)], env=self.env, capture_output=True).returncode:
             shutil.rmtree(folder, ignore_errors=True)
             return False

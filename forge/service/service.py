@@ -154,7 +154,7 @@ class Hands(Part):
             raise NotYet(f'the image of {agent.name} is still being made')
         if c['task'] != 'scan' and not f.hubs[c['project']].has(*[x for x in (c['head'], c['tip']) if x]):
             raise NotYet('its commits are being fetched')
-        return briefs.assignment(self.db, c, agent, project, image, f.hubs[c['project']].text, self.said, lambda: self.failed_release(c['project']))
+        return briefs.assignment(self.db, c, agent, project, image, f.hubs[c['project']].text, self.said, lambda: self.failed_release(c['project']), f.images.of(f.tester(project)))
 
     def failed_release(self, repo):
         try:

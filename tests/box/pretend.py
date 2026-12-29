@@ -95,6 +95,8 @@ class Pretend:
         def given(flag):
             return [args[i + 1] for i, a in enumerate(args[:-1]) if a == flag]
         kind, rest = (args[0], args[1:]) if args[0] in self.things else ('container', args)
+        if kind == 'container' and args[:2] == ['image', 'inspect']:
+            return b'["PATH=/elsewhere", "PYTHON_VERSION=3.12.1", "GPG_KEY=0123", "LD_PRELOAD=/x"]\n'
         do, things = rest[0], self.things[kind]
         if do == 'version':
             return b'29.1.3\n'
