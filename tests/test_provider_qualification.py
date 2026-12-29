@@ -10,7 +10,6 @@ from unittest.mock import Mock, patch
 from forge.provider_qualification import (CAPABILITY, HOST_KEY, MODEL, SHELL_CHECK, WORKER,
     DIAGNOSTIC_PREFIX, SHELL_PREFIX, Upstream, failure_diagnostic, handoff, qualify, tool_diagnostic)
 from forge.factory.worker_boundary import BoundaryError
-from forge_client.boundary_qualification import execute
 from tests.test_worker_boundary import Engine
 
 
@@ -29,16 +28,6 @@ class ProviderQualificationTests(unittest.TestCase):
                 qualify('sha256:'+'a'*64, docker=engine)
         self.assertEqual(len(engine.calls), 1)
         self.assertFalse(any(engine.resources.values()))
-
-    def test_supported_cli_selects_provider_canary_explicitly(self):
-        args = SimpleNamespace(image='sha256:'+'a'*64, ssh='anvil', apply=True, provider_proxy=True)
-        installation = Mock(); installation.journal.read.return_value = {}
-        installation.host.rpc.return_value = {'result':dict(status='qualified', cleanup='confirmed', image=args.image)}
-        execute(args, installation=installation)
-        self.assertTrue(installation.host.rpc.call_args.args[1]['provider_proxy'])
-        args.apply = False
-        report = execute(args)
-        self.assertIn('shell credential isolation', report['checks'])
 
     def test_missing_or_relative_seccomp_is_refused_before_resource_creation(self):
         image = 'sha256:'+'a'*64

@@ -13,6 +13,9 @@ impact and minimal reproduction. Use synthetic data and redact credentials.
 
 ## Supported boundary
 
+Forge is being rebuilt. This section and the ones below describe the previous
+version, which is kept on the `old-forge` branch; parts of it are still on `main`.
+
 Forge is experimental operator software. The supported installer targets a
 dedicated Linux host. The service account, Docker daemon, host kernel and
 administrators are trusted. Docker workers share the host kernel: this is **not

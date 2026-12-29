@@ -206,4 +206,4 @@ dev dependency, and `/api/_nuxt_icon/**` (excluded from `proxyPaths()`) is
 answered by Nitro from that bundle.
 
 Hosts build and run this UI through `bin/forge setup` / `bin/forge update`; see
-[`docs/ui-deployment.md`](../docs/ui-deployment.md).
+`docs/ui-deployment.md`.
