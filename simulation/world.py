@@ -517,6 +517,8 @@ class World:
             if e['kind'] == 'issue' and i['works']:
                 out['drop'] += [w for w in i['works'] if self.db.value('SELECT 1 FROM work WHERE id = ? AND merged IS NULL AND dropped IS NULL', w)]
             parts, first = i['parts'], len(out['works'])
+            if e['kind'] in ('split', 'again'):              # only the part that was dropped; the others go on
+                parts = [{**self.specs[data['was']], 'after': None}]
             if e['kind'] == 'split':
                 i['splits'] += 1
                 parts = [{**x, 'size': max(5, x['size'] / 2), 'impossible': x.get('impossible') and i['splits'] < x.get('splits', 1), 'needs': [], 'after': None} for x in parts for _ in (0, 1)]
@@ -641,6 +643,10 @@ class World:
             if any(o['work'] == w for o in self.running()) or not self.db.value('SELECT 1 FROM work WHERE id = ? AND (merged IS NOT NULL OR dropped IS NOT NULL)', w):
                 self.wrong('removed unfinished work')
         for fence in c['results']:
+            if fence not in self.seen:           # ordered while its machine was off: it never came there, and the engine cannot know that
+                if self.db.value('SELECT seen FROM session WHERE fence = ?', fence) is not None:
+                    self.wrong('a session was seen that never began')
+                continue
             if self.seen[fence]['work'] not in c['works']:
                 self.wrong('removed a result of other work')
             self.kept.pop(fence, None)

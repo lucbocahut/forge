@@ -276,6 +276,16 @@ def _(w):
                        dropped_ones_stay=len({f for f in w.kept if w.db.value('SELECT w.dropped FROM session s JOIN work w ON w.id = s.work JOIN machine m ON m.id = s.machine WHERE s.fence = ? AND m.name = ?', f, 'linux')}))
 
 
+@scenario('A session that never began is cleaned with its work')
+def _(w):
+    w.at(8 * H - 1, w.machines['mac'].update, {'up': False})          # and nobody has noticed yet
+    w.at(8 * H, lambda: w.issue('pocket', 20, fail=0, needs=['ios']))
+    w.at(9 * H, w.machines['mac'].update, {'up': True})
+    w.at(20 * H, w.machines['mac'].update, {'disk': .93})
+    never = lambda: [r[0] for r in w.db.all("SELECT fence FROM session WHERE task = 'build'") if r[0] not in w.seen]
+    return lambda: say(all_began=not never(), not_cleaned=not count(w, "effect e, json_each(e.data, '$.results') f WHERE e.kind = 'clean' AND e.state = 'done' AND f.value = ?", *never()[:1] or ['']))
+
+
 @scenario('The packages of the main version change')
 def _(w):
     day(w, 8)
@@ -603,6 +613,21 @@ def _(w):
             w.at(w.now + 1, press)
     w.at(9 * H, press)
     return lambda: say(manager_not_told=not count(w, "event WHERE kind = 'merged by hand' AND handled_at IS NOT NULL"))
+
+
+@scenario('One part of an issue is made smaller while the other goes on', 4)
+def _(w):
+    w.at(8 * H, lambda: w.issue('atlas', parts=[{'size': 10, 'impossible': True, 'splits': 1, 'fail': 0}, {'size': 200, 'fail': 0, 'first': 'code'}]))
+    seen = []
+
+    def look():
+        works = w.issues['atlas'][1]['works']
+        if len(works) > 2:
+            seen.append(w.db.value('SELECT merged FROM work WHERE id = ?', works[1]))
+        else:
+            w.at(w.now + 1, look)
+    w.at(9 * H, look)
+    return lambda: say(other_was_done_already=seen != [None], parts=len(w.issues['atlas'][1]['works']) != 4, shipped=len(w.merged) != 3)
 
 
 @scenario('A person closes a pull request', 3)

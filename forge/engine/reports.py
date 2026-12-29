@@ -183,6 +183,7 @@ class Reports:
             need(w and not w['repairs'], 'that is not its work')
             self.drop(w, 'the manager planned it differently')
         before = {r[0] for r in db.all('''SELECT x.number FROM work_issue x JOIN work w ON w.id = x.work WHERE x.project = ? AND w.merged IS NULL AND w.dropped IS NULL''', p['id'])}
+        before -= {r[0] for r in db.all("SELECT number FROM event WHERE session = ? AND kind IN ('split', 'again')", s['id'])}     # this replaces a part that was dropped; other parts may go on
         for x in result.get('works', []):
             numbers = x['issues']
             need(isinstance(numbers, list) and numbers, 'work without an issue')
