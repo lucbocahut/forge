@@ -18,6 +18,7 @@ ACCESS = {'manager': 'Can plan work and ask you, not change code', 'builder': 'C
           'simulator': 'Can use the app in the simulator, not the code', 'mac': 'Reads what GitHub built on the Mac, and changes nothing'}
 SHIPS = {'merge': 'Merging is shipping. Nothing else runs.', 'script': 'Forge runs the release and looks whether it works. If not, the old version comes back and a repair is made.',
          'iphone': 'Forge makes an iPhone build of what was merged. If it does not work, the old version comes back and a repair is made.'}
+BOSSES = ('Maud', 'Otis', 'Pip', 'Nell', 'Gus', 'Ada', 'Rolf', 'Bea')
 FAILED = ('lost', 'quiet', 'late', 'failed')
 
 
@@ -25,6 +26,13 @@ def called(name):
     """atlas, or someone/atlas: Atlas"""
     name = name.split('/')[-1]
     return name[:1].upper() + name[1:]
+
+
+def shown(name, manages=None):
+    """What a person calls an agent. The engine knows a manager by its project, and the two test runners by number."""
+    if name.startswith('Manager of '):
+        return BOSSES[manages - 1] if manages and manages <= len(BOSSES) else 'The manager'
+    return {'tests 1': 'Tick', 'tests 2': 'Tock'}.get(name) or called(name)
 
 
 def listed(names):
@@ -66,7 +74,7 @@ class Picture:
         self.engine = Engine(db)
         self.engine.look()
         self.rooms()
-        self.agents = {a['id']: a for a in self.engine.agents}
+        self.agents = {a['id']: {**a, 'name': shown(a['name'], a['manages']), 'send': a['name']} for a in self.engine.agents}
         self.projects = {p['id']: p for p in db.all('SELECT * FROM project ORDER BY rank, id')}
         self.manager = {a['manages']: a for a in self.agents.values() if a['role'] == 'manager'}
         self.on = {s['agent']: s for s in db.all('SELECT * FROM session WHERE ended_at IS NULL')}
@@ -268,7 +276,7 @@ class Picture:
         db, out, built = self.db, [], 0
         for s in db.all('''SELECT s.*, a.name, a.model, t.result, v.passed, v.finding FROM session s JOIN agent a ON a.id = s.agent LEFT JOIN trial t ON t.session = s.id
                 LEFT JOIN verdict v ON v.session = s.id AND v.name <> 'test' WHERE s.work = ? AND s.ended_at IS NOT NULL ORDER BY s.ended_at''', w['id']):
-            n = s['name']
+            n = shown(s['name'])
             if s['ending'] == 'done' and s['task'] == 'build':
                 text = f'{n} {"repaired" if built else "built"} it in {long(max(1, s["minutes"]))}'
                 built += 1
@@ -307,7 +315,7 @@ class Picture:
         else:
             now = 'Resting. No waiting job is meant for ' + a['name'] + '.' if a['role'] != 'manager' else ''
         booked, places = self.booked.get(a['id']), self.places(a)
-        return {'id': f'a{a["id"]}', 'name': a['name'], 'role': a['role'], 'trade': 'iPhone builder' if a['role'] == 'builder' and 'ios' in a['can'] else TRADE[a['role']], 'project': home, 'job': f'w{s["work"]}' if s and s['work'] else None,
+        return {'id': f'a{a["id"]}', 'name': a['name'], 'send': a['send'], 'role': a['role'], 'trade': 'iPhone builder' if a['role'] == 'builder' and 'ios' in a['can'] else TRADE[a['role']], 'project': home, 'job': f'w{s["work"]}' if s and s['work'] else None,
                 'task': s and s['task'], 'busy': bool(s), 'away': away, 'now': now, 'queue': [f'w{w}' for w in self.queue[a['id']]], 'gives': self.gives(a, s), 'memory': booked or a['memory_mb'], 'booked': booked is not None, 'xcode': bool(places) and all(m['xcode'] for m in places), 'since': self.at(s['started_at']) if s else '',
                 'can': [{'what': 'Model', 'text': called(a['model']) if a['model'] else 'None, a plain program'}, {'what': 'Memory', 'text': f'{gb(a["memory_mb"])} GB at work, none at rest'},
                         {'what': 'Works on', 'text': called(' or '.join(self.machine_name(m) for m in places)) + (', one job at a time' if any(m['xcode'] for m in places) else '') if places else 'No machine has what it needs'},
@@ -375,7 +383,7 @@ class Picture:
                 did = {'passed': f'ran the tests of {s["title"]}: they pass.', 'failed': f'ran the tests of {s["title"]}: they fail.', 'conflict': f'found that {s["title"]} no longer fits the main version.'}[s['result']]
             else:
                 did = f'passed {s["title"]}.' if s['passed'] else f'sent {s["title"]} back: {s["finding"] or "something is missing"}.'
-            out.append((s['ended_at'], 1, s['id'], s['name'], did))
+            out.append((s['ended_at'], 1, s['id'], shown(s['name']), did))
         made = {}
         for w in db.all('SELECT * FROM work ORDER BY id DESC LIMIT 25'):
             made.setdefault((w['made_at'], w['project'], w['cause'] is None), []).append(w['title'])

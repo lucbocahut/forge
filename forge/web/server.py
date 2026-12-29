@@ -168,14 +168,14 @@ class Handler(BaseHTTPRequestHandler):
         secure = "default-src 'none'; style-src 'self' 'unsafe-inline'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
         more = {'Content_Security_Policy': secure, 'Referrer_Policy': 'same-origin'}
         if code is not None:
-            return self.answer(200, page('Sign in to Forge', 'This device can then see everything, answer questions, and stop and start Forge.', code), 'text/html; charset=utf-8', **more)
+            return self.answer(200, page('Sign in to Forge', 'This device will see everything Forge does. It can answer questions, and stop and start the work.', code), 'text/html; charset=utf-8', **more)
         size = self.headers.get('Content-Length', '')
         if not size.isdigit() or int(size) > 1000:
             self.close_connection = True
             return self.answer(400)
         new = self.server.door.enter(parse_qs(self.rfile.read(int(size)).decode(errors='replace')).get('code', [''])[0], device(self.headers.get('User-Agent')))
         if not new:
-            return self.answer(403, page('This link no longer works', 'It works once, for ten minutes. Make a new one on the server: forge device'), 'text/html; charset=utf-8', **more)
+            return self.answer(403, page('This link no longer works', 'Each link works once, for ten minutes. You make a new one on the server with `forge device`.'), 'text/html; charset=utf-8', **more)
         away = '; Secure' if self.headers.get('Origin', '').startswith('https:') else ''
         self.answer(303, Location='/', Set_Cookie=f'forge={new}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax{away}')
 
@@ -186,7 +186,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.server.door and path.startswith('/in/'):
             return self.enter(path[4:])
         if not self.welcome() and path not in ('/style.css', '/nunito.woff2'):
-            return self.answer(401, page('This device is not signed in', 'Make a link for it on the server: forge device'), 'text/html; charset=utf-8', Content_Security_Policy="default-src 'none'; style-src 'self' 'unsafe-inline'; font-src 'self'")
+            return self.answer(401, page('This device is not signed in', 'Open a sign-in link on it. You make one on the server with `forge device`.'), 'text/html; charset=utf-8', Content_Security_Policy="default-src 'none'; style-src 'self' 'unsafe-inline'; font-src 'self'")
         if path == '/events':
             return self.events()
         if path not in FILES:

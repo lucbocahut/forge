@@ -14,6 +14,8 @@ import re
 import secrets
 import time
 
+PAGE = Path(__file__).with_name('page') / 'door.html'
+
 MINUTES, DAYS = 10, 180        # how long a link works, and a device that was not used
 
 
@@ -104,6 +106,8 @@ def device(agent):
 
 
 def page(title, text, code=None):
-    button = f'<form method="post" action="/in"><input type="hidden" name="code" value="{escape(code)}"><button>Sign in this device</button></form>' if code else ''
-    return f'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Forge</title><link rel="stylesheet" href="/style.css">
-<main style="padding:15vh 8vw"><h1>{escape(title)}</h1><p>{escape(text)}</p>{button}</main></html>'''.encode()
+    """What somebody sees who is not signed in. `text` may hold one command, between backticks."""
+    words = re.sub('`([^`]+)`', r'<code>\1</code>', escape(text))
+    button = f'<form method="post" action="/in"><input type="hidden" name="code" value="{escape(code)}"><button class="pill yellow">Sign in this device</button></form>' if code else ''
+    parts = {'TITLE': escape(title), 'TEXT': words, 'BUTTON': button}
+    return re.sub('TITLE|TEXT|BUTTON', lambda m: parts[m[0]], PAGE.read_text()).encode()
