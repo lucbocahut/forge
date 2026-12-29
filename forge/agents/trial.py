@@ -75,7 +75,7 @@ def difference(expression):
 '''
 
 
-REVIEW = {**GOAL, 'commit': COMMIT, 'earlier_findings': [], 'test_output': '2 tests passed, 0 failed'}
+REVIEW = {**GOAL, 'commit': COMMIT, 'earlier_findings': [], 'code': 'All of it is in the difference; there is nothing else to open.', 'test_output': '2 tests passed, 0 failed'}
 AGENTS = [{'name': 'dash', 'for': 'small jobs', 'model': 'small and fast', 'can': ['web']},
           {'name': 'bolt', 'for': 'any job', 'model': 'strong', 'can': ['web', 'database']}]
 # case: (kind, assignment, what a right answer looks like)

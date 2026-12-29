@@ -109,7 +109,7 @@ class Sessions(Case):
         done = w.finish('f1')
         self.assertEqual((w.outcome('f1')['status'], list(done['result'])), ('late', ['failed']))
         db = Store()
-        self.addCleanup(db.close)
+        self.addCleanup(db.db.close)
         furnish(db)
         db.add('work', project=1, title='x', why='', checks=['test', 'code'], minutes_limit=1, made_at=0, head='h1')
         iris = db.value("SELECT id FROM agent WHERE name = 'Iris'")
