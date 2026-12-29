@@ -1,0 +1,181 @@
+-- The engine's store. Facts only: the stage of work, the place of an agent and every queue follow from them.
+-- Times are seconds, given by the caller. Text written by a model or a stranger is data; nothing here runs it.
+CREATE TABLE setting (name TEXT PRIMARY KEY, value) WITHOUT ROWID;   -- mode, day_minutes, clock (as given), time (the engine's own)
+
+CREATE TABLE machine (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK (kind IN ('server', 'mac')),
+  memory_mb INTEGER NOT NULL CHECK (memory_mb > 0), at_once INTEGER CHECK (at_once > 0),
+  up INTEGER NOT NULL DEFAULT 1, heard_at REAL, down_at REAL, disk REAL NOT NULL DEFAULT 0,       -- disk: the part in use, 0 to 1
+  version INTEGER NOT NULL DEFAULT 0, boot INTEGER NOT NULL DEFAULT 0);            -- its last report; both numbers only grow
+
+CREATE TABLE model (                                                 -- a program with a sign-in, such as claude or codex
+  name TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'ok' CHECK (state IN ('ok', 'limit', 'signed out')),
+  until REAL, since REAL NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+
+CREATE TABLE project (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, rank INTEGER NOT NULL,          -- the person's order; the lowest goes first
+  state TEXT NOT NULL DEFAULT 'off' CHECK (state IN ('off', 'on', 'stopped')),
+  ship TEXT NOT NULL CHECK (ship IN ('merge', 'script', 'iphone')),
+  checks TEXT NOT NULL DEFAULT '["test","code"]',                    -- always required, in this order
+  scans TEXT NOT NULL DEFAULT '[]',                                  -- [{"name": "logs", "every": 86400}]
+  tip TEXT NOT NULL, tip_version INTEGER NOT NULL DEFAULT 0,         -- the newest commit seen on the main branch
+  live TEXT, synced_at REAL NOT NULL DEFAULT 0);                     -- live: the release that last worked
+
+CREATE TABLE agent (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE,
+  role TEXT NOT NULL CHECK (role IN ('manager', 'builder', 'watch', 'test', 'code', 'tryout', 'privacy', 'security', 'simulator')),
+  model TEXT REFERENCES model, machine INTEGER NOT NULL REFERENCES machine, memory_mb INTEGER NOT NULL CHECK (memory_mb >= 0),
+  can TEXT NOT NULL DEFAULT '[]', manages INTEGER UNIQUE REFERENCES project, active INTEGER NOT NULL DEFAULT 1,
+  CHECK ((role = 'manager') = (manages IS NOT NULL)), CHECK ((role = 'test') = (model IS NULL)));
+CREATE TABLE allowed (project INTEGER NOT NULL REFERENCES project, agent INTEGER NOT NULL REFERENCES agent, PRIMARY KEY (project, agent)) WITHOUT ROWID;
+
+CREATE TABLE issue (
+  project INTEGER NOT NULL REFERENCES project, number INTEGER NOT NULL, version INTEGER NOT NULL, open INTEGER NOT NULL,
+  trusted INTEGER NOT NULL, title TEXT NOT NULL, text_hash TEXT NOT NULL DEFAULT '', PRIMARY KEY (project, number)) WITHOUT ROWID;
+
+CREATE TABLE work (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, project INTEGER NOT NULL REFERENCES project, title TEXT NOT NULL, why TEXT NOT NULL,
+  cause TEXT UNIQUE,                                                 -- work the engine makes itself, once for each cause
+  repairs TEXT CHECK (repairs IN ('main', 'release')), release INTEGER REFERENCES release,
+  urgent INTEGER NOT NULL DEFAULT 0, rank INTEGER NOT NULL DEFAULT 0, after INTEGER REFERENCES work,
+  checks TEXT NOT NULL, needs TEXT NOT NULL DEFAULT '[]', wish INTEGER REFERENCES agent, wish_by TEXT CHECK (wish_by IN ('manager', 'person')),
+  minutes_limit REAL NOT NULL, fresh_from INTEGER NOT NULL DEFAULT 0, -- failures of sessions up to this one are forgiven
+  final INTEGER NOT NULL DEFAULT 0, permit INTEGER REFERENCES question, -- a step that cannot be undone, and the option that allowed it
+  head TEXT UNIQUE, merged TEXT, dropped TEXT, made_at REAL NOT NULL, CHECK (merged IS NULL OR dropped IS NULL));
+CREATE INDEX work_open ON work (project) WHERE merged IS NULL AND dropped IS NULL;
+CREATE INDEX work_merged ON work (project, merged) WHERE merged IS NOT NULL;
+CREATE TABLE work_issue (work INTEGER NOT NULL REFERENCES work, project INTEGER NOT NULL, number INTEGER NOT NULL,
+  PRIMARY KEY (work, number), FOREIGN KEY (project, number) REFERENCES issue) WITHOUT ROWID;
+CREATE INDEX issue_work ON work_issue (project, number);
+
+CREATE TABLE session (                                               -- one turn of one agent; it runs until it has ended
+  id INTEGER PRIMARY KEY AUTOINCREMENT, agent INTEGER NOT NULL REFERENCES agent, project INTEGER NOT NULL REFERENCES project, work INTEGER REFERENCES work,
+  task TEXT NOT NULL CHECK (task IN ('manage', 'scan', 'build', 'check')), about TEXT NOT NULL DEFAULT '',
+  head TEXT, tip TEXT, continues INTEGER REFERENCES session, reason TEXT NOT NULL, fence TEXT NOT NULL UNIQUE,
+  started_at REAL NOT NULL, seen INTEGER,  -- seen: the machine's report that it runs
+  progress_at REAL NOT NULL, deadline REAL NOT NULL,
+  ended_at REAL, ending TEXT CHECK (ending IN ('done', 'lost', 'quiet', 'late', 'failed', 'away', 'paused', 'dropped')),
+  minutes REAL NOT NULL DEFAULT 0, released_at REAL,                 -- released: its container is proven gone
+  CHECK ((ended_at IS NULL) = (ending IS NULL)), CHECK (task <> 'build' OR work IS NOT NULL));
+CREATE UNIQUE INDEX one_place ON session (agent) WHERE ended_at IS NULL;
+CREATE UNIQUE INDEX one_agent ON session (work) WHERE ended_at IS NULL;
+CREATE INDEX session_work ON session (work, id);
+CREATE INDEX session_time ON session (started_at);
+CREATE INDEX session_scan ON session (project, about, id) WHERE task = 'scan';
+CREATE INDEX session_holds ON session (agent) WHERE released_at IS NULL;
+
+CREATE TABLE event (                                                 -- wakes a manager, once
+  id INTEGER PRIMARY KEY, project INTEGER NOT NULL REFERENCES project, kind TEXT NOT NULL, key TEXT NOT NULL, work INTEGER REFERENCES work, number INTEGER,
+  data TEXT NOT NULL DEFAULT '{}', at REAL NOT NULL, session INTEGER REFERENCES session, tries INTEGER NOT NULL DEFAULT 0, handled_at REAL, UNIQUE (project, key));
+CREATE INDEX event_open ON event (project, id) WHERE handled_at IS NULL;
+
+CREATE TABLE trial (                                                 -- the tests, run on head and tip together. head '': the main branch alone
+  session INTEGER PRIMARY KEY REFERENCES session, project INTEGER NOT NULL REFERENCES project, head TEXT NOT NULL, tip TEXT NOT NULL,
+  result TEXT NOT NULL CHECK (result IN ('passed', 'failed', 'conflict')));
+CREATE INDEX trial_on ON trial (project, head, tip);
+CREATE TABLE verdict (                                               -- what an inspector decided about one commit
+  work INTEGER NOT NULL REFERENCES work, head TEXT NOT NULL, name TEXT NOT NULL, passed INTEGER NOT NULL CHECK (passed IN (0, 1)),
+  counts INTEGER NOT NULL DEFAULT 1,                                 -- 0: only behind the main branch, nobody's mistake
+  session INTEGER NOT NULL REFERENCES session, finding TEXT NOT NULL DEFAULT '', PRIMARY KEY (work, head, name)) WITHOUT ROWID;
+
+CREATE TABLE release (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, project INTEGER NOT NULL REFERENCES project, kind TEXT NOT NULL CHECK (kind IN ('new', 'back')), target TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'running' CHECK (state IN ('running', 'succeeded', 'failed')),
+  started_at REAL NOT NULL, deadline REAL NOT NULL, ended_at REAL, CHECK ((state = 'running') = (ended_at IS NULL)));
+CREATE UNIQUE INDEX one_release ON release (project) WHERE state = 'running';
+CREATE INDEX release_last ON release (project, id);
+CREATE TABLE shipped_in (work INTEGER NOT NULL REFERENCES work, release INTEGER NOT NULL REFERENCES release, PRIMARY KEY (work, release)) WITHOUT ROWID;
+
+CREATE TABLE effect (                                                -- everything the engine wants done outside. Open until the world answers
+  id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, project INTEGER REFERENCES project, work INTEGER REFERENCES work,
+  kind TEXT NOT NULL CHECK (kind IN ('merge', 'issue', 'close', 'sync', 'clean', 'lock', 'unlock')), data TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'done', 'refused')), made_at REAL NOT NULL, ended_at REAL, CHECK ((state = 'open') = (ended_at IS NULL)));
+CREATE INDEX effect_open ON effect (kind, project) WHERE state = 'open';
+CREATE UNIQUE INDEX one_merge ON effect (work) WHERE kind = 'merge' AND state <> 'refused';
+CREATE UNIQUE INDEX merge_in_turn ON effect (project) WHERE kind = 'merge' AND state = 'open';
+
+CREATE TABLE question (                                              -- the one list for the person
+  id INTEGER PRIMARY KEY, project INTEGER REFERENCES project, kind TEXT NOT NULL, cause TEXT NOT NULL, text TEXT NOT NULL, why TEXT NOT NULL,
+  options TEXT NOT NULL, advice INTEGER NOT NULL, quiet TEXT NOT NULL,      -- [{"text", "then"}]; the advised one; what happens without an answer
+  default_at REAL, rings INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL DEFAULT '{}', asked_at REAL NOT NULL,
+  ended_at REAL, how TEXT CHECK (how IN ('answered', 'text', 'default', 'withdrawn')), choice INTEGER,
+  said TEXT, final INTEGER NOT NULL DEFAULT 0,                        -- said: the person's own words, for the manager only. final: cannot be undone
+  CHECK (json_array_length(options) BETWEEN 2 AND 3 AND advice BETWEEN 0 AND json_array_length(options) - 1),
+  CHECK (length(text) > 0 AND length(quiet) > 0), CHECK (rings = 0 OR kind IN ('down', 'break-in')),
+  CHECK ((ended_at IS NULL) = (how IS NULL)), CHECK ((how IS NOT NULL AND how IN ('answered', 'default')) = (choice IS NOT NULL)),
+  CHECK ((how IS NOT NULL AND how = 'text') = (said IS NOT NULL)), CHECK (said IS NULL OR kind = 'manager'), CHECK (final = 0 OR default_at IS NULL));
+CREATE UNIQUE INDEX one_cause ON question (cause) WHERE ended_at IS NULL;
+CREATE INDEX cause_ever ON question (cause);
+CREATE TABLE question_work (question INTEGER NOT NULL REFERENCES question, work INTEGER NOT NULL REFERENCES work, PRIMARY KEY (question, work)) WITHOUT ROWID;
+CREATE INDEX work_question ON question_work (work);
+
+CREATE TABLE history (id INTEGER PRIMARY KEY, at REAL NOT NULL, project INTEGER, work INTEGER, did TEXT NOT NULL);
+
+-- Where everything is.
+CREATE VIEW stage AS SELECT w.id AS work, w.project, CASE
+  WHEN w.dropped IS NOT NULL THEN 'dropped'
+  WHEN w.merged IS NOT NULL AND (p.ship = 'merge' OR EXISTS (SELECT 1 FROM shipped_in x JOIN release r ON r.id = x.release WHERE x.work = w.id AND r.state = 'succeeded')) THEN 'shipped'
+  WHEN w.merged IS NOT NULL THEN 'dock'
+  WHEN EXISTS (SELECT 1 FROM session s WHERE s.work = w.id AND s.task = 'build' AND s.ended_at IS NULL) THEN 'workshop'
+  WHEN w.head IS NULL THEN CASE WHEN EXISTS (SELECT 1 FROM session s WHERE s.work = w.id) THEN 'workshop' ELSE 'waiting' END
+  WHEN EXISTS (SELECT 1 FROM verdict v WHERE v.work = w.id AND v.head = w.head AND NOT v.passed) THEN 'workshop'
+  WHEN EXISTS (SELECT 1 FROM json_each(w.checks) n WHERE n.value <> 'test' AND NOT EXISTS (SELECT 1 FROM verdict v WHERE v.work = w.id AND v.head = w.head AND v.name = n.value))
+    OR NOT EXISTS (SELECT 1 FROM trial t WHERE t.project = w.project AND t.head = w.head AND t.tip = p.tip AND t.result = 'passed') THEN 'inspection'
+  ELSE 'dock' END AS stage FROM work w JOIN project p ON p.id = w.project;
+CREATE VIEW place AS SELECT a.id AS agent, a.name, s.project, s.work, CASE WHEN a.role = 'manager' THEN 'office' WHEN s.id IS NULL THEN 'break room'
+  WHEN s.work IS NULL THEN 'watch' ELSE g.stage END AS place FROM agent a LEFT JOIN session s ON s.agent = a.id AND s.ended_at IS NULL LEFT JOIN stage g ON g.work = s.work;
+CREATE VIEW room AS SELECT m.id AS machine, m.memory_mb - coalesce(sum(a.memory_mb), 0) AS free_mb, count(a.id) AS busy, m.at_once
+  FROM machine m LEFT JOIN (session s JOIN agent a ON a.id = s.agent) ON a.machine = m.id AND s.released_at IS NULL GROUP BY m.id;
+CREATE VIEW held AS                                                  -- waits for the person, or for the manager to look again
+  SELECT qw.work FROM question_work qw JOIN question q ON q.id = qw.question WHERE q.ended_at IS NULL
+  UNION SELECT work FROM event WHERE handled_at IS NULL AND work IS NOT NULL
+  UNION SELECT i.work FROM event e JOIN work_issue i ON i.project = e.project AND i.number = e.number WHERE e.handled_at IS NULL;
+CREATE VIEW inbox AS SELECT q.* FROM question q LEFT JOIN project p ON p.id = q.project WHERE q.ended_at IS NULL
+  ORDER BY q.rings DESC, q.project IS NOT NULL, p.rank, q.id;
+
+-- What may never happen, even if the code is wrong.
+CREATE TRIGGER session_begins BEFORE INSERT ON session WHEN
+  coalesce((SELECT value FROM setting WHERE name = 'mode'), 'stopped') <> 'running' OR (SELECT state FROM project WHERE id = NEW.project) <> 'on' OR NEW.ended_at IS NOT NULL
+  OR (NEW.work IS NOT NULL AND NEW.project <> (SELECT project FROM work WHERE id = NEW.work))
+  OR (SELECT role FROM agent WHERE id = NEW.agent) <> CASE NEW.task WHEN 'manage' THEN 'manager' WHEN 'scan' THEN 'watch' WHEN 'build' THEN 'builder' ELSE NEW.about END
+  OR (NEW.task = 'manage' AND NEW.project <> (SELECT manages FROM agent WHERE id = NEW.agent))
+  OR (NEW.task <> 'manage' AND NOT EXISTS (SELECT 1 FROM allowed WHERE project = NEW.project AND agent = NEW.agent))
+BEGIN SELECT RAISE(ABORT, 'this agent may not do this here'); END;
+CREATE TRIGGER session_on_time BEFORE INSERT ON session WHEN NEW.work IS NOT NULL AND (
+  (NEW.task = 'build' AND (SELECT stage FROM stage WHERE work = NEW.work) NOT IN ('waiting', 'workshop'))
+  OR (NEW.task = 'check' AND ((SELECT stage FROM stage WHERE work = NEW.work) <> 'inspection' OR NEW.head IS NOT (SELECT head FROM work WHERE id = NEW.work)
+    OR EXISTS (SELECT 1 FROM verdict WHERE work = NEW.work AND head = NEW.head AND name = NEW.about))))
+BEGIN SELECT RAISE(ABORT, 'this work is not there yet'); END;
+CREATE TRIGGER session_fits BEFORE INSERT ON session WHEN EXISTS (SELECT 1 FROM agent a JOIN room r ON r.machine = a.machine WHERE a.id = NEW.agent AND (a.memory_mb > r.free_mb OR r.busy >= r.at_once))
+BEGIN SELECT RAISE(ABORT, 'the machine is full'); END;
+CREATE TRIGGER session_over BEFORE UPDATE OF ended_at, ending ON session WHEN OLD.ended_at IS NOT NULL BEGIN SELECT RAISE(ABORT, 'a session ends once'); END;
+CREATE TRIGGER verdict_current BEFORE INSERT ON verdict WHEN NEW.head IS NOT (SELECT head FROM work WHERE id = NEW.work)
+  OR NOT EXISTS (SELECT 1 FROM work w, json_each(w.checks) n WHERE w.id = NEW.work AND n.value = NEW.name)
+  OR NOT EXISTS (SELECT 1 FROM session s WHERE s.id = NEW.session AND s.head = NEW.head AND s.work = NEW.work AND s.about = NEW.name)
+BEGIN SELECT RAISE(ABORT, 'a verdict is about the current commit'); END;
+CREATE TRIGGER verdict_stays BEFORE UPDATE ON verdict BEGIN SELECT RAISE(ABORT, 'a verdict never changes'); END;
+CREATE TRIGGER verdict_kept BEFORE DELETE ON verdict BEGIN SELECT RAISE(ABORT, 'a verdict never goes'); END;
+CREATE TRIGGER checks_complete BEFORE INSERT ON work WHEN EXISTS (SELECT 1 FROM project p, json_each(p.checks) n WHERE p.id = NEW.project AND n.value NOT IN (SELECT value FROM json_each(NEW.checks)))
+BEGIN SELECT RAISE(ABORT, 'a required check cannot be left out'); END;
+CREATE TRIGGER final_allowed BEFORE INSERT ON work WHEN NEW.final AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = NEW.permit AND q.project = NEW.project
+  AND q.final AND q.how = 'answered' AND json_extract(q.options, '$[' || q.choice || '].allows') AND NOT EXISTS (SELECT 1 FROM work WHERE permit = q.id))
+BEGIN SELECT RAISE(ABORT, 'only a picked option allows what cannot be undone'); END;
+CREATE TRIGGER checks_stay BEFORE UPDATE OF checks ON work WHEN EXISTS (SELECT 1 FROM json_each(OLD.checks) o WHERE o.value NOT IN (SELECT value FROM json_each(NEW.checks)))
+BEGIN SELECT RAISE(ABORT, 'a required check cannot be left out'); END;
+CREATE TRIGGER work_over BEFORE UPDATE OF head, merged, dropped, checks ON work WHEN OLD.merged IS NOT NULL OR OLD.dropped IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'finished work never changes'); END;
+CREATE TRIGGER no_circle BEFORE UPDATE OF after ON work WHEN NEW.after IS NOT NULL AND EXISTS (
+  WITH RECURSIVE up(id) AS (SELECT NEW.after UNION SELECT w.after FROM work w JOIN up ON w.id = up.id WHERE w.after IS NOT NULL) SELECT 1 FROM up WHERE id = NEW.id)
+BEGIN SELECT RAISE(ABORT, 'work cannot wait for itself'); END;
+CREATE TRIGGER merge_checked BEFORE INSERT ON effect WHEN NEW.kind = 'merge' AND ((SELECT stage FROM stage WHERE work = NEW.work) IS NOT 'dock'
+  OR json_extract(NEW.data, '$.head') IS NOT (SELECT head FROM work WHERE id = NEW.work) OR json_extract(NEW.data, '$.tip') IS NOT (SELECT tip FROM project WHERE id = NEW.project))
+BEGIN SELECT RAISE(ABORT, 'only work that passed every check is merged'); END;
+CREATE TRIGGER merge_proven BEFORE UPDATE OF merged ON work WHEN NEW.merged IS NOT NULL AND NOT EXISTS (SELECT 1 FROM effect WHERE work = NEW.id AND kind = 'merge' AND state = 'done')
+BEGIN SELECT RAISE(ABORT, 'merged is what was confirmed'); END;
+CREATE TRIGGER ship_merged BEFORE INSERT ON shipped_in WHEN (SELECT merged FROM work WHERE id = NEW.work) IS NULL
+  OR (SELECT project FROM work WHERE id = NEW.work) <> (SELECT project FROM release WHERE id = NEW.release) BEGIN SELECT RAISE(ABORT, 'only merged work ships'); END;
+CREATE TRIGGER release_over BEFORE UPDATE OF state ON release WHEN OLD.state <> 'running' BEGIN SELECT RAISE(ABORT, 'a release ends once'); END;
+CREATE TRIGGER effect_over BEFORE UPDATE OF state ON effect WHEN OLD.state <> 'open' BEGIN SELECT RAISE(ABORT, 'an effect ends once'); END;
+CREATE TRIGGER effect_fixed BEFORE UPDATE OF key, kind, data, work, project ON effect BEGIN SELECT RAISE(ABORT, 'an effect never changes'); END;
+CREATE TRIGGER question_over BEFORE UPDATE OF how, choice, said ON question WHEN OLD.how IS NOT NULL BEGIN SELECT RAISE(ABORT, 'a question ends once'); END;
+CREATE TRIGGER event_once BEFORE UPDATE OF handled_at ON event WHEN OLD.handled_at IS NOT NULL BEGIN SELECT RAISE(ABORT, 'an event is handled once'); END;

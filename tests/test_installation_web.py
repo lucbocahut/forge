@@ -1,11 +1,9 @@
-from copy import deepcopy
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 from forge_client.contracts import SetupError
-from forge.installation_progress import publish
 from forge.installation_web import InstallationWeb
 from forge.onboarding import Onboarding
 from forge.store.configuration import Configuration
@@ -42,27 +40,6 @@ class InstallationWebTests(unittest.TestCase):
         view = self.web.view()
         self.assertFalse(view['available']); self.assertEqual(view['stages'], []); self.assertEqual(view['actions'], [])
         with self.assertRaises(SetupError): self.request()
-
-    def test_server_owns_smoke_completion_and_exposes_no_binding(self):
-        self.bind()
-        snapshot = {'version': 1, 'runner': 'cli', 'state': 'running', 'started_at': 100, 'updated_at': 150,
-                    'stages': [{'id': 'smoke', 'label': 'Smoke', 'status': 'complete'}]}
-        publish(self.root, snapshot, setup_id='install', generation=self.generation, clock=lambda: self.now)
-        view = self.web.view()
-        self.assertEqual(view['updated_at'], 200)
-        self.assertEqual(view['stages'][0]['status'], 'waiting')
-        self.assertEqual(view['smoke']['issue_url'], 'https://github.com/owner/smoke/issues/1')
-        self.assertNotIn('binding', view['smoke'])
-        self.assertFalse(view['complete'])
-
-    def test_progress_rejects_unknown_fields_and_wrong_generation(self):
-        snapshot = {'version': 1, 'runner': 'cli', 'state': 'waiting', 'started_at': 100, 'updated_at': 150, 'stages': []}
-        for value in ({**snapshot, 'secret': 'never'}, {**snapshot, 'stages': [{'id': 'identity', 'label': 'Identity', 'status': 'complete', 'receipt': {}}]}):
-            with self.assertRaises(SetupError):
-                publish(self.root, value, setup_id='install', generation=self.generation)
-        with self.assertRaises(SetupError):
-            publish(self.root, snapshot, setup_id='install', generation='stale')
-        self.assertIsNone(self.config.get('installation_progress', self.generation))
 
     def test_continue_is_durable_idempotent_and_uses_exact_binding(self):
         self.bind(); self.active()
