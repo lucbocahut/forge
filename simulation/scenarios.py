@@ -87,6 +87,15 @@ def _(w):
     return lambda: say(urgent_waited_in_line=took(w, 'pocket', w.n) > 120)
 
 
+@scenario('Three urgent bugs that only one agent can repair')
+def _(w):
+    for k in range(16):
+        w.at(8 * H + k, w.issue, 'atlas', 100)
+    for k in range(3):
+        w.at(9 * H + k, lambda: w.issue('atlas', 20, urgent=True, needs=['big'], fail=0))
+    return lambda: say(paused_for_nothing=count(w, "session WHERE ending = 'paused'") > 3)
+
+
 @scenario('One big job needs a third of the memory')
 def _(w):
     day(w, 30, 8 * H, 12)
@@ -312,6 +321,16 @@ def _(w):
     w.repair_fails = 5
     w.at(8 * H, lambda: w.issue('atlas', 10, breaks=True, fail=0))
     return lambda: say(nobody_was_told=not asked(w, 'releases'))
+
+
+@scenario('A project is switched off while it waits for an answer', 6)
+def _(w):
+    w.repair_fails, w.person = 3, False
+    w.at(8 * H, lambda: w.issue('atlas', 10, breaks=True, fail=0))
+    w.at(20 * H, lambda: w.tell(kind='switch', project='atlas', state='stopped'))
+    w.at(22 * H, lambda: w.tell(kind='switch', project='atlas', state='on'))
+    w.at(23 * H, setattr, w, 'person', True)
+    return lambda: say(did_not_ask_again=len(asked(w, 'releases')) < 2)
 
 
 @scenario('A change deletes data for good', 3)

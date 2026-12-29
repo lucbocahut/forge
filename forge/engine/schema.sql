@@ -55,6 +55,8 @@ CREATE TABLE session (                                               -- one turn
   started_at REAL NOT NULL, seen INTEGER,  -- seen: the machine's report that it runs
   progress_at REAL NOT NULL, deadline REAL NOT NULL,
   ended_at REAL, ending TEXT CHECK (ending IN ('done', 'lost', 'quiet', 'late', 'failed', 'away', 'paused', 'dropped')),
+  model TEXT, made TEXT,                                             -- the model as it was then; the commit it handed in
+  tokens_in INTEGER, tokens_cached INTEGER, tokens_out INTEGER,      -- as reported; empty when nobody said
   minutes REAL NOT NULL DEFAULT 0, released_at REAL,                 -- released: its container is proven gone
   CHECK ((ended_at IS NULL) = (ending IS NULL)), CHECK (task <> 'build' OR work IS NOT NULL));
 CREATE UNIQUE INDEX one_place ON session (agent) WHERE ended_at IS NULL;
@@ -130,6 +132,11 @@ CREATE VIEW held AS                                                  -- waits fo
   SELECT qw.work FROM question_work qw JOIN question q ON q.id = qw.question WHERE q.ended_at IS NULL
   UNION SELECT work FROM event WHERE handled_at IS NULL AND work IS NOT NULL
   UNION SELECT i.work FROM event e JOIN work_issue i ON i.project = e.project AND i.number = e.number WHERE e.handled_at IS NULL;
+CREATE VIEW outcome AS                                               -- what became of each finished session, to compare models later
+  SELECT s.id AS session, s.agent, s.model, s.project, s.work, s.task, s.about, s.started_at, s.ended_at, s.minutes, s.tokens_in, s.tokens_cached, s.tokens_out, s.ending,
+    (SELECT json_group_array(v.name) FROM verdict v WHERE v.work = s.work AND v.head = s.made AND NOT v.passed AND v.counts) AS sent_back_by,
+    EXISTS (SELECT 1 FROM work w JOIN shipped_in x ON x.work = w.id JOIN release r ON r.id = x.release WHERE w.id = s.work AND w.head = s.made AND r.state = 'failed') AS release_failed
+  FROM session s WHERE s.ended_at IS NOT NULL;
 CREATE VIEW inbox AS SELECT q.* FROM question q LEFT JOIN project p ON p.id = q.project WHERE q.ended_at IS NULL
   ORDER BY q.rings DESC, q.project IS NOT NULL, p.rank, q.id;
 

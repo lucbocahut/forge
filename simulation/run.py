@@ -6,6 +6,7 @@
     python3 -m simulation.run crashes               a crash at every single write of some scenarios, compared with the same run without
 """
 import collections
+import signal
 import sys
 import time
 import traceback
@@ -16,13 +17,21 @@ from forge.engine import RULES
 from .scenarios import ALL, chaos, play
 
 
+def too_long(*_):
+    raise TimeoutError('no end in sight')
+
+
 def one(job):
     index, seed, without = job
+    signal.signal(signal.SIGALRM, too_long)
+    signal.alarm(90)
     try:
         w, bad = play(index, seed, without)
         return index, seed, without, bad, len(w.asked), w.calls
     except Exception:
         return index, seed, without, ['error: ' + traceback.format_exc(limit=-3)], 0, 0
+    finally:
+        signal.alarm(0)
 
 
 def week(seed):
@@ -48,9 +57,14 @@ def rules(seeds=1, workers=4):
     missed = collections.defaultdict(set)
     with Pool(workers) as pool:
         base = {(i, s) for i, s, _, bad, _, _ in pool.imap(one, [(i, s, ()) for i in range(len(ALL)) for s in range(seeds)]) if bad}
-        for i, s, without, bad, _, _ in pool.imap_unordered(one, [(i, s, (r,)) for r in RULES for i in range(len(ALL)) for s in range(seeds)]):
+        jobs = [(i, s, (r,)) for r in RULES for i in range(len(ALL)) for s in range(seeds)]
+        for i, s, without, bad, _, calls in pool.imap_unordered(one, jobs):
+            if calls > 40_000:
+                print(f'slow without {without[0]}: {ALL[i][0]}, {calls} calls', flush=True)
             if bad and (i, s) not in base:
                 missed[without[0]].add(ALL[i][0])
+                if bad[0].startswith('error'):
+                    print(f'without {without[0]}: {ALL[i][0]}: {bad[0]}', flush=True)
     for r in RULES:
         print(f'{r:12} {len(missed[r]):3}  {"; ".join(sorted(missed[r])[:3]) or "NOBODY MISSES IT"}')
     return [r for r in RULES if not missed[r]]
