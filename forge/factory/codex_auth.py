@@ -79,6 +79,10 @@ LOGIN_CONFIG = {'config.toml': 'cli_auth_credentials_store = "file"\n'}
 stale = deepcopy  # The app-server is told to renew; its login file stays as it is.
 
 
+def isolation(runner):
+    return []
+
+
 def access_only(auth, clock):
     result = {'auth_mode': 'chatgptAuthTokens', 'tokens': deepcopy(auth['tokens']),
               'last_refresh': datetime.fromtimestamp(clock(), timezone.utc).isoformat()}
@@ -128,10 +132,13 @@ def snapshot(root, reference, valid_until, renew, *, clock=time.time, kind=None)
             write_json(marker, {'digest': origin})
             renew(staging, reconcile=False)
             auth = read_json(staged)
-            if kind.account(auth) != identity or kind.expires_at(auth) <= valid_until + MARGIN:
-                raise ValueError('The login could not be renewed for this worker')
+            if kind.account(auth) != identity:
+                raise ValueError('The renewal changed the account; reconnect it')
+        # The old renewal code is used up, so a renewed login is saved even when it is too short for this worker.
         if auth != json.loads(raw):
             credentials._put(reference, json.dumps(auth), file=True)
+        if kind.expires_at(auth) <= valid_until + MARGIN:
+            raise ValueError('The login could not be renewed for this worker')
         return kind.access_only(auth, clock)
 
 
@@ -196,7 +203,7 @@ def renew_in_container(runner, directory, *, reconcile, kind=None):
     args = ['create', '--name', name, '--label', label + '=' + identity,
             '--init', '--read-only', '--user', str(os.getuid()) + ':' + str(os.getgid()),
             '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-            '--memory', kind.MEMORY, '--memory-swap', kind.MEMORY, '--pids-limit', '64',
+            '--memory', kind.MEMORY, '--memory-swap', kind.MEMORY, '--pids-limit', '128', *kind.isolation(runner),
             '--log-driver', 'none', '--network', config['network'],
             '--tmpfs', '/tmp:rw,nosuid,nodev,size=32m',
             '--tmpfs', '/work:rw,nosuid,nodev,uid=' + str(os.getuid()) + ',gid=' + str(os.getgid()) + ',size=32m',

@@ -41,6 +41,13 @@ def stale(auth):
     return {**auth, 'claudeAiOauth': {**auth['claudeAiOauth'], 'expiresAt': 1}}
 
 
+def isolation(runner):
+    """Claude Code starts only where its sandbox works, also when it runs no command. This is what its workers have."""
+    from .runner import process_isolation
+    return [*process_isolation(runner.config), '--security-opt', 'seccomp=' + str(runner.seccomp_policy(runner.config)),
+            '--env', 'PATH=/opt/forge/claude-tools:/usr/local/bin:/usr/bin:/bin']
+
+
 def access_only(auth, clock):
     result = deepcopy(auth)
     result['claudeAiOauth']['refreshToken'] = ''
@@ -48,7 +55,7 @@ def access_only(auth, clock):
 
 
 # Executed by the pinned image, with a private login directory and no repository. Claude Code has no
-# command that only renews: the smallest request does it. Nothing it prints is kept.
+# command that only renews: the smallest request does it, and proves that the new key works. Nothing it prints is kept.
 REFRESH_SCRIPT = r'''
 import json, os, subprocess, sys
 env = {k: v for k, v in os.environ.items() if k != 'CLAUDE_CODE_PROXY_RESOLVES_HOSTS'}

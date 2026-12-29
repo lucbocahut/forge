@@ -533,7 +533,7 @@ class ContainerTests(CoreCase):
         self.containers.step(run.id)
         saved = b''.join(path.read_bytes() for path in (self.root / 'state/runs').rglob('*') if path.is_file())
         self.assertNotIn(b'copied source', saved)
-        self.assertEqual(self.last().result.why, 'Its answer did not fit the form.')
+        self.assertEqual(self.last().result.why, 'Its answer did not fit the form: The result does not fit its form.')
 
     def test_network_none_gets_no_package_registry_at_all(self):
         self.published()
@@ -551,7 +551,7 @@ class ContainerTests(CoreCase):
     def test_a_planner_runs_without_a_work(self):
         run = self.begin('planner', planner=True)
         self.assertEqual(self.containers.step(run.id), 'running')
-        self.finish(run, 'plan', {'works': [dict(issues=[1], goal='Add alerts', done_when=['It alerts'], risk='low', needs=[])]})
+        self.finish(run, 'plan', {'works': [dict(issues=[1], goal='Add alerts', done_when=['It alerts'], risk='low')]})
         self.assertEqual(self.containers.step(run.id), 'released')
         self.assertEqual((self.last().ending, len(self.last().result.works)), ('done', 1))
 

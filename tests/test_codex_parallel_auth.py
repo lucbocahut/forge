@@ -125,11 +125,12 @@ class SharedAuthTests(unittest.TestCase):
         self.assertEqual(expires_at(value), 20000)
 
     def test_changed_account_or_insufficient_lifetime_fail_closed(self):
-        for value in (login(10001), {**login(20000), 'tokens': {**login(20000)['tokens'], 'account_id': 'other'}}):
+        for value, kept in ((login(9000), login(9000)), ({**login(20000), 'tokens': {**login(20000)['tokens'], 'account_id': 'other'}}, login())):
+            self.credentials.put(REF, json.dumps(login()), file=True)
             def renew(directory, *, reconcile):
                 if not reconcile: write_json(directory / 'auth.json', value)
             with self.assertRaises(ValueError): snapshot(self.root, REF, 10000, renew)
-            self.assertEqual(self.current(), login())
+            self.assertEqual(self.current(), kept)  # Renewed but too short: saved all the same, its old code is used up.
 
     def test_invalid_expiry_is_never_dispatched(self):
         for token in ('opaque', 'x.e30.y', 'x.invalid.y'):
@@ -269,10 +270,13 @@ class ClaudeLoginTests(unittest.TestCase):
             return Mock(stdout=json.dumps([{'State': {'Running': False, 'ExitCode': 0}}]).encode() if argv[1] == 'inspect' else b'')
         self.runner.call = Mock(side_effect=call)
         self.runner.config = {**self.runner.config, 'image': 'image', 'network': 'workers', 'proxy': 'http://proxy'}
+        self.runner.seccomp_policy = Mock(return_value='/policy.json')
         renew_in_container(self.runner, self.root, reconcile=False, kind=claude_auth)
         made = next(c.args[0] for c in self.runner.call.call_args_list if c.args[0][0] == 'create')
         self.assertEqual(made.count('--mount'), 1)
         self.assertIn('CLAUDE_CONFIG_DIR=/work/home/.claude', made)
+        self.assertIn('seccomp=/policy.json', made)  # Without its sandbox Claude Code stops, maybe halfway through a renewal.
+        self.assertIn('PATH=/opt/forge/claude-tools:/usr/local/bin:/usr/bin:/bin', made)
         self.assertFalse([part for part in made if 'synthetic' in str(part)])
 
 

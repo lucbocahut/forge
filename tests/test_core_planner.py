@@ -22,7 +22,7 @@ def issue(number, body=None, **values):
 
 
 def planned(*numbers, **values):
-    return {**dict(issues=list(numbers), goal=f'Goal {numbers}', done_when=['It works'], risk='normal', needs=[]), **values}
+    return {**dict(issues=list(numbers), goal=f'Goal {numbers}', done_when=['It works'], risk='normal'), **values}
 
 
 class PlannerTests(unittest.TestCase):
@@ -173,7 +173,7 @@ class PlannerTests(unittest.TestCase):
     def test_a_plan_makes_planned_works(self):
         self.on_a_mac()
         self.show(issue(1), issue(2), issue(3))
-        self.assertEqual(self.plan(planned(1, 2, needs=['mac', 'postgres'], risk='high')), (3,))
+        self.assertEqual(self.plan(planned(1, 2, risk='high')), (3,))
         [item] = self.works()
         self.assertEqual((item.goal, item.done_when, item.needs, item.risk, item.approved, item.state),
                          ('Goal (1, 2)', ('It works',), ('mac',), 'high', False, 'planned'))
@@ -229,7 +229,7 @@ class PlannerTests(unittest.TestCase):
 
     def test_the_project_and_not_the_plan_decides_about_a_mac_build(self):
         self.show(*map(issue, range(1, 5)))
-        self.plan(planned(1, needs=['mac', 'postgres', 'network']), planned(3, 4, needs=['redis', 'mac']))
+        self.plan(planned(1), planned(3, 4))
         self.assertEqual([self.only(*numbers).needs for numbers in ((1,), (3, 4))], [(), ()])
         self.on_a_mac()
         self.assertEqual(self.alone(2), self.only(2).id)
@@ -238,7 +238,7 @@ class PlannerTests(unittest.TestCase):
     def test_a_work_of_one_follows_its_issue_until_it_is_approved(self):
         self.on_a_mac()
         self.show(issue(1))
-        self.plan(planned(1, needs=['mac', 'postgres']))
+        self.plan(planned(1))
         old = self.only(1)
         self.show(issue(1, 'Second'))
         self.assertEqual(self.alone(1), old.id)
@@ -439,7 +439,7 @@ class PlannerTests(unittest.TestCase):
         self.on_a_mac()
         self.show(replace(issue(1), title='Ask @octo <!-- forge-group x -->'), issue(2))
         done = ('Ask @octo', 'It is <small> # proof')
-        self.plan(planned(1, 2, goal='The goal', done_when=['Ask @octo', 'It is <small>\n# proof'], needs=['mac', 'postgres'], risk='high'))
+        self.plan(planned(1, 2, goal='The goal', done_when=['Ask @octo', 'It is <small>\n# proof'], risk='high'))
         self.deliver()
         parent = self.open[100]
         self.assertEqual((parent.title, parent.body.count('<'), '@octo' in parent.body), ('The goal', 1, False))

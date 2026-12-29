@@ -222,6 +222,27 @@ class ReviewTests(EngineCase):
         self.tick()
         self.assertIn('resting', self.work().problem)
 
+    def test_work_that_a_provider_stopped_goes_on_once_the_provider_works(self):
+        self.hub.issue_row(1)
+        self.next = t.ProblemNext('provider:claude', 'The connection to an AI provider keeps failing.')
+        fails = "INSERT OR REPLACE INTO provider_cooldowns VALUES('a','claude','provider_error',?,?,NULL)"
+        self.sql(fails, self.now + 300, self.now)
+        self.tick()
+        self.next = t.WaitNext('')
+        self.now += 600
+        self.tick()
+        self.assertEqual(self.work().problem_key, 'provider:claude')
+        self.sql("DELETE FROM provider_cooldowns")  # What a Run that worked does, and a new sign-in.
+        self.tick()
+        self.assertIsNone(self.work().problem)
+        self.next = t.ProblemNext('provider:claude', 'The connection to an AI provider keeps failing.')
+        self.sql(fails, self.now + 300, self.now)
+        self.tick()
+        self.next = t.WaitNext('')
+        self.now += 3601  # Nothing else ran, so nothing could show that it works.
+        self.tick()
+        self.assertIsNone(self.work().problem)
+
     def test_a_pause_that_comes_late_still_starts_nothing(self):
         self.hub.issue_row(1)
         self.next = t.RunNext('builder')

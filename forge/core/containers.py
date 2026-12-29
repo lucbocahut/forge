@@ -163,8 +163,8 @@ def judge(job, template, capture, work=None, edited=False, interrupted=False, ti
     if raw is not None:
         try:
             result = forms.validate(raw, template, work)
-        except ValueError:
-            result = _failed('Its answer did not fit the form.')
+        except forms.FormError as error:  # Its words are Forge's own, never the worker's.
+            result = _failed(f'Its answer did not fit the form: {error}.')
     if result and result.outcome == 'done' and template.returns == 'change':
         if _export_matches(job, capture, result.commit):
             output = result.commit

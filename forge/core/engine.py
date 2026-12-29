@@ -25,6 +25,7 @@ LOG = logging.getLogger(__name__)
 TESTS_WORKFLOW = '.github/workflows/ci.yml'
 SEEN_AGAIN = ('tests-', 'mac-', 'pull:', 'merge:', 'wait:')  # Problems the next look at GitHub can end.
 # What a new version of Forge does not end: a merge by another program, a worker's own question, and a leak.
+PROVIDER_RETRY = 3600  # Seconds.
 KEPT_PROBLEMS = ('foreign-merge:', 'asks:', 'repeats:', 'undescribed-risk:', 'leaked-key:')
 SAME_ERROR_TIMES = 3
 NOT_YET = 'GitHub does not show yet that this can be merged.'
@@ -120,7 +121,18 @@ class Engine:
 
     # One pass.
 
+    def _retry_providers(self):
+        """Work that an AI provider's failure stopped goes on once the provider works again, or after an hour to find out."""
+        with self.store.read_snapshot() as db:
+            failing = {row[0] for row in db.execute('SELECT provider FROM provider_cooldowns WHERE retry_at>? OR observed_at>?',
+                                                    (self.clock(), self.clock() - PROVIDER_RETRY))}
+            held = {w.problem_key for w in works.snapshot(db).works if w.problem_key}
+        for key in held & {'provider:' + name for name in set(templates.PROVIDERS) - failing}:
+            with self.store.write() as db:
+                works.clear_problem(db, key)
+
     def tick(self):
+        self._try('providers', self._retry_providers)
         of = {run.id: run.work_id for run in self._snapshot().runs}
         for run_id in self.containers.held():
             self._try(run_id, self._step, run_id, of.get(run_id), holds=lambda work: work.id == of.get(run_id))
