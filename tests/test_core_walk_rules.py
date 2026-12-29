@@ -81,7 +81,7 @@ class RuleCase(walk.WalkTests):
         head = self.work().head_oid
         if 'mac' in self.work().needs:
             self.mac[head] = verdict = self.pick('pass', 'pass', 'changes')
-            self.hub.actions.append({**self.hub.actions[0], 'id': 1901, 'path': WORKFLOW,
+            self.hub.actions.append({**self.hub.actions[0], 'id': 1901, 'path': WORKFLOW, 'pull_requests': [dict(number=7, head=dict(sha=self.work().head_oid, repo={'id': REPO}))],
                                      'conclusion': 'success' if verdict == 'pass' else 'failure'})
 
     def mac_job(self):

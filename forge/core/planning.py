@@ -4,7 +4,7 @@ planner.py decides everything and touches only the store. This module gives it w
 GitHub shows and sends what it wants, on every pass of the engine.
 """
 from ..factory.github import GitHubUnavailable
-from . import observe, planner, templates, work as works
+from . import observe, planner, projects, templates, work as works
 from .github_effects import RETRY_CAP, RETRY_SECONDS, admit
 
 MAX_GIVEN = 40            # Issues for one planner run. The rest waits for the next one.
@@ -12,6 +12,9 @@ MAX_TEXT = 150_000        # Characters of issue text for one run.
 
 
 def step(engine, item):
+    with engine.store.read_snapshot() as db:
+        if not projects.plans(db, item['repo_id']):
+            return
     repository = engine.repositories[item['repo_id']]
     public, base_branch = repository.get('private') is not True, repository['default_branch']
     config, read_at = engine.config(), engine.clock()

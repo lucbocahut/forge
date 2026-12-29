@@ -17,7 +17,7 @@ from ..mirror.policy import MirrorError
 from ..request_metrics import RequestBudgetExhausted
 from ..store.configuration import Configuration
 from ..store.db import StoreError
-from . import board, observe, planner, questions, setup_issue, status, templates, work as works
+from . import board, observe, planner, projects, questions, setup_issue, status, templates, work as works
 from .github_effects import MODES, STATUS_SECONDS, Paused, admit, announce, begun, mode_in
 from .types import AskNext, Available, MergeNext, ProblemNext, RunNext, WaitNext
 
@@ -42,17 +42,17 @@ class Waiting(Exception):
 class Engine:
     """`config()` is the runtime configuration, `providers()` the signed-in entries
     of its provider pool, `workflow(repository_id)` the file that runs the tests.
-    `mac_runner(repository_id)` is GitHub's id of the Mac that setup made for it; without one no Mac build passes.
+    `mac_runner(repository_id)` is GitHub's id of the Mac that setup made for it, from the project's settings; without one no Mac build passes.
     `plan(engine, item)`, once there is a planner, gets each repository on every pass, before its Works.
     `generation` names this version of Forge and its worker image.
     """
 
     def __init__(self, store, github, containers, effects, *, after, config, providers, generation='',
-                 workflow=lambda repository_id: TESTS_WORKFLOW, mac_runner=lambda repository_id: None, plan=None, loaded=None,
+                 workflow=lambda repository_id: TESTS_WORKFLOW, mac_runner=None, plan=None, loaded=None,
                  clock=time.time):
         self.store, self.github, self.containers, self.effects = store, github, containers, effects
         self.after, self.config, self.providers, self.generation = after, config, providers, generation
-        self.workflow, self.mac_runner, self.plan, self.clock = workflow, mac_runner, plan, clock
+        self.workflow, self.mac_runner, self.plan, self.clock = workflow, mac_runner or self._mac_runner, plan, clock
         self.templates = templates.load() if loaded is None else loaded
         self.stopping, self.errors, self.unseen, self.repositories = threading.Event(), {}, set(), {}
         self.renewed = False
@@ -245,12 +245,17 @@ class Engine:
             return
         oid = oid or observe.base_tip(self.github, item, branch)
         if known is None or known['commit_oid'] != oid:
-            present = observe.has_workflows(self.github, item, oid)
+            # The Mac build is a check of its own. Any other workflow means that GitHub runs tests here.
+            present = observe.has_workflows(self.github, item, oid, (observe.mac.WORKFLOW,) if self.mac_runner(item['repo_id']) else ())
             if not present and branch is None:
                 return
             with self.store.write() as db:
                 if works.switched_at(db, item['repo_id']) == switched:  # Else a person cleared it since: read it anew.
                     works.know_github_tests(db, item['repo_id'], present=present, commit_oid=oid)
+
+    def _mac_runner(self, repository_id):
+        with self.store.read_snapshot() as db:
+            return projects.mac_runner(db, repository_id)
 
     def _observe(self, item, work):
         # A merge closes the issues too, so the pull request is read before them.

@@ -6,6 +6,7 @@ import textwrap
 from ..harnesses.schema import schema_check
 from .plain import clean, quote, technical, uncoded
 from .types import MISSING, OTHER_RISK, RISKS, Concern, Finding, Missing, Result
+from .work import asks_own_tests
 
 # A yes to any of these asks a person, whatever else the worker says. Owned by
 # code, so no template can drop one. Area: what the worker answers yes or no to.
@@ -97,7 +98,7 @@ def _payload(returns, work):
         verdict['concern'] = {**_optional(_obj(what=_text(
             'What this change does, in one sentence for someone who has not read any code. At most 140 characters'), details=_text())),
                               'description': 'Required for any yes.'}
-    if returns == 'verdict' and work is not None and work.github_tests == 0:
+    if returns == 'verdict' and work is not None and asks_own_tests(work):
         verdict['own_tests'] = OWN_TESTS
     return _obj(**verdict)
 

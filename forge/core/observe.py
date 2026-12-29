@@ -137,21 +137,21 @@ def base_tip(github, item, branch):
     return oid
 
 
-def has_workflows(github, item, oid):
-    """Whether this commit has a .github/workflows folder. Only a 404 for the folder of a commit that
+def has_workflows(github, item, oid, apart=()):
+    """Whether this commit has a .github/workflows folder with more than the files in `apart`. Only a 404 for the folder of a commit that
     can be read before and after it says no: GitHub also answers 404 while access is gone."""
     def readable():
         if _get(github, item, '/git/commits/' + oid).get('sha') != oid:
             raise GitHubUnavailable('The commit could not be read')
     readable()
     try:
-        _get(github, item, '/contents/.github/workflows?ref=' + oid)
+        files = _get(github, item, '/contents/.github/workflows?ref=' + oid)
     except GitHubUnavailable as error:
         if error.status != 404:
             raise
         readable()
         return False
-    return True
+    return not isinstance(files, list) or not files or any(file.get('path') not in apart for file in files)
 
 
 def _get(github, item, path):
@@ -225,7 +225,7 @@ def _blob(github, item, path, oid):
 
 
 def mac_build(github, item, work, runs, workflow_id, runner_id, now):
-    run, extra = mac.newest(work, runs, workflow_id=workflow_id), {}
+    run, extra = mac.newest(work, [run for run in runs if mac.same_pull(work, run)], workflow_id=workflow_id), {}
     if run is not None:
         extra = dict(suite=_suite(github, item, run), jobs=_jobs(github, item, run))
         if run.get('conclusion') == 'failure':

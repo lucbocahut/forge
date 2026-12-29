@@ -73,6 +73,19 @@ def belongs(work, run, *, workflow_id, workflow=WORKFLOW):
         and (run.get('head_repository') or {}).get('id') == work.repository_id)
 
 
+def same_pull(work, run):
+    """Whether GitHub names this Work's pull request, and no other, for this run. Two can share a head commit.
+
+    The base it names can be older than the branch is now, so it is not compared: the Mac builds the
+    head itself, and the engine asks for a build only when the head holds the base.
+    """
+    pulls = run.get('pull_requests')
+    if not work.pull_number or not isinstance(pulls, list) or len(pulls) != 1:
+        return False
+    head = pulls[0].get('head') or {}
+    return (pulls[0].get('number'), head.get('sha'), (head.get('repo') or {}).get('id')) == (work.pull_number, work.head_oid, work.repository_id)
+
+
 def newest(work, runs, *, workflow_id, workflow=WORKFLOW):
     return max((run for run in runs
                 if belongs(work, run, workflow_id=workflow_id, workflow=workflow)),

@@ -35,6 +35,9 @@ class PlannerTests(unittest.TestCase):
             db.execute("INSERT INTO repositories VALUES(?,'owner/project',1)", (REPO,))
             db.execute("INSERT INTO operator_identities VALUES('42',42,'octo',1,1)")
 
+    def on_a_mac(self):
+        self.sql("INSERT INTO configuration VALUES('mac_runner',?,1,1,'{\"id\":2}',NULL,1)", str(REPO))
+
     def do(self, operation, *args, **values):
         self.clock += 1
         with self.store.write() as db:
@@ -168,6 +171,7 @@ class PlannerTests(unittest.TestCase):
     # What a plan may change
 
     def test_a_plan_makes_planned_works(self):
+        self.on_a_mac()
         self.show(issue(1), issue(2), issue(3))
         self.assertEqual(self.plan(planned(1, 2, needs=['mac', 'postgres'], risk='high')), (3,))
         [item] = self.works()
@@ -223,13 +227,16 @@ class PlannerTests(unittest.TestCase):
         self.refresh()
         self.assertEqual((self.only(3).goal, self.only(3).done_when), ('Title 3', ('Body 3',)))
 
-    def test_a_plan_asks_for_more_checking_and_never_for_wider_access(self):
+    def test_the_project_and_not_the_plan_decides_about_a_mac_build(self):
         self.show(*map(issue, range(1, 5)))
-        self.plan(planned(1, needs=['mac', 'postgres', 'network']), planned(2, needs=['docker']), planned(3, 4, needs=['redis', 'mac']))
-        self.assertEqual([self.only(*numbers).needs for numbers in ((1,), (2,), (3, 4))], [('mac',), (), ('mac',)])
-        self.assertIn('mac', self.only(1).required)
+        self.plan(planned(1, needs=['mac', 'postgres', 'network']), planned(3, 4, needs=['redis', 'mac']))
+        self.assertEqual([self.only(*numbers).needs for numbers in ((1,), (3, 4))], [(), ()])
+        self.on_a_mac()
+        self.assertEqual(self.alone(2), self.only(2).id)
+        self.assertEqual((self.only(2).needs, 'mac' in self.only(2).required), (('mac',), True))
 
     def test_a_work_of_one_follows_its_issue_until_it_is_approved(self):
+        self.on_a_mac()
         self.show(issue(1))
         self.plan(planned(1, needs=['mac', 'postgres']))
         old = self.only(1)
@@ -429,6 +436,7 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual((self.effects('refused'), self.effects('confirmed')), (links[:1], [create, *links[1:]]))
 
     def test_the_parent_says_what_a_person_approves_and_is_read_back(self):
+        self.on_a_mac()
         self.show(replace(issue(1), title='Ask @octo <!-- forge-group x -->'), issue(2))
         done = ('Ask @octo', 'It is <small> # proof')
         self.plan(planned(1, 2, goal='The goal', done_when=['Ask @octo', 'It is <small>\n# proof'], needs=['mac', 'postgres'], risk='high'))

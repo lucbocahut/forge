@@ -316,6 +316,21 @@ bin/forge settings validate --root /var/lib/forge
 bin/forge settings sync --root /var/lib/forge
 ```
 
+### Settings of one project
+
+```sh
+bin/forge settings project --root /var/lib/forge --repo-id 123                  # show them
+bin/forge settings project --root /var/lib/forge --repo-id 123 --mac-runner 2   # or: none
+bin/forge settings project --root /var/lib/forge --repo-id 123 --plan on        # or: off
+```
+
+`--mac-runner` takes GitHub's number for the self-hosted Mac runner of a private project. Every new piece of
+work there then needs a passing build from that runner, by `.github/workflows/mac.yml`. Set it while the project
+is switched off: Forge reads which tests GitHub runs when the project is switched on.
+
+`--plan on` lets Forge group the project's open issues. It creates a parent issue for each group in the same
+repository. It is off until a person turns it on, and nothing is built without the `ready` label.
+
 Keep `enabled` and `merge_enabled` false until the image, access and pilot are
 ready. Enabling a repository does not change those runtime switches. Existing PR
 associations found during first discovery are held for an explicit decision;
