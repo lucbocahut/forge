@@ -23,7 +23,7 @@ def result(code=0, out='', err=''):
 class Files(unittest.TestCase):
     def test_the_examples_are_good(self):
         agents = files.read(EXAMPLES, KNOWN)
-        self.assertEqual({a.kind for a in agents.values()}, {'builder', 'inspector', 'deployer'})
+        self.assertEqual({a.kind for a in agents.values()}, {'builder', 'inspector', 'watch'})
         for agent in agents.values():
             self.assertEqual(agent.code == 'write', agent.kind == 'builder')
             self.assertEqual(agent.alone, 'iphone' in agent.needs)
@@ -177,6 +177,18 @@ class Forms(unittest.TestCase):
 
     def test_every_kind_of_agent_has_one_form(self):
         self.assertEqual(set(forms.RESULTS), {'inspector', *files.KINDS})
+
+    def test_what_the_engine_could_not_use_is_refused_here(self):
+        good = json.loads((EXAMPLES / 'answers/manager.json').read_text())
+        forms.check('manager', json.dumps(good))
+        for where, name, value in (('works', 'after', 2), ('works', 'after', 0), ('works', 'after', -1), ('works', 'after', {'job': 1}), ('works', 'issues', []), ('works', 'title', ' '),
+                                   ('works', 'final', True), ('works', 'permit', 3), ('ask', 'advice', 2), ('ask', 'final', False), ('ask', 'options', []), ('ask', 'text', '')):
+            bad = json.loads(json.dumps(good))
+            bad['result'][where][0][name] = value
+            with self.subTest(f'{name} {value}'):
+                self.refused('manager', bad)
+        good['result']['works'][1]['after'] = {'work': 4}
+        forms.check('manager', json.dumps(good))
 
     def test_good_answers(self):
         self.assertTrue(forms.check('inspector', json.dumps(self.answer()))['result']['passed'])

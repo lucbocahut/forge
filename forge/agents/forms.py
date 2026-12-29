@@ -6,6 +6,7 @@ LIMIT = 64 * 1024
 TEXT = {'type': 'string'}
 WHOLE = {'type': 'integer'}
 YES = {'type': 'boolean'}
+TYPES = {'object': dict, 'array': list, 'string': str, 'integer': int, 'boolean': bool, 'null': type(None)}
 
 
 def form(**fields):
@@ -16,8 +17,8 @@ def many(item):
     return {'type': 'array', 'items': item}
 
 
-def maybe(kind):
-    return {'anyOf': [kind, {'type': 'null'}]}
+def maybe(*kinds):
+    return {'anyOf': [*kinds, {'type': 'null'}]}
 
 
 # What comes back from each kind of agent, as `result`: the runner and the engine read that name. The commits themselves travel beside the answer, and the runner checks them.
@@ -25,13 +26,13 @@ RESULTS = {
     'builder': form(title=TEXT, changes=many(TEXT), how_tested=TEXT),
     'inspector': form(passed=YES, findings=many(form(where=TEXT, problem=TEXT, happens_when=TEXT)), looked_at=many(TEXT)),
     'deployer': form(commit=TEXT, where=TEXT, how_checked=TEXT),
-    # The first three decisions. The rest follow with the manager itself.
+    'watch': form(found=many(form(key=TEXT, title=TEXT, urgent=YES, break_in=YES))),
+    # As `done_manage` in forge/engine/reports.py reads it. `after` is a place in `works`, counted from 0, or work that is already there.
     'manager': form(
-        make=many(form(ref=TEXT, title=TEXT, goal=TEXT, done_when=many(TEXT), why=TEXT, issues=many(WHOLE),
-                       after=maybe(TEXT), builder=TEXT, builder_why=TEXT)),
-        close=many(form(issue=WHOLE, same_as=WHOLE, why=TEXT)),
-        ask=many(form(issue=WHOLE, question=TEXT, answers=many(TEXT), why_no_agent=TEXT)),
-        says=TEXT),
+        works=many(form(title=TEXT, why=TEXT, issues=many(WHOLE), checks=many(TEXT), needs=many(TEXT), wish=maybe(TEXT), urgent=YES,
+                        after=maybe(WHOLE, form(work=WHOLE)), final=YES, permit=maybe(WHOLE))),
+        ask=many(form(number=WHOLE, text=TEXT, why=TEXT, options=many(form(text=TEXT, then=TEXT, allows=YES)), advice=WHOLE, final=YES)),
+        drop=many(WHOLE), nothing=many(WHOLE)),
 }
 
 
@@ -49,8 +50,8 @@ def fits(value, rule, where='answer'):
     if 'anyOf' in rule:
         if value is None:
             return
-        rule = rule['anyOf'][0]
-    of = {'object': dict, 'array': list, 'string': str, 'integer': int, 'boolean': bool}[rule['type']]
+        rule = next((r for r in rule['anyOf'] if type(value) is TYPES[r['type']]), rule['anyOf'][0])
+    of = TYPES[rule['type']]
     if type(value) is not of:
         raise Wrong(f'{where} must be of type {rule["type"]}')
     if of is dict:
@@ -79,6 +80,30 @@ def once(pairs):
     if len({name for name, _ in pairs}) != len(pairs):
         raise Wrong('a field is there twice')
     return dict(pairs)
+
+
+def full(value, where='result'):
+    """The engine takes no empty text. Only a reason or a consequence may be left out."""
+    for name, x in value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ():
+        if isinstance(x, str) and not x.strip() and name not in ('why', 'then'):
+            raise Wrong(f'{where}.{name} is empty')
+        full(x, f'{where}.{name}')
+
+
+def plan(result):
+    works = result['works']
+    for place, x in enumerate(works):
+        if not x['issues']:
+            raise Wrong('work without an issue')
+        if type(x['after']) is int and (not 0 <= x['after'] < len(works) or x['after'] == place):
+            raise Wrong('after is the place of other work in this list, counted from 0')
+        if x['final'] != (x['permit'] is not None):
+            raise Wrong('exactly a final step has the question that allowed it')
+    for x in result['ask']:
+        if not 2 <= len(x['options']) <= 3 or not 0 <= x['advice'] < len(x['options']):
+            raise Wrong('a question has two or three answers, and advice is the place of one, counted from 0')
+        if x['final'] != any(o['allows'] for o in x['options']):
+            raise Wrong('exactly a question about a final step has an answer that allows it')
 
 
 def check(kind, raw, commit=None):
@@ -112,4 +137,8 @@ def check(kind, raw, commit=None):
             raise Wrong('nothing was looked at')
     if kind == 'deployer' and result and commit and result['commit'] != commit:
         raise Wrong('something else is live than what was asked')
+    if result:
+        full(result)
+    if kind == 'manager' and result:
+        plan(result)
     return answer

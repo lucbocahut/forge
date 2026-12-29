@@ -1,0 +1,20 @@
+{
+ "outcome": "done",
+ "summary": "The export misses recipes.",
+ "missing": [],
+ "why": null,
+ "result": {
+  "passed": false,
+  "findings": [
+   {
+    "where": "src/export.js:12",
+    "problem": "Only the first 1000 recipes are read.",
+    "happens_when": "There are more than 1000 recipes."
+   }
+  ],
+  "looked_at": [
+   "the difference",
+   "the tests"
+  ]
+ }
+}

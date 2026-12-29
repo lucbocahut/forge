@@ -12,6 +12,7 @@ from forge.github.source import Source
 from tests.box.pretend import Pretend
 from tests.box.world import World, git
 
+ANSWERS = Path(forms.__file__).parent / 'examples/answers'
 FOUND = {'where': 'new.txt:1', 'problem': 'It says nothing about failures.', 'happens_when': 'The work fails halfway.'}
 
 
@@ -25,6 +26,7 @@ class Together(unittest.TestCase):
         self.world = World(self.root, self.docker)
         self.commit = self.world.commits[1]
         self.db, self.ahead, self.facts, self.refuse, self.given = Store(':memory:'), 0, [], set(), []
+        self.answers = {}                                      # whole answers, by what is asked
         self.told = {}                                         # what each agent could read
         self.addCleanup(self.db.db.close)
         with self.db.together():
@@ -54,6 +56,8 @@ class Together(unittest.TestCase):
             result = {'passed': not found, 'findings': found, 'looked_at': ['new.txt']}
         if c['task'] == 'build' or c['about'] == 'code':       # the same form the agents are held to
             forms.check('builder' if c['task'] == 'build' else 'inspector', json.dumps({'outcome': 'done', 'summary': 'x', 'missing': [], 'why': None, 'result': result}))
+        if answer := self.answers.get(c['about'] or c['task'], self.answers.get(c['task'])):
+            do, result = ['commit'] if c['task'] == 'build' else [], answer['result']
         test = c['about'] == 'test'
         return {'settings': {'image': self.world.image, 'program': None if test else 'fake', 'model': None, 'network': 'none', 'code': 'write' if c['task'] == 'build' else 'read',
                              'limits': {'memory_mb': 768, 'processor': 1, 'processes': 64, 'disk_mb': 64, 'minutes': 5}},
@@ -73,7 +77,8 @@ class Together(unittest.TestCase):
         self.assertNotEqual(signed, c['head'])
         self.report({'kind': 'published', 'key': c['key'], 'ok': True, 'project': 'atlas', 'work': c['work'], 'head': signed, 'pull': 1, 'files': [x.path for x in changes]})
 
-    def until_merge(self):
+    def until_merge(self, enough=lambda: False):
+        """-> the order to merge, or nothing once `enough` is true."""
         self.world.prepare = self.prepare
         self.world.new_runner()
         end = time.monotonic() + 60
@@ -82,6 +87,8 @@ class Together(unittest.TestCase):
         while time.monotonic() < end:
             self.engine.step(time.time() + self.ahead)
             commands = self.engine.commands()
+            if enough():
+                return None
             for c in commands:
                 if c['do'] == 'merge':
                     return c
@@ -107,6 +114,44 @@ class Together(unittest.TestCase):
         self.assertEqual(spent, {(30, 20, 5)})
         given = [s.settings['limits'] for s in self.world.runner.all()]
         self.assertEqual({(x['memory_mb'], x['processor'], x['processes']) for x in given}, {(640, 1, 64)})      # the memory the engine booked, not what the agent file said
+
+    def test_the_engine_acts_on_the_example_answer_of_every_kind_of_agent(self):
+        """The forms in forge/agents and what the engine reads must stay the same. The answers go the whole way, as they are."""
+        answers = {p.stem: json.loads(p.read_text()) for p in ANSWERS.glob('*.json')}
+        self.assertEqual(set(answers), set(forms.RESULTS))
+        for kind, x in answers.items():
+            forms.check(kind, json.dumps(x))
+        self.answers = {'manage': answers['manager'], 'build': answers['builder'], 'code': answers['inspector'], 'scan': answers['watch']}
+        with self.db.together():
+            project, server = self.db.value('SELECT id FROM project'), self.db.value('SELECT id FROM machine')
+            self.db.write('UPDATE project SET scans = ?', json.dumps([{'name': 'logs', 'every': 86400}]))
+            self.db.add('allowed', project=project, agent=self.db.add('agent', name='hoot', role='watch', model='claude', machine=server, memory_mb=640))
+        for number in (2, 3, 4, 5):
+            self.report({'kind': 'issue', 'project': 'atlas', 'number': number, 'version': 1, 'open': True, 'trusted': True, 'title': 'x', 'text_hash': 'a'})
+        self.until_merge(lambda: self.db.value('SELECT 1 FROM verdict') and self.db.value("SELECT 1 FROM effect WHERE kind = 'issue'"))
+
+        first, second = self.db.all('SELECT * FROM work ORDER BY id')
+        wanted = answers['manager']['result']
+        self.assertEqual([(w['title'], w['why']) for w in (first, second)], [(w['title'], w['why']) for w in wanted['works']])
+        self.assertEqual([[r['number'] for r in self.db.all('SELECT number FROM work_issue WHERE work = ? ORDER BY number', w['id'])] for w in (first, second)], [[1, 2], [3]])
+        self.assertEqual((first['after'], second['after']), (None, first['id']))
+        self.assertEqual(self.db.value('SELECT name FROM agent WHERE id = ?', first['wish']), 'bolt')
+        self.assertIn('tryout', json.loads(second['checks']))
+        asked = self.db.row("SELECT * FROM question WHERE kind = 'manager'")
+        self.assertEqual((asked['text'], asked['advice'], asked['final']), (wanted['ask'][0]['text'], 0, 1))
+        self.assertEqual([o['allows'] for o in json.loads(asked['options'])], [False, True])
+        self.assertEqual(self.db.value('SELECT count(*) FROM event WHERE handled_at IS NULL AND number <= 5'), 0)
+
+        told = json.loads(self.db.value("SELECT data FROM effect WHERE kind = 'publish' ORDER BY id"))
+        self.assertIn(answers['builder']['result']['changes'][0], told['text'])
+        self.assertIn(answers['builder']['result']['how_tested'], told['text'])
+        verdict = self.db.row('SELECT * FROM verdict ORDER BY session')
+        self.assertEqual(verdict['passed'], 0)
+        self.assertIn(answers['inspector']['result']['findings'][0]['problem'], verdict['finding'])
+        self.assertEqual(json.loads(self.db.value("SELECT data FROM effect WHERE kind = 'issue'"))['title'], answers['watch']['result']['found'][0]['title'])
+        self.assertEqual({e for _, _, e in self.endings() if e}, {'done'})
+        # A deployer has no session in the engine: releases are done by code. Its form is only checked by itself, above.
+        self.assertNotIn('deploy', self.db.value("SELECT sql FROM sqlite_master WHERE name = 'session'"))
 
     def test_the_part_for_github_can_read_what_the_runner_kept(self):
         w = self.world
