@@ -4,6 +4,16 @@ from pathlib import Path
 import json
 import sqlite3
 
+# How a store that an earlier version made gets the form of `schema.sql`: one step after the other, only forward. A step is never
+# changed once a version with it was used; a new one goes to the end. `PRAGMA user_version` says how many a store has had.
+STEPS = (
+    'ALTER TABLE machine ADD COLUMN power TEXT',
+)
+
+
+class Newer(Exception):
+    """A later version of Forge made or changed this store."""
+
 
 class Store:
     def __init__(self, path=':memory:'):
@@ -16,7 +26,27 @@ class Store:
             self.db.execute('PRAGMA synchronous = FULL')
         if not self.db.execute("SELECT 1 FROM sqlite_master WHERE name = 'setting'").fetchone():
             schema = Path(__file__).with_name('schema.sql').read_text()
-            self.db.executescript('BEGIN IMMEDIATE;' + schema + 'COMMIT;')
+            self.db.executescript('BEGIN IMMEDIATE;' + schema + f'PRAGMA user_version = {len(STEPS)}; COMMIT;')
+        elif self.steps() != len(STEPS):
+            self.forward()
+
+    def steps(self):
+        return self.db.execute('PRAGMA user_version').fetchone()[0]
+
+    def forward(self):
+        """All missing steps in one transaction: a crash leaves the old form or the new one."""
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            done = self.steps()                # another program may have been first
+            if done > len(STEPS):
+                raise Newer(f'This store has had {done} steps, and this version of Forge knows {len(STEPS)}.')
+            for step in STEPS[done:]:
+                self.db.execute(step)
+            self.db.execute(f'PRAGMA user_version = {len(STEPS)}')
+        except BaseException:
+            self.db.execute('ROLLBACK')
+            raise
+        self.db.execute('COMMIT')
 
     def all(self, sql, *values):
         return self.db.execute(sql, values).fetchall()
