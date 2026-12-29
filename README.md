@@ -16,15 +16,26 @@ branch. It is no longer developed.
 | Directory | What it is |
 | --- | --- |
 | `forge/engine`, `forge/agents`, `forge/box`, `forge/github`, `forge/machines` | The new Forge, not yet joined together: what happens next, who does it, the locked room it happens in, GitHub, and room on each machine |
+| `forge/web` | The new screens, for the person at this computer |
 | `simulation/` | A made-up world in which the new parts are tried out |
 | `forge/`, everything else | The old server, which leaves piece by piece. It cannot be installed from here |
 | `forge_client/` | One file of shared checks that the old server still uses |
-| `ui/` | What is left of the old web app (Nuxt): sign-in and repository settings. The new screens will be built here |
+| `ui/` | What is left of the old web app (Nuxt): sign-in and repository settings. |
 | `deploy/` | The old worker image and its isolation policies |
 | `docs/` | [Documentation](docs/README.md) of the old code that is still here |
 | `tests/` | Tests of everything above |
 
 Open issues say what is being built.
+
+## See the new screens
+
+An invented day, with the real engine and simulated agents. It needs Python 3.10 or newer, and nothing else:
+
+```sh
+python3 -m forge.web --simulate
+```
+
+Open the address it prints. You can answer questions, stop and start projects, and give jobs. Nothing real happens, and only this computer can open the page.
 
 ## Development
 
