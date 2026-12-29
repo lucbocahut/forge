@@ -9,7 +9,7 @@ export const ROOMS = [['Waiting', '#a3aab4', '#1f2428'], ['Workshop', '#62a8f7',
 const PACE = { 1: 1, 4: 1.5, 20: 2.5 };
 export const many = (n, one, more = one + 's') => `${n} ${n === 1 ? one : more}`;
 
-export const state = { view: 'floor', open: null, find: '', all: false, draft: {}, first: null, later: [], said: [], note: '', lost: false };
+export const state = { view: 'floor', open: null, find: '', all: false, draft: {}, sure: null, first: null, later: [], said: [], note: '', lost: false };
 let pic = null;
 const place = document.getElementById('forge');
 place.replaceChildren();
@@ -19,8 +19,8 @@ place.append(root, air);
 const carry = mover(place, air);
 
 export function show(change) { Object.assign(state, change); draw(); }
-export const open = (id) => () => show({ open: id });
-export const shut = () => show({ open: null, later: [], first: null, said: [] });
+export const open = (id) => () => show({ open: id, sure: null });
+export const shut = () => show({ open: null, sure: null, later: [], first: null, said: [] });
 
 // ---- telling the engine
 
@@ -93,7 +93,7 @@ function room(p, i, sent) {
       sent ? h('button', { class: 'link', onclick: open('sent:' + p.id), 'aria-haspopup': 'dialog' }, `${sent} shipped today`) : ''));
 }
 
-const ELSEWHERE = { scan: 'Watch', check: 'Tests the main version' };
+const ELSEWHERE = { scan: 'Watch', check: 'Tests the main version', ready: 'Gets packages ready' };
 function floor() {
   const resting = pic.agents.filter((a) => !a.busy && a.role !== 'manager');
   return h('div', { class: 'land' }, pic.projects.map((p) => h('article', { key: p.id, 'data-land': p.id },

@@ -41,6 +41,8 @@ def fact(ask):
         if not isinstance(ask.get('on'), bool) or not (project is None or isinstance(project, str)):
             raise ValueError('switch')
         return {'kind': 'switch', 'project': project, 'state': 'on' if ask['on'] else 'stopped'} if project else {'kind': 'switch', 'state': 'running' if ask['on'] else 'stopped'}
+    if ask['do'] == 'stop':
+        return {'kind': 'stop', 'work': number('work')}
     if ask['do'] == 'give':
         if not isinstance(ask.get('agent'), str):
             raise ValueError('agent')

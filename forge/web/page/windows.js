@@ -16,7 +16,9 @@ export function jobWindow(pic, j) {
     h('nav', { 'aria-label': 'Who has this job' }, one(p.art, p.name, p.id), on.length ? h('span', { class: 'soft', 'aria-hidden': 'true' }, '\u203a') : '', on.map((a) => one(a.art, a.name, a.id))),
     h('div', { class: 'jobhead' }, box(j.art), h('div', {}, h('h2', {}, j.title), h('span', { class: 'soft' }, j.from + (j.worked && j.worked !== 'just started' ? `. Worked on for ${j.worked}` : '')))),
     j.why ? h('p', {}, j.why) : '', h('ol', {}, j.steps.map((s) => h('li', { class: s.state.toLowerCase() }, h('strong', {}, s.state), h('span', {}, s.text))))),
-  h('div', { class: 'keys' }, close(!j.ask), j.ask ? h('button', { class: 'pill yellow', onclick: ask(j.ask) }, 'Answer') : ''));
+  j.stops && state.sure === j.id ? h('div', { key: 'sure', class: 'keys', role: 'group', 'aria-label': 'Stop this job?' }, h('p', { role: 'status' }, `It stops at once, and nothing of it goes live. ${j.issue ? 'Its issue stays open, but Forge does not start it again by itself.' : 'Forge does not start it again by itself.'}`),
+    h('button', { class: 'pill', onclick: () => show({ sure: null }) }, 'Go on with it'), h('button', { class: 'pill light', onclick: () => { shut(); act({ do: 'stop', work: +j.id.slice(1) }); } }, 'Stop this job'))
+  : h('div', { key: 'keys', class: 'keys' }, j.stops ? h('button', { class: 'pill quiet', onclick: () => show({ sure: j.id }) }, 'Stop this job') : '', close(!j.ask), j.ask ? h('button', { class: 'pill yellow', onclick: ask(j.ask) }, 'Answer') : ''));
 }
 
 export function personWindow(pic, a, p) {
@@ -75,13 +77,13 @@ export function sentWindow(pic, project) {
 
 export function macWindow(pic) {
   const m = pic.mac, gb = (n) => Math.round(n / 102.4) / 10, rows = pic.agents.filter((a) => a.booked).sort((a, b) => b.memory - a.memory), most = Math.max(1, ...rows.map((a) => a.memory));
-  const free = m.total - m.used, ink = (a) => a.on ? ROOMS[a.on.room][1] : '#acb7b9', what = (a) => a.on ? a.on.title : { manage: 'Plans the work', scan: 'Reads the logs', check: 'Tests the main version' }[a.task] || 'Finishing';
+  const free = m.total - m.used, ink = (a) => a.on ? ROOMS[a.on.room][1] : '#acb7b9', what = (a) => a.on ? a.on.title : { manage: 'Plans the work', scan: 'Reads the logs', check: 'Tests the main version', ready: 'Gets packages ready' }[a.task] || 'Finishing';
   const says = !pic.running && !rows.length ? 'Everything is stopped, so all memory is free.' : [gb(m.free) + ' GB is free for agents' + (m.forXcode ? `, and ${gb(m.forXcode)} GB for Xcode` : '') + '.', m.fits.length ? `There is room for ${listed(m.fits.slice(0, 4))}.` : 'New work starts when somebody is done.'].join(' ');
   return frame(m.name, 'mac', h('div', { class: 'inside' }, h('div', {}, h('h2', {}, m.name), h('p', {}, says)),
     h('div', {}, h('div', { class: 'row' }, h('strong', {}, 'Memory'), h('span', {}, `${gb(m.used)} of ${gb(m.total)} GB`)), h('div', { class: 'parts', 'aria-hidden': 'true' }, rows.map((a) => h('span', { key: a.id, style: `flex:${gb(a.memory)} 1 0;background:${ink(a)}` })), free > 0 ? h('span', { key: 'free', style: `flex:${gb(free)} 1 0;background:#263035` }) : ''),
       h('div', { class: 'uses' }, rows.map((a) => h('button', { key: a.id, class: 'use', onclick: open(a.id) }, head(a.art), h('span', { class: 'cutoff' }, h('strong', {}, a.name), ' ', h('span', { class: 'soft' }, (a.xcode ? 'Xcode, for ' : '') + what(a))),
         h('span', { class: 'gauge', 'aria-hidden': 'true' }, h('span', { style: `width:${Math.round(a.memory / most * 100)}%;background:${ink(a)}` })), h('span', { class: 'number' }, `${gb(a.memory)} GB`)))),
       m.kept ? h('p', { class: 'soft' }, `Another ${gb(m.kept)} GB is always kept for the Mac itself and your own programs. Resting agents use nothing.`) : ''),
-    h('div', { class: 'tiles' }, m.tiles.map((x) => h('div', {}, h('div', { class: 'row' }, h('strong', {}, x.name), h('span', {}, x.state)), h('div', { class: 'bar', 'aria-hidden': 'true' }, h('div', { style: `width:${Math.round(x.full * 100)}%` })), h('span', { class: 'soft small' }, x.note))))),
+    h('div', { class: 'tiles' }, m.tiles.map((x) => h('div', {}, h('div', { class: 'row' }, h('strong', {}, x.name), h('span', {}, x.state)), x.full == null ? '' : h('div', { class: 'bar', 'aria-hidden': 'true' }, h('div', { style: `width:${Math.round(x.full * 100)}%` })), h('span', { class: 'soft small' }, x.note))))),
   h('div', { class: 'keys' }, close(true)));
 }
