@@ -1,6 +1,6 @@
-// Coding-account health, as `/api/factory` reports it in `coding_accounts`
-// (forge/factory/accounts.py). Pure: the global alert bar, the header chip,
-// the factory strip and Settings · Coding accounts all word an account the
+// Coding-account health, as `/api/runtime` reports it in `coding_accounts`
+// (forge/factory/accounts.py). Pure: the global alert bar, the header chip
+// and Settings · Coding accounts all word an account the
 // same way from here.
 
 type AccountStatus = 'ok' | 'sign_in_expired' | 'quota' | 'unavailable'
@@ -109,15 +109,4 @@ export function accountsPill(accounts: CodingAccount[] | null | undefined): stri
   const count = downAccounts(accounts).length
   if (!count) return null
   return count === 1 ? '1 account down' : `${count} accounts down`
-}
-
-const SHORT: Record<Exclude<AccountStatus, 'ok'>, string> = {
-  sign_in_expired: 'signed out', quota: 'at its usage limit', unavailable: 'unverified',
-}
-
-// The factory strip's headline prefix, e.g. "Codex signed out".
-export function accountsHeadline(accounts: CodingAccount[] | null | undefined): string | null {
-  const down = downAccounts(accounts)
-  if (!down.length) return null
-  return down.map(account => `${accountName(account)} ${SHORT[account.status as Exclude<AccountStatus, 'ok'>]}`).join(', ')
 }

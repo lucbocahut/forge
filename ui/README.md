@@ -16,11 +16,10 @@ those pages never reaches the middleware.
 ## Help guides
 
 The header Help icon opens `/setup-help`. Its guide menu includes setup, issue
-states and blockers (`?topic=workflow`), issue discussions (`?topic=discussions`),
-and workers and capacity (`?topic=runtime`). Existing setup anchors remain valid.
+states and blockers (`?topic=workflow`), and workers and capacity (`?topic=runtime`). Existing setup anchors remain valid.
 
 `shared/help-topics.ts` is the allowlist mapping stable topic IDs to documentation
-filenames. The server never accepts an arbitrary path. Copy all four catalog
+filenames. The server never accepts an arbitrary path. Copy all three catalog
 Markdown files into the installation's `docs/` directory when deploying the UI.
 `FORGE_ROOT/docs/<filename>` takes precedence over the source checkout's docs;
 `NITRO_HELP_DOC` overrides only the setup guide. Resolved documents are cached for
@@ -38,7 +37,8 @@ Tables and diagrams scroll within their own regions on narrow screens.
 
 ```
 npm install
-npm run dev
+npm run dev          # against a running Forge API
+npm run dev:sample   # against made-up data; exists only in this source tree
 ```
 
 ## Unit tests
@@ -171,10 +171,9 @@ An `http` server standing in for the real Python Forge API:
 
 ### Fixture naming rule
 
-Path segments after `/api/` join with `-`: `/api/factory/output` →
-`factory-output.json`. A query parameter that selects a specific fixture
-appends `.<param>`: `/api/issues?issue=` → `issues.issue.json`,
-`/api/repositories?repo_id=` → `repositories.repo_id.json`. A POST body
+Path segments after `/api/` join with `-`: `/api/repositories/ruleset` →
+`repositories-ruleset.json`. A query parameter that selects a specific fixture
+appends `.<param>`: `/api/repositories?repo_id=` → `repositories.repo_id.json`. A POST body
 override appends `.post`: `/api/runtime` → `runtime.post.json`,
 `/api/repositories/enable` → `repositories-enable.post.json`.
 

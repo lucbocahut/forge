@@ -140,6 +140,12 @@ class ContainerRunner:
         except ProxyError as error:
             raise RunnerUnavailable('Provider proxy: ' + error.reason) from None
 
+    def installation(self):
+        """The name of this installation that every container, network and volume carries."""
+        from ..harnesses.accounts import owner
+        root = self.environ.get('FORGE_CREDENTIAL_ROOT')
+        return owner(root) if root else None
+
     def boundary(self, job=None):
         from .worker_boundary import WorkerBoundary
         from ..registry_cache import socket_directory
@@ -151,7 +157,8 @@ class ContainerRunner:
             provider_directory = directory(self.provider_context()[0], job['id'])
         return WorkerBoundary(self.call, image=self.config['image'],
             registry_directory=socket_directory(root) if root else None,
-            provider_directory=provider_directory)
+            provider_directory=provider_directory, installation=self.installation(),
+            packages=job is None or job.get('network', 'packages') == 'packages')
 
     def source_record(self, job):
         if self.source_preparation is None and not self.environ.get('FORGE_CREDENTIAL_ROOT'):
@@ -177,7 +184,9 @@ class ContainerRunner:
             else:
                 bundles = []
             role = job.get('role')
-            if role == 'triage':
+            if 'note' in job:
+                note = dict(job['note'])  # A template's run: the caller prepared the whole assignment.
+            elif role == 'triage':
                 from .contracts import triage_note
                 note = triage_note(job)
             elif role == 'discussion':
@@ -190,7 +199,8 @@ class ContainerRunner:
                         proxy='http://forge-egress:3128', provider=self.config.get('provider', 'codex'),
                         model=model(self.config) if enabled(self.config) else self.config.get('model'), boundary_environment=self.boundary().environment())
             previous = source.mirror.prepared(job['id'])
-            authorization = previous['publication_authorization'] if previous else publication_authorization(job, source.github)
+            authorization = (previous['publication_authorization'] if previous else
+                             {} if 'note' in job else publication_authorization(job, source.github))
             prepared = source.prepare(job, note, publication_authorization=authorization, bundle_inputs=bundles)
             self.source_record(job)
             boundary = self.boundary(job).prepare(job, input_directory=prepared.input_directory,
@@ -215,6 +225,12 @@ class ContainerRunner:
             return json.loads(path.read_text()) if path else {}
         except (OSError, ValueError):
             return {}
+
+    def delivered(self, job):
+        """The keys this worker was given, or None when that is not known. A login file also holds
+        addresses, scopes and plan names, which are no keys."""
+        values = self.job_secrets(job).get('values') or ()
+        return [value for value in values if not re.fullmatch(r'https?://\S+|[a-z_]+(:[a-z_]+)+|default_\w+', value)] or None
 
     def _scrub_values(self, job):
         stored = self.job_secrets(job)
@@ -268,7 +284,7 @@ class ContainerRunner:
 
     @staticmethod
     def name(job):
-        return 'forge-job-' + identifier(job['id'])
+        return 'forge-job-' + identifier((job.get('container') or job['id']).removeprefix('forge-job-'))
 
     def inspect(self, job, *, deadline=None, resources=False):
         name = self.name(job)
@@ -292,6 +308,7 @@ class ContainerRunner:
                     'exit_code': value['State']['ExitCode'], 'running': value['State']['Running'],
                     'oom_killed': value['State'].get('OOMKilled', False),
                     'image_id': value.get('Image'),
+                    'services': [s for s in value['Config']['Labels'].get('org.forge.services', '').split(',') if s],
                     'startup_protocol': value['Config']['Labels'].get('org.forge.startup-protocol'),
                     'exit_protocol': value['Config']['Labels'].get('org.forge.exit-protocol'),
                     'started_at': engine_time(value['State'].get('StartedAt')),
@@ -344,9 +361,12 @@ class ContainerRunner:
         if old:
             return old['id']
         config = self.config
+        if not self.installation():
+            raise RunnerError('A worker must carry the name of its installation')
         boundary = self.prepare_source(job)
         args = ['create', '--pull=never', '--name', self.name(job), '--label', 'forge.execution=' + job['id'],
-                '--label', 'forge.slot=' + job['slot'], '--init', '--read-only',
+                '--label', 'forge.slot=' + job['slot'],
+                '--label', 'forge.installation=' + self.installation(), '--init', '--read-only',
                 '--user', '1000:1000', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
                 '--pids-limit', str(config['pids_limit']), '--memory', config['memory'],
                 '--memory-swap', config['memory'], '--cpus', str(config['cpus']),
@@ -571,7 +591,11 @@ class ContainerRunner:
                 entries = archive.getmembers()
                 if len(entries) != 1 or not entries[0].isfile() or entries[0].size > result_limit:
                     raise ValueError('Invalid result artifact')
-                captured['result'] = json.loads(scrub(archive.extractfile(entries[0]).read().decode(), secrets), object_pairs_hook=unique)
+                text = archive.extractfile(entries[0]).read().decode()
+                captured['result'] = json.loads(scrub(text, secrets), object_pairs_hook=unique)
+                from ..publication_artifacts import carries
+                if carries((text + json.dumps(json.loads(text), ensure_ascii=False)).encode(), self.delivered(job) or ()):
+                    captured['leaked'] = True  # Scrubbing hides it, so it is noted here.
         except (RunnerError, ValueError, tarfile.TarError, UnicodeError):
             captured['missing'].append('valid result artifact')
         try:

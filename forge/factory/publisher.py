@@ -11,10 +11,8 @@ import uuid
 from urllib.parse import quote
 
 from ..publication_artifacts import PublicationClaim
-from ..store.executions import ExecutionQueries
 from ..store.models import Command, TransitionError, IdempotencyConflict
-from ..store.publications import Publications, target_identity
-from .effect_controller import EffectController
+from ..store.publication_steps import target_identity
 from .github import GitHubUnavailable, GitHubBudgetExhausted
 
 CAS = '''mutation($input:UpdateRefsInput!){updateRefs(input:$input){clientMutationId}}'''
@@ -27,14 +25,19 @@ class _Pending(Exception):
 
 
 class Publisher:
-    def __init__(self,store,github,output_loader,*,signing_capability,admission=None,clock=time.time,reliability=None,max_mutations=16):
+    def __init__(self,store,github,output_loader,*,signing_capability,admission=None,clock=time.time,reliability=None,max_mutations=16,
+                 commands=None,jobs=None,lock=None):
         self.store,self.github,self.output_loader=store,github,output_loader
         self.signing_capability,self.admission,self.clock=signing_capability,admission,clock
         if type(max_mutations) is not int or not 1<=max_mutations<=64:raise ValueError('Publication mutation bound must be 1..64')
         self.max_mutations=max_mutations
-        self.commands=Publications(store,clock=clock,reliability=reliability)
-        self.jobs=ExecutionQueries(store)
-        self.effects=EffectController(store,github,clock=clock,reliability=reliability)
+        if commands is None:  # The earlier core; the Work core passes its own ledger, runs and lock.
+            from ..store.executions import ExecutionQueries
+            from ..store.publications import Publications
+            from .effect_controller import effect_lock
+            commands=Publications(store,clock=clock,reliability=reliability)
+            jobs,lock=ExecutionQueries(store),lambda:effect_lock(store)
+        self.commands,self.jobs,self.lock=commands,jobs,lock
 
     def _capability(self,job,target):
         capability=self.signing_capability(job)
@@ -52,7 +55,7 @@ class Publisher:
         target=target_identity(target)
         try:self._capability(job,target)
         except PublicationClaim as error:return {'status':'blocked','claim':error.payload()}
-        with self.effects._lock():
+        with self.lock():
             current=self.jobs.job(job['id'])
             command=Command('publication:'+job['id']+':'+str(uuid.uuid4()),'supervisor:publisher',current['unit_id'],current['unit_version'])
             queued=self.commands.queue(command,job['id'],execution_fence=job['execution_fence'],
@@ -60,7 +63,7 @@ class Publisher:
             return self._step(queued['intent_id'])
 
     def step(self,identifier):
-        with self.effects._lock():return self._step(identifier)
+        with self.lock():return self._step(identifier)
 
     def _result(self,identifier):
         value=self.commands.get(identifier)

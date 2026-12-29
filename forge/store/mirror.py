@@ -188,6 +188,11 @@ class MirrorStore:
 
     def authority_in(self, db, job_id):
         """Read exact live ownership from all execution domains in one snapshot."""
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'").fetchone():
+            from ..core.containers import authority_in
+            if db.execute('SELECT 1 FROM runs WHERE id=?', (job_id,)).fetchone():
+                return authority_in(db, job_id, self.clock())
+            return self._domain_authority(db, job_id, ('auxiliary',))  # A setup or account probe.
         from .transitions import Lifecycle
         from .recovery import execution_gates
         from .models import TransitionError
@@ -209,7 +214,10 @@ class MirrorStore:
                 raise MirrorError('session_revoked')
             return dict(domain='pipeline', job_id=job_id, execution_fence=job['execution_fence'],
                         deadline=job['deadline'], manifest=manifest, repo_id=job['repository_id'], repo=job['full_name'])
-        for domain in ('discussion', 'auxiliary'):
+        return self._domain_authority(db, job_id, ('discussion', 'auxiliary'))
+
+    def _domain_authority(self, db, job_id, domains):
+        for domain in domains:
             row = db.execute(f'SELECT e.*,r.manifest_json,l.execution_fence FROM {domain}_executions e '
                 f'JOIN {domain}_runtime r ON r.execution_id=e.id JOIN {domain}_leases l ON l.execution_id=e.id WHERE e.id=?',
                 (job_id,)).fetchone()

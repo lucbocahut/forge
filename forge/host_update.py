@@ -26,6 +26,7 @@ import urllib.request
 
 from .onboarding import Onboarding
 from .settings import write_json
+from .store.runtime import selection
 from .factory.control import controller_lock, ControllerBusy
 from .configuration_authority import RUNTIME_DOMAINS
 
@@ -43,7 +44,7 @@ UI_PORT, API_PORT = 8787, 8788
 RUNNER_INPUTS = ('deploy/runner/Dockerfile', '.dockerignore', 'forge/harnesses', 'forge/factory/job.py',
                  'forge/factory/harness.py', 'forge/factory/startup.py', 'forge/factory/probe.py', 'forge/factory/build_environment.py',
                  'deploy/runner/browser-canary.cjs', 'deploy/runner/gitconfig', 'deploy/runner/gateway.py', 'forge/mirror/frontend.py',
-                 'forge/store/sqlite.json', 'deploy/runner/build_sqlite.py')
+                 'forge/store/sqlite.json', 'deploy/runner/build_sqlite.py', 'deploy/runner/tools_manifest.py')
 UI_SKIP = {'node_modules', '.output', '.nuxt', '.data', '.npm', 'tests'}
 FULL_RUNNER_INPUTS = ('deploy/runner/Dockerfile.full', 'deploy/runner/services-canary.cjs')
 SERVICES = ('forge-mirror', 'forge-registry', 'forge-status', 'forge-ui', 'forge-supervisor')
@@ -233,7 +234,7 @@ def desired_units(root, bind):
     # Only the public address reaches the UI container. Identity credentials
     # and session state stay in the controller's private state directory.
     identity = None
-    if (root / 'state/storage').exists():
+    if selection(root):
         from forge.operator_auth import OperatorAuth
         identity = OperatorAuth(root).config()
         if identity:

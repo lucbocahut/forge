@@ -1,4 +1,5 @@
 """Bounded Git output verification; no checkout, filters or repository execution."""
+import base64
 from dataclasses import dataclass
 import difflib
 import hashlib
@@ -10,6 +11,7 @@ import struct
 import subprocess
 import tempfile
 import time
+from urllib.parse import quote
 import zlib
 
 from .factory import source_inputs
@@ -95,12 +97,24 @@ class VerifiedOutput:
         unsupported=[change.path for change in changes
                      if change.new_mode not in (None,'100644') or change.old_mode not in (None,'100644')]
         if unsupported:raise PublicationClaim('file_mode_unsupported', paths=unsupported)
-        import base64
         value=dict(additions=[dict(path=c.path,contents=base64.b64encode(c.content).decode())
                                for c in changes if c.new_mode is not None],
                     deletions=[dict(path=c.path) for c in changes if c.new_mode is None])
         if len(json.dumps(value).encode())>3*1024*1024:raise PublicationClaim('graphql_payload_limit',limit=3*1024*1024)
         return value
+
+
+def carries(data, secrets):
+    """Whether these bytes hold one of these values: plain, inside base64 (also wrapped over lines), or URL-encoded."""
+    dense=re.sub(rb'\s+',b'',data)
+    for secret in secrets:
+        raw=secret.encode();forms={raw,json.dumps(secret)[1:-1].encode()}
+        encoded=quote(secret,safe='');forms|={encoded.encode(),re.sub('%..',lambda m:m[0].lower(),encoded).encode()}
+        for before in range(3):  # Base64 looks different at each of three offsets. Only what the neighbours cannot change counts.
+            text=base64.b64encode(b'\0'*before+raw)[(before*8+5)//6:(before+len(raw))*8//6]
+            forms|={text,text.translate(bytes.maketrans(b'+/',b'-_'))}
+        if any(form in data or form in dense for form in forms):return True
+    return False
 
 
 def _pack_bounds(pack, limits):
@@ -173,7 +187,8 @@ def _header(content, head, source, limits):
     return pack
 
 
-def inspect_output(content, head, source, base_objects, *, limits=Limits()):
+def inspect_output(content, head, source, base_objects, *, limits=Limits(), secrets=()):
+    """With `secrets`, what the worker was given: nothing new in the output may hold one of them."""
     source=source_inputs.validate(source)
     if source['object_format']!='sha1':raise PublicationClaim('object_format_unsupported')
     if not isinstance(head,str) or not re.fullmatch('[0-9a-f]{40}',head):raise PublicationClaim('bundle_head_mismatch')
@@ -218,17 +233,22 @@ def inspect_output(content, head, source, base_objects, *, limits=Limits()):
             if len(trees)!=1 or any(not re.fullmatch('[0-9a-f]{40}',oid) for oid in [*trees,*parents]):raise PublicationClaim('git_commit_invalid')
             return trees[0],parents
         base_tree,_=commit(source['base_oid']);target_tree,_=commit(head)
-        reached=set();seen=set();todo=[head]
-        while todo:
-            current=todo.pop()
-            if current in pins:reached.add(current)
-            if current in seen or current==source['base_oid']:continue
-            seen.add(current)
-            if len(seen)>limits.commits:raise PublicationClaim('history_limit',limit=limits.commits)
-            _,parents=commit(current)
-            if not parents:raise PublicationClaim('base_ancestry_missing')
-            todo.extend(parents)
-        if reached!=pins:raise PublicationClaim('assigned_input_missing')
+        # Only new history counts: an input may have left the base branch before the base it is merged with.
+        for pin in sorted(pins):
+            try:git('cat-file','-e',pin+'^{commit}')
+            except PublicationClaim as error:raise PublicationClaim('assigned_input_missing') if error.code=='git_object_invalid' else error
+        new=git('rev-list','--max-count='+str(limits.commits+1),head,*('^'+pin for pin in sorted(pins))).decode().split()
+        if len(new)>limits.commits:raise PublicationClaim('history_limit',limit=limits.commits)
+        if any(not commit(oid)[1] for oid in new):raise PublicationClaim('base_ancestry_missing')  # An unrelated history.
+        absent={pin for pin in pins if git('rev-list','--max-count=1',pin,'^'+head).strip()}
+        if source['base_oid'] in absent:raise PublicationClaim('base_ancestry_missing')
+        if absent:raise PublicationClaim('assigned_input_missing')
+        if secrets:
+            # Everything new: files, trees (their names), and commits with their messages and authors.
+            listed=git('rev-list','--objects',head,*('^'+pin for pin in sorted(pins)))
+            oids=b''.join(line.split(b' ',1)[0]+b'\n' for line in listed.splitlines())
+            if carries(listed,secrets) or carries(git('cat-file','--batch',data=oids),secrets):
+                raise PublicationClaim('key_in_output')
         def tree_entries(root):
             trees={};entries={};todo=[('',root,0)];path_size=0
             while todo:

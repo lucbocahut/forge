@@ -8,19 +8,20 @@ export default async function(page, { base, requests }) {
   })
   page.on('request', request => {
     const url = new URL(request.url())
-    if (url.pathname === '/api/factory' && url.searchParams.get('section') === 'board') browserBoards.push(request)
+    if (url.pathname === '/api/board') browserBoards.push(request)
   })
   await page.goto(base + '/?timings=1')
-  await page.locator('#factory-line').waitFor()
+  await page.locator('[data-place]').first().waitFor()
   await page.waitForFunction(() => document.querySelector('#__nuxt')?.__vue_app__?.config.globalProperties.$nuxt?.isHydrating === false)
   assert.equal(samples.filter(row => row.source === 'server_render' && row.view === 'board').length, 1,
     'the actual SSR board fetch is hydrated and emitted once')
   assert.equal(browserBoards.length, 0, 'collecting the SSR timing does not refetch the board in the browser')
-  assert.equal((await requests()).filter(row => row.path === '/api/factory' && row.query.section === 'board').length, 1)
+  assert.equal((await requests()).filter(row => row.path === '/api/board').length, 1)
 
-  await page.locator('#completed').scrollIntoViewIfNeeded()
-  await page.locator('#completed .issue-card').first().waitFor()
-  assert.ok(samples.some(row => row.source === 'browser' && row.view === 'completed'))
+  // The next poll is a browser sample.
+  await page.waitForResponse(response => new URL(response.url()).pathname === '/api/board', { timeout: 15000 })
+  await page.waitForTimeout(100)
+  assert.ok(samples.some(row => row.source === 'browser' && row.view === 'board'))
   for (const sample of samples) {
     assert.deepEqual(Object.keys(sample).sort(), ['fetchMs', 'serverMs', 'source', 'status', 'view'])
     assert.ok(Number.isFinite(sample.fetchMs) && sample.fetchMs >= 0)
@@ -36,7 +37,7 @@ export default async function(page, { base, requests }) {
   other.on('console', message => { if (message.text().startsWith('[forge-http-timing] ')) otherSamples.push(message.text()) })
   try {
     await other.goto(base + '/')
-    await other.locator('#factory-line').waitFor()
+    await other.locator('[data-place]').first().waitFor()
     await other.waitForFunction(() => document.querySelector('#__nuxt')?.__vue_app__?.config.globalProperties.$nuxt?.isHydrating === false)
     assert.deepEqual(otherSamples, [])
   } finally { await other.close() }

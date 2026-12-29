@@ -176,7 +176,7 @@ const UNVERIFIED_INSTALLATION = 'Installation unverified'
 // Per-role sentences in the repository setup App access panel (§3.6).
 export const ACCESS_LABELS: Record<string, string> = {
   missing_access: 'Needs repository access', not_configured: 'Not connected',
-  missing_permissions: 'Permissions need updating', unknown: 'Refresh to check access',
+  missing_permissions: 'The GitHub App lacks a permission. Forge does not work here until you grant it on GitHub.', unknown: 'Refresh to check access',
   stale: 'Refresh to check access', archived: 'Repository is archived or disabled',
   name_changed: 'Repository was renamed',
 }

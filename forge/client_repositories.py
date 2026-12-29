@@ -8,7 +8,7 @@ from .client_connections import fields, need, ConnectionError
 from .repository_requirements import describe
 from .repository_setup import RepositorySetup
 from .sqlite_identity import active_in, audit_in
-from .store.transitions import _json
+from .store.canonical import _json
 from .store.runtime import required
 from forge_client.contracts import REVISION, positive
 
@@ -36,6 +36,7 @@ class ClientRepositories:
         need(section in ('repository', 'activity', 'issues', 'issue', 'delivery'))
         need(type(value['page']) is int and 1 <= value['page'] <= 10000)
         need(positive(value['number']) if section in ('issue','delivery') else value['number'] is None)
+        need(section == 'repository' or not self.settings.database.core, 'not_available', 'Work is on the Forge board now.', 404)
         target = value['repository']
         requirements = describe(self.settings, target)
         if section == 'repository':

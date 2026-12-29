@@ -2,7 +2,8 @@
 import { signInNotice } from '~/utils/signIn'
 import { signInDestination } from '~/utils/signInDestination'
 
-definePageMeta({ layout: false })
+// The sign-in card is designed for the dark only.
+definePageMeta({ layout: false, colorMode: 'dark' })
 useHead({ title: 'Sign in' })
 const route = useRoute()
 const { name, named } = useFactoryIdentity()
@@ -31,7 +32,6 @@ async function retry() {
 onMounted(() => { mounted = true; if (setupPending.value) readiness.start() })
 onBeforeUnmount(() => { mounted = false; readiness.stop() })
 const notice = computed(() => signInNotice({ error: route.query.error, returnTo: route.query.return_to, unavailable: unavailable.value, setupPending: setupPending.value }))
-const mood = computed(() => notice.value?.mood ?? 'waving')
 const TONE = {
   coral: 'border-coral/45 bg-coral/10 [&_strong]:text-coral',
   amber: 'border-amber-200/45 bg-amber-200/10 [&_strong]:text-amber-200',
@@ -49,16 +49,13 @@ onBeforeUnmount(() => window.removeEventListener('pageshow', onPageShow))
 <template>
   <main class="sign-in flex min-h-screen flex-col items-center justify-center overflow-x-hidden bg-bg px-4 py-8 text-white sm:px-6">
     <div class="w-full max-w-[620px]">
-      <div class="overflow-hidden rounded-2xl border border-line bg-[#16191f]">
-        <SignInScene :mood="mood" />
-      </div>
-      <section aria-labelledby="sign-in-title" class="relative mx-auto -mt-2.5 w-full max-w-md space-y-5 rounded-xl border border-line bg-panel p-6 shadow-[0_18px_40px_-20px_rgba(0,0,0,.8)] sm:-mt-3 sm:p-8">
+      <section aria-labelledby="sign-in-title" class="mx-auto w-full max-w-md space-y-5 rounded-xl border border-line bg-panel p-6 shadow-[0_18px_40px_-20px_rgba(0,0,0,.8)] sm:p-8">
         <div class="flex items-center gap-2.5 text-lg font-bold tracking-tight text-white">
           <span aria-hidden="true" class="grid size-7 shrink-0 -rotate-6 place-items-center rounded-md border border-mint-200 text-mint-200">F</span>
           <span class="min-w-0 break-words [overflow-wrap:anywhere]">Forge<span v-if="named" class="ml-2 text-xs font-normal text-muted">{{ name }}</span></span>
         </div>
         <div class="space-y-2">
-          <h1 id="sign-in-title" class="text-2xl font-semibold leading-tight text-balance">{{ setupPending ? 'Your factory is getting ready' : 'Welcome back to the factory floor' }}</h1>
+          <h1 id="sign-in-title" class="text-2xl font-semibold leading-tight text-balance">{{ setupPending ? 'Your factory is getting ready' : 'Welcome back' }}</h1>
           <p class="text-muted">{{ setupPending ? 'Continue setup in the terminal where you started Forge.' : 'Sign in with the GitHub account your Forge administrator authorized.' }}</p>
         </div>
         <div

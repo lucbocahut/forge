@@ -1,4 +1,4 @@
-const views: Record<string, string> = { '/api/factory': 'factory', '/api/issues': 'issues', '/api/delivery': 'delivery' }
+const views: Record<string, string> = { '/api/board': 'board', '/api/runtime': 'runtime' }
 const metrics = new Set(['request', 'projection', 'cache_miss', 'cache_hit', 'cache_validated', 'conditional'])
 
 export interface HttpTimingSample {
@@ -13,14 +13,7 @@ export interface HttpTimingSample {
 // record request URLs, query values, payloads or authentication headers.
 export function createHttpTimingRecorder(samples: HttpTimingSample[], source: HttpTimingSample['source']) {
   return (path: string, status: number, header: string | null, fetchMs: number) => {
-    const [pathname, query] = path.split('?')
-    let view = views[pathname!]
-    const parameters = new URLSearchParams(query)
-    if (view === 'factory') {
-      const section = parameters.get('section')
-      if (section === 'board' || section === 'completed') view = section
-    }
-    if (view === 'issues') view = parameters.has('issue') ? 'issue_detail' : 'issue_list'
+    const view = views[path.split('?')[0]!]
     if (!view || !header || samples.length >= 100 || !Number.isFinite(fetchMs) || fetchMs < 0) return
     const serverMs: Record<string, number> = {}
     for (const field of header.split(',')) {

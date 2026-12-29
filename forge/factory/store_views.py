@@ -679,16 +679,9 @@ class PipelineViews:
             completed_count=selection.execute(COMPLETED_MEMBERS_SQL+'SELECT COUNT(*) FROM (SELECT DISTINCT x.id FROM '+COMPLETED_SOURCE_SQL+' WHERE '+completed+')').fetchone()[0]
             runner_count=db.execute('SELECT COUNT(*) FROM jobs j WHERE (j.cleanup=0 OR j.outcome IS NULL) AND '+runner_filter).fetchone()[0]
             running=bool(db.execute("SELECT 1 FROM jobs WHERE phase='running' AND cleanup=0 LIMIT 1").fetchone())
-            accounts=[]
-            for provider in dict.fromkeys(entry['provider'] for entry in config.get('provider_pool',[])):
-                cooldown=db.execute('SELECT * FROM provider_cooldowns WHERE provider=? AND retry_at>? ORDER BY observed_at DESC LIMIT 1',(provider,self.clock())).fetchone()
-                ready=config.get('provider_ready');entries=[e['id'] for e in config['provider_pool'] if e['provider']==provider]
-                verified=ready is None or bool(set(ready).intersection(entries))
-                code=cooldown['reason_code'] if cooldown else None if verified else 'verification_required'
-                status={'blocked_auth':'sign_in_expired','blocked_quota':'quota'}.get(code,'unavailable' if code else 'ok')
-                accounts.append(dict(provider=provider,name=provider.capitalize(),ready=status=='ok',status=status,reason_code=code,
-                    since=cooldown['observed_at'] if cooldown else None,until=cooldown['retry_at'] if cooldown else None,detail=None,
-                    waiting_issues=db.execute("SELECT COUNT(DISTINCT unit_id) FROM unit_gates WHERE code='provider_unavailable' AND resolved_at IS NULL").fetchone()[0] if code else 0))
+            from ..core.screens import coding_accounts
+            accounts=coding_accounts(db,config,self.clock(),lambda: db.execute(
+                "SELECT COUNT(DISTINCT unit_id) FROM unit_gates WHERE code='provider_unavailable' AND resolved_at IS NULL").fetchone()[0])
             deployed_day=db.execute("SELECT COUNT(DISTINCT candidate_id) FROM deployment_observations WHERE status='success' AND observed_at>=?",(self.clock()-86400,)).fetchone()[0]
             failed_count=db.execute("SELECT COUNT(DISTINCT candidate_id) FROM deployment_observations d WHERE status='failure' AND NOT EXISTS(SELECT 1 FROM deployment_observations s WHERE s.candidate_id=d.candidate_id AND s.status='success')").fetchone()[0]
             waiting_count=db.execute("SELECT COUNT(*) FROM units u JOIN deployment_profiles p ON p.repository_id=u.repository_id WHERE u.state='merged' AND p.status='confirmed' AND NOT EXISTS(SELECT 1 FROM deployment_observations d WHERE d.candidate_id=u.current_candidate_id AND d.status IN ('success','failure'))").fetchone()[0]

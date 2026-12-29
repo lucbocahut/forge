@@ -9,6 +9,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import signal
 import subprocess
@@ -163,12 +164,9 @@ def check_sqlite(pin='/opt/forge/sqlite.json'):
 
 def check():
     """Executed inside the native tool sandbox, without provider/API calls."""
-    for argv in (["node", "-e", "const before=process.memoryUsage().rss; global.buffer=Buffer.alloc(64*1024*1024,7); if(process.memoryUsage().rss-before<32*1024*1024)process.exit(1)"],
-                 ['npm', '--version'], ['pnpm', '--version'], ['git', '--version'],
-                 ['cc', '--version'], ['chromium', '--version']):
-        # From an image-owned directory: a sandbox may place placeholder files
-        # (an empty package.json) in the checkout that break Corepack shims.
-        subprocess.run(argv, check=True, timeout=30, stdout=subprocess.DEVNULL, cwd='/opt/forge')
+    subprocess.run(["node", "-e", "const before=process.memoryUsage().rss; global.buffer=Buffer.alloc(64*1024*1024,7); if(process.memoryUsage().rss-before<32*1024*1024)process.exit(1)"],
+                   check=True, timeout=30, stdout=subprocess.DEVNULL, cwd='/opt/forge')
+    runpy.run_path('/opt/forge/tools_manifest.py')['check']()
     check_sqlite()
     if safe_build(['node', '-e', 'console.log("bounded-build-ok")']):
         raise RuntimeError('Bounded build failed')
@@ -180,7 +178,14 @@ def check():
     print('forge-build-environment-ok', flush=True)
 
 
+class EnvironmentNotReady(RuntimeError):
+    pass
+
+
 def blocked(note, detail, blocker='toolchain'):
+    if 'template' in note:
+        # No worker ran, so there is no form to fill in: the image is at fault.
+        raise EnvironmentNotReady(detail)
     value = {'version': 1, 'attempt': note['id'], 'role': note['role'],
              'outcome': 'blocked_environment', 'blocker': blocker, 'summary': detail,
              'headline': 'Stopped: Forge’s working environment is not ready',

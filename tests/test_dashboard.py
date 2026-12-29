@@ -9,18 +9,23 @@ OPERATOR_CSRF = 'synthetic-operator-csrf'
 OPERATOR_SESSION = 's' * 43
 
 
+def save_session(store):
+    """Mutation receipts reference the signed-in operator and session rows."""
+    from forge.operator_auth import digest
+    with store.write() as db:
+        db.execute("INSERT INTO operator_identities(id,github_id,login) VALUES('7',7,'operator')")
+        db.execute('INSERT INTO operator_sessions(id,operator_id,token_hash,authorization_epoch,created_at,expires_at) '
+                   "VALUES(?,'7',?,1,1,4102444800)", (digest(OPERATOR_SESSION), digest(OPERATOR_SESSION)))
+
+
 def signed_in(test, origin='http://127.0.0.1:8787'):
     """Configure operator sign-in and sign every request in, for one test.
 
     The status API offers control only to a signed-in operator; tests of the
     routes behind it start from that state."""
-    from forge.operator_auth import SESSION_COOKIE, digest
+    from forge.operator_auth import SESSION_COOKIE
     from forge.store.runtime import required
-    # Mutation receipts reference the signed-in operator and session rows.
-    with required(dashboard.WD).write() as db:
-        db.execute("INSERT INTO operator_identities(id,github_id,login) VALUES('7',7,'operator')")
-        db.execute('INSERT INTO operator_sessions(id,operator_id,token_hash,authorization_epoch,created_at,expires_at) '
-                   "VALUES(?,'7',?,1,1,4102444800)", (digest(OPERATOR_SESSION), digest(OPERATOR_SESSION)))
+    save_session(required(dashboard.WD))
     auth = Mock()
     auth.config.return_value = {'origin': origin}
     auth.session.return_value = {'operator': {'id': 7, 'login': 'operator'}, 'csrf': OPERATOR_CSRF, 'expires': 4102444800}

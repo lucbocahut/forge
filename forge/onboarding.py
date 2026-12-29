@@ -11,7 +11,7 @@ import time
 import uuid
 from pathlib import Path
 
-from .app_access import AppClient, APP_PERMISSIONS, ROLE_PERMISSIONS, missing_app_permissions, missing_permissions
+from .app_access import AppClient, APP_PERMISSIONS, ROLE_PERMISSIONS, lacks, missing_app_permissions, missing_permissions
 from .credentials import Credentials
 from .settings import Settings, digest
 from .sqlite_identity import identity_effect_lock, audit_in
@@ -338,10 +338,12 @@ class Onboarding:
             verified = api.request('GET', '/app', api.jwt(connection))
             if (verified.get('id') != app['id'] or verified.get('slug') != app['slug']
                     or verified.get('owner', {}).get('login', '').lower() != intent['owner'].lower()
-                    or owner_id is not None and verified.get('owner', {}).get('id') != owner_id
-                    or (missing_app_permissions(verified.get('permissions', {})) if role == APP
-                        else missing_permissions(role, verified.get('permissions', {})))):
-                raise ValueError('App owner or role permissions differ from setup; reconnect using the chosen owner')
+                    or owner_id is not None and verified.get('owner', {}).get('id') != owner_id):
+                raise ValueError('App owner differs from setup; reconnect using the chosen owner')
+            granted = verified.get('permissions', {})
+            missing = missing_app_permissions(granted) if role == APP else missing_permissions(role, granted)
+            if missing:
+                raise ValueError(lacks(missing))
             if any(a['connection']['app_id'] == app['id'] for a in data['apps'].values()):
                 raise ValueError('This App is already registered; register the one Forge App only once')
             url = 'https://github.com/apps/' + app['slug'] + '/installations/new'

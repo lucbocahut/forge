@@ -42,7 +42,7 @@ const accountConnected = computed(() => view.value?.account?.status === 'connect
         <div v-if="setupActions.length" class="mt-4 flex flex-wrap gap-3">
           <UButton v-for="action in setupActions" :key="action.id" :loading="busy" :disabled="busy" @click="act(action)">{{ action.label }}</UButton>
         </div>
-        <UButton v-if="view.complete" class="mt-4" to="/">Open Activity</UButton>
+        <UButton v-if="view.complete" class="mt-4" to="/">Open the board</UButton>
       </section>
       <section v-if="view.account || accountActions.length" class="mt-6 rounded-xl border border-line bg-panel p-5" aria-label="Connect Codex">
         <h2 class="text-lg font-semibold">{{ accountConnected ? 'Codex is connected' : 'Connect your Codex account' }}</h2>
@@ -93,7 +93,7 @@ const accountConnected = computed(() => view.value?.account?.status === 'connect
         <div class="mt-4 flex flex-wrap gap-3">
           <UButton v-if="issueUrl" :to="issueUrl" target="_blank" color="neutral" variant="outline">View test issue</UButton>
           <UButton v-if="pullUrl" :to="pullUrl" target="_blank" color="neutral" variant="outline">View pull request</UButton>
-          <UButton to="/" color="neutral" variant="link">View factory activity</UButton>
+          <UButton to="/" color="neutral" variant="link">View the board</UButton>
         </div>
       </section>
     </template>

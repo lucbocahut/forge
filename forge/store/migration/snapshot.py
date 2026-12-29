@@ -59,15 +59,35 @@ def read_regular(path, *, limit=MAX_SOURCE):
 
 
 
+def shared(held):
+    """Options for a child process that works for the holder of a lock, under that same lock."""
+    return dict(pass_fds=(held,), env={**os.environ, 'FORGE_HELD_LOCK': str(held)})
+
+
+def _inherited(path):
+    """The parent's descriptor of this lock. Taking it again succeeds only because it is the parent's own."""
+    try:
+        fd = int(os.environ['FORGE_HELD_LOCK'])
+        if os.path.samestat(os.fstat(fd), os.stat(path, follow_symlinks=False)):
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+    except (KeyError, ValueError, OSError):
+        pass
+    return False
+
+
 @contextmanager
 def operation_lock(root, name='.migration.lock'):
     path = Path(root)/name
+    if _inherited(path):
+        yield None
+        return
     fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise MigrationError('migration_busy') from None
-        yield
+        yield fd
     finally:
         os.close(fd)

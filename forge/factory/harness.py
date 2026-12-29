@@ -145,6 +145,8 @@ def plan_schema():
 
 
 def schema(note):
+    if 'template' in note:
+        return note['result_schema']
     if (note.get('context') or {}).get('steward_schema'):
         return note['context']['steward_schema']
     if note['role']=='build' and note.get('result_schema'):
@@ -216,16 +218,18 @@ def main():
     git('clone', '--no-checkout', 'https://github.com/' + note['repo'] + '.git', str(directory))
     git('-C', str(directory), 'config', 'user.name', note['publisher'])
     git('-C', str(directory), 'config', 'user.email', note['publisher'] + '@users.noreply.github.com')
+    template = note.get('template') or {}
+    role = note.get('role')
     selected = note.get('candidate')
     source = note['source_input']
-    revision = ((note.get('failure') or {}).get('input_manifest') or {}).get('head_oid') if note['role'] == 'recovery' else None
-    revision = revision or note.get('resume_head') or (selected or {}).get('head') or source['base_oid']
+    revision = ((note.get('failure') or {}).get('input_manifest') or {}).get('head_oid') if role == 'recovery' else None
+    revision = revision or note.get('input_oid') or note.get('resume_head') or (selected or {}).get('head') or source['base_oid']
     if revision not in {source['base_oid'], *source['input_oids']}:
         raise PreparationError('Checkout revision is outside the frozen source inputs')
     for pinned in {source['base_oid'], *source['input_oids']}:
         git('-C', str(directory), 'fetch', 'origin', pinned)
     git('-C', str(directory), 'checkout', '--detach', revision)
-    if note['role'] == 'build':
+    if role == 'build' or template.get('code') == 'write':
         git('-C', str(directory), 'checkout', '-B', note['branch'])
     inputs = note.get('bundle_inputs', [])
     for index, output in enumerate(inputs):
@@ -235,7 +239,7 @@ def main():
         actual = git('-C', str(directory), 'rev-parse', 'FETCH_HEAD').stdout.strip()
         if actual != output['commit_oid']:
             raise PreparationError('Task output does not match the assigned revision')
-    if note['role'] == 'recovery':
+    if role == 'recovery':
         existing = note['failure']['input_manifest'].get('existing_candidates', [])
     else:
         existing = note.get('input_manifest', {}).get('existing_candidates', []) if note.get('builder_stage') == 'integration' else []
@@ -258,7 +262,7 @@ def main():
     contract = schema(note)
     begin_agent(env)
     code = adapter['run'](note, directory, env, contract)
-    exports = (note.get('task') or note['role'] == 'build' and note.get('source_input') and note.get('builder_stage') != 'planning')
+    exports = (template.get('returns') == 'change' or note.get('task') or role == 'build' and note.get('source_input') and note.get('builder_stage') != 'planning')
     if exports and Path('/work/result.json').is_file():
         # Export belongs to the completed implementation, not environment setup.
         # A bad claimed commit must charge a failed attempt rather than pause for
@@ -274,17 +278,27 @@ def export_child(note, directory, inputs, git, *, result_path=Path('/work/result
         report = json.loads(result_path.read_text())
     except (ValueError, OSError):
         return False  # Controller classifies the retained malformed result.
+    template = 'template' in note
     if not isinstance(report, dict) or report.get('outcome') not in {'pass', 'needs_human_verification', 'done'}:
         return True
+    if template and (not isinstance(report.get('change'), dict)
+            or not isinstance(report['change'].get('commit'), str)
+            or not re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}', report['change']['commit'])):
+        return False  # As above: retained as it is.
     try:
         head = git('-C', str(directory), 'rev-parse', 'HEAD').stdout.strip()
-        if report.get('output_commit') != head:
+        if (report['change']['commit'] if template else report.get('output_commit')) != head:
             raise PreparationError('Task result does not name its checkout head')
+        if template:
+            if head == note['input_oid']:
+                raise PreparationError('The worker changed nothing')
+            git('-C', str(directory), 'merge-base', '--is-ancestor', note['input_oid'], head)
         base = note['input_manifest']['base_oid']
         git('-C', str(directory), 'merge-base', '--is-ancestor', base, head)
         for output in inputs:
             git('-C', str(directory), 'merge-base', '--is-ancestor', output['commit_oid'], head)
-        git('-C', str(directory), 'bundle', 'create', bundle_path, 'HEAD', '^' + base)
+        # Without the input too: after a merge of a newer base, its old base would be a prerequisite nobody pinned.
+        git('-C', str(directory), 'bundle', 'create', bundle_path, 'HEAD', '^' + base, *(['^' + note['input_oid']] if template else []))
         if note.get('source_input'):
             import hashlib
             with open(bundle_path, 'rb') as stream:
@@ -300,6 +314,11 @@ def export_child(note, directory, inputs, git, *, result_path=Path('/work/result
             path.write_text(json.dumps(receipt, sort_keys=True))
             path.chmod(0o600)
     except PreparationError:
+        if template:
+            report.update(outcome='failed', change=None,
+                          why='The commit it named is not the checked out one, adds nothing, or leaves out the commit it started from.')
+            result_path.write_text(json.dumps(report))
+            return False
         report.update(outcome='unable', output_commit=None, **({'pr_title': None, 'pr_body': None} if note.get('source_input') else {}),
                       summary='Task output could not be verified and retained as the assigned commit.',
                       headline='The task output could not be retained',

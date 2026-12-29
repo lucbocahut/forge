@@ -4,7 +4,7 @@ Forge owns its implementation details. The UI presents decisions about the work
 an operator wants the factory to do.
 
 - Keep the Forge logo as the home link. Keep Settings in the top bar alongside Help,
-  highlighted within settings; the logo returns to the factory. Use General,
+  highlighted within settings; the logo returns to the board. Use General,
   Repositories and Connections as the Settings tabs. Connections contains GitHub,
   coding accounts and external agents. Use the green
   SETTINGS eyebrow above each settings page title; avoid duplicate navigation.
@@ -20,11 +20,8 @@ an operator wants the factory to do.
   look like failures or health indicators. Do not rely on color alone.
 - Use quiet pill-shaped controls for internal navigation. Keep established
   breadcrumbs, menus and linked record titles in their existing navigation style.
-  Do not style a link that opens a page or detail panel as a primary action.
-  Reserve primary emphasis for the main state-changing decision; Return to
-  backlog and Pause are secondary actions.
-- Render issue descriptions as sanitized Markdown, with readable headings, lists,
-  links, code and tables.
+  Do not style a link that opens a page as a primary action. Reserve primary
+  emphasis for the main state-changing decision.
 - Use solid color with contrasting text for primary actions. Keep secondary
   actions visually quieter, and disabled controls visibly muted.
 - Give each visible setting a plain name and a clear effect. Offer model or effort
@@ -49,18 +46,12 @@ an operator wants the factory to do.
   from covering focused controls or anchor targets. Do not hide functionality on
   mobile; simplify the layout instead.
 
-- Header activity uses compact role-colored spinners with running worker counts,
-  plus a count of tracked issues queued for enabled repositories. Hide zero
-  counts and stale or unavailable observations; keep diagnostics on the Factory
-  page. Exclude internal recovery workers from header activity. Never animate a queue count. Do not duplicate factory status or
-  saved-draft messages in the header.
 - Settings tabs share one content width, left edge, top spacing and title style.
   Help uses the same outer spacing with a reading column and topic sidebar.
 
 - App cards put the role and App name together beside the illustration, followed
-  by its purpose. Use the shared `RoleIllustration` component on GitHub App cards
-  (with its GitHub badge) and pipeline column headings (without the badge). Preserve
-  the original role artwork and colors when migrating these surfaces. Keep connection status, repository count and access action compact.
+  by its purpose. Use the shared `RoleIllustration` component, with its GitHub
+  badge, on these cards. Keep connection status, repository count and access action compact.
 - Normal repository rows keep the same height whether automation is enabled or
   disabled. Use quiet Set up pills for navigation and retain mobile tap targets.
 - Verified coding accounts show a green check and no reconnect action. Show a
@@ -81,68 +72,20 @@ an operator wants the factory to do.
   Enabled / Not enabled text; retain explanations for states needing attention.
 - Nested settings pages use the green SETTINGS breadcrumb above their title.
   Avoid duplicate back controls and reserve primary actions for substantive work.
-
-
-## Every job has a visible work record
-
-Activity includes pull requests reviewed independently of an issue. A worker's
-absence from the issue board must never hide its work. Show the repository, PR
-title and number, current Review or Audit stage, and whether work is queued,
-running, waiting, blocked or finished. Keep PR identity distinct from issue
-identity and label counters by the work they include.
-
-Each PR opens a durable detail page with its current head and base, blocker and
-retry schedule, and attempt history. Load worker output only when requested.
-Clearly label previous revisions and stopped attempts so historical evidence
-cannot be mistaken for current progress. After a merge on GitHub, retain the
-work record and explain why unfinished Forge work stopped.
-
-GitHub checks link directly to the same PR detail page. A pending check describes
-the actual stage or blocker; it must not keep saying a worker is running after
-that worker stopped. Closing or superseding a PR settles pending work without
-inventing a successful Review or Audit.
-
-## Issue decisions
-
-Activity is the default home page and first work tab. It shows running workers
-and diagnostic output. Issues is the worklist, available from the second tab.
-Show open issues from enabled repositories, including work without a ready label.
-Reading or refreshing the inventory must never admit work. Search and repository
-and state filters preserve focus, with completed work available separately.
-
-Keep rows to issue identity, a plain-language state and reason, and one next step.
-Open details inside Forge for the description, prerequisite issue links, pull
-requests and recent decisions. Queue, Return to backlog, Pause, Release hold,
-Recheck setup, Retry attempt and Stop attempt appear only where relevant.
-Confirm effects before applying a decision. Require a reason for pauses, hold
-releases, retries and stops. Explain that stopping discards unfinished workspace
-changes. A setup recheck preserves history and the failure budget; Retry grants
-a new attempt budget and belongs only to a failed attempt.
-
-Recheck GitHub state, access, repository rules, explicit local dependencies and
-existing work before admission-changing decisions. Preserve unrelated labels.
-Stale inventories cannot authorize an action. Keep interrupted decisions durable
-and block dispatch until their outcome is confirmed. Do not imply priority affects
-execution while the scheduler uses creation order.
 - Worker capacity is automatic from host memory; operators set only per-role maxima.
   Describe memory waits as queued work that retries automatically, not an issue failure.
 
-## Live Factory dashboard
+## The board
 
-- Keep the Factory heading, statistics and stage columns in stable positions.
-  Show queued issues, productive workers by role, attention count and tracked
-  merges. Investigations and cleanup remain separate from productive activity.
-- A running count requires fresh supervisor and worker observations. Measure work
-  duration from the container start time, never the issue's discovery time or a
-  browser refresh. Update timers locally between polls.
-- Running issue cards have restrained moving waves along their top and bottom
-  edges, in their role's color. Queued, blocked, starting and stale cards do not
-  animate. Reduced motion uses a static active border.
-- Preserve each card's DOM identity across polls and stage transitions, including
-  focused controls and open detail panels. Only actual stage changes animate;
-  resizing the viewport must cancel movement rather than displace cards.
-- Keep the last known counts and cards after a failed refresh. Label them as last
-  observed, stop motion and freeze elapsed times until fresh evidence returns.
-- Translate internal reasons into plain language and an available next action.
-  For example, blocked_auth identifies the account needing sign-in and links to
-  Coding accounts, while the issue remains queued for an available account.
+- The home page is the board: planned, building, checking, waiting for you,
+  finished. Everything on it is a field of a Work, a Run or a Check. If a case
+  cannot be drawn, change the objects, not the drawing.
+- A box is an issue and opens it on GitHub. Several issues of one Work share a
+  named frame; a single issue has none. No legend, counters or help text.
+- A frame glides only when its Work changed state, a box only when it changed
+  frame. Reduced motion shows the new place at once, and screen readers hear it.
+- A question is shown whole, never shortened, with the recommended answer first.
+- A Forge problem reads "Forge is fixing this" where the Work already is. It is
+  never a question.
+- On a phone the same places form one list, starting with what waits.
+- Colors come from the tokens in `main.css`, which has a light and a dark set.

@@ -22,6 +22,12 @@ which can only be installed on its owner's account. Private repositories on
 GitHub Free can use Forge without enabling branch protection. The supervisor
 enforces Forge's Review, Audit, CI and approval checks before its own merges.
 
+The App needs these repository permissions: Contents, Issues, Pull requests and Checks
+(read and write), Administration and Actions (read). Forge reads the results of your
+tests through Actions. It does not work on a repository while one of them is missing.
+An App from before Actions was required needs it added in its settings on GitHub, and
+the new permission accepted for each installation. Then choose **Refresh access** in Settings.
+
 Preflight reports progress while checking each repository and the host. If it
 finds a prerequisite to fix, it stops before installation starts. To change the
 saved choices or select a newer Forge release at this point, run
@@ -238,6 +244,59 @@ Port 8787 is served by the Nuxt/Nitro operator UI (`ui/`). It proxies the Python
 status API, which listens only on `127.0.0.1:8788`. Update keeps the `--bind`
 address you chose at setup; pass `--bind` to `bin/forge update` to change it. See
 [the operator UI deployment notes](ui-deployment.md).
+
+### Move to the new store
+
+First rehearse it. This makes a backup of the running installation, which is only
+read, then switches a restored copy there and back and starts the old version,
+from a checkout of it, on that copy:
+
+```sh
+python3 tools/rehearse_switch.py --make-backup ~/.local/share/forge /new/backup
+python3 tools/rehearse_switch.py --from-backup /new/backup /new/copy --old-source /old/checkout
+```
+
+Then check out the new version, turn Forge off in Settings, wait until no worker is
+left, and run:
+
+```sh
+bin/forge update --switch-store
+```
+
+If the GitHub App was last seen without a permission that the new version needs, or
+Forge does not know its permissions, this says so and changes nothing. Otherwise it stops the services, saves a verified private backup in `backups/`, copies
+settings, accounts and sign-in to a new store, selects it, and then updates the host
+and starts the services. It fetches nothing, and the old store is only read. After
+any interruption, run the same command again.
+
+To go back, run `bin/forge update --switch-back`, check out the version from before,
+and run `bin/forge update --no-pull`. This works without the new store. It removes
+the workers of this installation, signs everyone out and leaves the new store on disk, unused.
+
+### When a later version changes the new store
+
+`bin/forge update` does it. While a worker runs it refuses and changes nothing: turn
+Forge off in Settings, wait until no worker is left, and run it again. It then stops
+the services, saves a verified copy of the database in `backups/`, changes the store in
+one transaction, and starts the services. After any interruption, run the same command
+again. An older version refuses a store that a newer one changed.
+
+The command prints the place of the backup. To go back from such a change, turn Forge
+off, wait until no worker is left, and do this by hand. `STORE-BACKUP` is the folder
+that the update named. Everything Forge did or you entered since the change is then
+only in `sqlite-v2-changed`, also what it already did on GitHub.
+
+```sh
+systemctl --user stop forge-supervisor forge-ui forge-status forge-registry forge-mirror
+cd ~/.local/share/forge
+mv sqlite-v2 sqlite-v2-changed
+cp -Rp sqlite-v2-changed sqlite-v2
+rm sqlite-v2/state/forge.sqlite3*
+install -m 600 backups/STORE-BACKUP/forge.sqlite3 sqlite-v2/state/forge.sqlite3
+cd -
+git checkout VERSION-FROM-BEFORE
+bin/forge update --no-pull
+```
 
 ## Resume or reconnect
 

@@ -28,6 +28,8 @@ class RepositoryEnvironments:
     def snapshot(self, *, runtime=None):
         with self.database.read_snapshot() as db:
             config = db.execute("SELECT settings_json FROM configuration WHERE domain='runtime.json' AND subject='instance' AND active=1").fetchone() if runtime is None else None
+            if self.database.core:  # A worker finds out itself what a repository needs.
+                return (validate(json.loads(config[0]) if config else {}) if runtime is None else runtime), {}, {}
             rows = db.execute('SELECT * FROM (SELECT s.*,row_number() OVER (PARTITION BY repository_id '
                               'ORDER BY created_at DESC,rowid DESC) AS position FROM environment_scans s) '
                               'WHERE position=1').fetchall()
@@ -110,6 +112,8 @@ class RepositoryEnvironments:
             raise ValueError('Choose scan or confirm for database requirements.')
 
     def start_scan(self, repo, revision, environment_revision, *, background=True):
+        if self.database.core:
+            raise ValueError('Workers find out what a repository needs. There is nothing to scan.')
         identifier = uuid.uuid4().hex
         with self.database.write() as db:
             writable(db)

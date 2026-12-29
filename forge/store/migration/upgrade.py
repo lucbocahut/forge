@@ -4,10 +4,11 @@ from pathlib import Path
 import re
 import time
 
-from ..db import Store, _private
+from ..db import _private
 from ..files import atomic_json
+from ..runtime import selection
 from .. import upgrade as schema
-from .snapshot import MigrationError, digest, operation_lock, read_regular
+from .snapshot import MigrationError, digest, operation_lock, read_regular, shared
 from .source import migration_files
 
 
@@ -36,12 +37,15 @@ class Upgrade:
         self.path = self.root / '.schema-upgrade.json'
 
     def store(self):
-        marker = self.root / 'state/storage'
+        choice = selection(self.root)
+        if choice is None:
+            raise MigrationError('runtime_selection_invalid')
+        marker, label, store_class = choice
         _private(marker)
         rows = read_regular(marker, limit=4096).decode().splitlines()
-        if len(rows) != 3 or rows[0] != 'forge-sqlite-v1' or not Path(rows[1]).is_absolute():
+        if len(rows) != 3 or rows[0] != label or not Path(rows[1]).is_absolute():
             raise MigrationError('runtime_selection_invalid')
-        store = Store(rows[1])
+        store = store_class(rows[1])
         store.instance_id = rows[2]
         with schema.connection(store) as db:
             schema.validate_prefix(store, db)
@@ -53,6 +57,10 @@ class Upgrade:
     def blockers(self, store):
         with schema.connection(store) as db:
             schema.validate_prefix(store, db)
+            if store.core:
+                held = db.execute('SELECT 1 FROM leases WHERE released_at IS NULL UNION ALL SELECT 1 FROM auxiliary_leases '
+                                  'UNION ALL SELECT 1 FROM auxiliary_executions WHERE cleanup=0 LIMIT 1').fetchone()
+                return ['uncleaned_jobs'] if held else []
             # Pipeline, discussion and auxiliary workers retain ownership until
             # verified cleanup; an empty scheduler queue alone is insufficient.
             count = sum(db.execute('SELECT COUNT(*) FROM '+table+' WHERE cleanup=0').fetchone()[0]
@@ -104,7 +112,7 @@ class Upgrade:
         if not isinstance(revision, str) or not re.fullmatch(r'[a-f0-9]{40}', revision):
             raise MigrationError('upgrade_revision_required')
         source_options = {'source_pack': source_pack} if source_pack is not None else {}
-        with operation_lock(self.root, '.migration-host.lock'):
+        with operation_lock(self.root, '.migration-host.lock') as held:
             tool_version = package_version(Path(__file__).resolve().parents[3])
             store = self.store()
             value = self.read() if self.path.exists() else None
@@ -197,7 +205,11 @@ class Upgrade:
                 self.host.quiet()
                 if self.host.identity() != revision or package_version(self.host.source) != tool_version:
                     raise MigrationError('upgrade_source_changed')
-                schema.apply(store)
+                if store.core:
+                    from ...core.change import apply
+                    apply(self.root, store)  # With a backup, as bin/forge update makes it.
+                else:
+                    schema.apply(store)
                 self.save(value, 'reconciling')
             if value['stage'] == 'reconciling':
                 if self.host.identity() != revision or package_version(self.host.source) != tool_version:
@@ -209,7 +221,7 @@ class Upgrade:
                 # restarted takes no new work and a retry needs no new drain.
                 import subprocess
                 result = self.host.run([str(self.host.source/'bin/forge'), 'update', '--root', str(self.root), '--no-pull'],
-                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=900)
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=900, **shared(held))
                 tail = output_tail(getattr(result, 'stdout', ''))
                 value['updater'] = dict(returncode=result.returncode, output_tail=tail, finished_at=time.time())
                 self.save(value, 'reconciling')

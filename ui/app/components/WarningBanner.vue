@@ -1,10 +1,7 @@
 <script setup lang="ts">
-import type { Warning } from '~/utils/factory'
+import type { Warning } from '~/utils/runtime'
 
-// `title` is optional: the Activity page passes the operator status title when
-// a banner absorbs the status line (they say the same thing), so the message
-// is rendered exactly once.
-defineProps<{ warning: Warning; title?: string }>()
+defineProps<{ warning: Warning }>()
 </script>
 
 <template>
@@ -12,7 +9,6 @@ defineProps<{ warning: Warning; title?: string }>()
     role="status"
     color="warning"
     variant="subtle"
-    :title="title"
     :description="warning.text"
     :actions="warning.to ? [{ label: warning.label, to: warning.to, color: 'neutral', variant: 'outline' }] : []"
   />

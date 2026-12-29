@@ -15,7 +15,7 @@ from forge.factory.config import load as runtime_load
 from forge.factory.runner import RunnerError
 from forge.onboarding import Onboarding, ROLES
 from forge.settings import Settings, digest, read_json
-from forge.setup_service import Service
+from forge.factory.old_service import OldService as Service
 from forge.store.configuration import Configuration
 from forge.store.files import StateError
 from tests.test_sqlite_identity import selected_store
@@ -226,6 +226,22 @@ class SetupTests(unittest.TestCase):
         self.assertEqual({c['installation_id'] for c in connections.values()}, {101})
         self.assertEqual({c['app_id'] for c in connections.values()}, {1})
         self.assertTrue(all(row['registered'] and row['app_id'] == 1 for row in self.setup.view()['roles'].values()))
+
+    def test_an_app_without_a_required_permission_is_refused_by_name(self):
+        from forge.app_access import APP_PERMISSIONS
+        from forge.onboarding import APP
+        value = self.setup.begin(APP, 'example', 'organization', 'https://forge.example.ts.net', self.browser)
+        state = parse_qs(urlparse(value['action']).query)['state'][0]
+        request = self.api.request.side_effect
+        def lacking(method, path, token, payload=None):
+            if path == '/app':
+                return {'id': 1, 'slug': 'forge-build-test', 'owner': {'login': 'example'},
+                        'permissions': {k: v for k, v in APP_PERMISSIONS.items() if k != 'actions'}}
+            return request(method, path, token, payload)
+        self.api.request.side_effect = lacking
+        with self.assertRaisesRegex(ValueError, 'lacks actions: read. Forge does not work on a repository until'):
+            self.setup.callback(state, 'code', self.browser)
+        self.assertEqual(self.setup.read()['apps'], {})
 
     def test_single_app_is_refused_after_per_role_registration(self):
         from forge.onboarding import APP

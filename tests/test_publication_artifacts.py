@@ -1,10 +1,13 @@
+import base64
 import hashlib
+import json
 import os
 from pathlib import Path
 import struct
 import subprocess
 import tempfile
 import unittest
+from urllib.parse import quote
 import zlib
 
 from forge.factory.source_inputs import create, digest
@@ -26,11 +29,34 @@ class PublicationArtifactTests(unittest.TestCase):
     def git(self,*args):
         return subprocess.check_output(['git','-C',str(self.repo),*args],stderr=subprocess.DEVNULL,text=True,env={**os.environ,'GIT_CONFIG_GLOBAL':'/dev/null','GIT_CONFIG_NOSYSTEM':'1'})
 
-    def output(self, *, limits=Limits(), source=None, objects=None):
+    def output(self, *, limits=Limits(), source=None, objects=None, **options):
         self.git('add','.');self.git('commit','--quiet','--allow-empty','-m','work')
         head=self.git('rev-parse','HEAD').strip();bundle=self.root/'output.bundle'
         self.git('bundle','create',str(bundle),'HEAD','^'+self.base)
-        return inspect_output(bundle.read_bytes(),head,source or self.source,objects or self.objects,limits=limits)
+        return inspect_output(bundle.read_bytes(),head,source or self.source,objects or self.objects,limits=limits,**options)
+
+    def test_no_form_of_a_delivered_key_leaves(self):
+        key='sk-live/Ab+9_'+'xY7'*9
+        def commit(*args):
+            (self.repo/'plain.txt').write_text('nothing\n');self.git('add','.');self.git('commit','--quiet',*args)
+        def file(content,name='notes.txt'):
+            (self.repo/name).write_bytes(content);commit('-m','work')
+        def undone():
+            file(key.encode());(self.repo/'notes.txt').unlink();self.git('add','.');self.git('commit','--quiet','-m','undo')
+        wrapped=base64.encodebytes(b'some words before it, long enough to wrap: '+key.encode()+b' and after')
+        leaks={'plain':lambda:file(b'\0key='+key.encode()),'base64':lambda:file(base64.b64encode(key.encode())),
+               'wrapped base64':lambda:file(wrapped),'base64 for addresses':lambda:file(base64.urlsafe_b64encode(b'x'+key.encode())),
+               'URL':lambda:file(quote(key,safe='').encode()),'lower URL':lambda:file(quote(key,safe='').replace('%2F','%2f').replace('%2B','%2b').encode()),
+               'JSON':lambda:file(json.dumps({'a':key}).encode()),'file name':lambda:file(b'',base64.urlsafe_b64encode(key.encode()).decode()),
+               'message':lambda:commit('-m','work '+key),'author':lambda:commit('-m','work','--author',key+' <a@example.invalid>'),
+               'an earlier commit':undone}
+        for name,leak in leaks.items():
+            with self.subTest(name):
+                self.git('checkout','--quiet','-B','work',self.base);leak()
+                with self.assertRaises(PublicationClaim) as error:self.output(secrets=['another-key-0123456789',key])
+                self.assertEqual(error.exception.payload(),{'code':'key_in_output','paths':[]})
+        self.git('checkout','--quiet','-B','work',self.base);file(key[:-1].encode())
+        self.assertEqual(self.output(secrets=[key]).changes[0].path,'notes.txt')
 
     def test_exact_binary_tree_and_input_identity(self):
         (self.repo/'binary').write_bytes(b'\x00\xff\n')
@@ -73,6 +99,33 @@ class PublicationArtifactTests(unittest.TestCase):
         wrong=BaseObjects(2,digest(self.source),'sha1',(self.base,),self.snapshot)
         with self.assertRaises(PublicationClaim) as error:self.output(objects=wrong)
         self.assertEqual(error.exception.code,'base_objects_mismatch')
+
+    def merged(self,other,**options):
+        """A commit on the base, merged with `other`, and exported as a worker would."""
+        self.git('merge','--quiet','--no-edit','--allow-unrelated-histories',other)
+        return self.output(**options)
+
+    def test_a_merge_of_an_unrelated_history_cannot_publish(self):
+        self.git('checkout','--quiet','--orphan','foreign');(self.repo/'foreign.txt').write_text('foreign\n')
+        self.git('add','.');self.git('commit','--quiet','-m','foreign root');self.git('commit','--quiet','--allow-empty','-m','foreign child')
+        self.git('checkout','--quiet','-b','work',self.base);(self.repo/'mine.txt').write_text('mine\n')
+        self.git('add','.');self.git('commit','--quiet','-m','mine')
+        with self.assertRaises(PublicationClaim) as error:self.merged('foreign')
+        self.assertEqual(error.exception.code,'base_ancestry_missing')
+
+    def test_an_input_from_before_the_newest_base_can_publish(self):
+        self.git('checkout','--quiet','-b','work');(self.repo/'mine.txt').write_text('mine\n')
+        self.git('add','.');self.git('commit','--quiet','-m','input');given=self.git('rev-parse','HEAD').strip()
+        self.git('checkout','--quiet','-b','newer',self.base);(self.repo/'other.txt').write_text('other\n')
+        self.git('add','.');self.git('commit','--quiet','-m','newer base');newer=self.git('rev-parse','HEAD').strip()
+        self.git('checkout','--quiet','work');self.git('merge','--quiet','--no-edit','newer');head=self.git('rev-parse','HEAD').strip()
+        self.git('push','--quiet',str(self.snapshot),given+':refs/heads/given',newer+':refs/heads/newer')
+        source=create(repository_id=1,canonical_repository='owner/repo',base_oid=newer,input_oids=[given],
+            manifest={'base_oid':newer},dependency_policy_digest='1'*64,notes={})
+        bundle=self.root/'output.bundle';self.git('bundle','create',str(bundle),'HEAD','^'+newer,'^'+given)
+        objects=BaseObjects(1,digest(source),'sha1',(newer,given),self.snapshot)
+        output=inspect_output(bundle.read_bytes(),head,source,objects)
+        self.assertEqual([change.path for change in output.changes],['mine.txt'])
 
     def test_missing_assigned_input_cannot_publish(self):
         source={**self.source,'input_oids':['c'*40]}

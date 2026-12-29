@@ -10,7 +10,6 @@ from ..store.models import Command
 from .github import GitHubUnavailable, GitHubBudgetExhausted
 from ..publication_artifacts import PublicationClaim, inspect_output
 from ..mirror.policy import MirrorError
-from ..store.executions import ExecutionQueries
 from . import source_inputs
 from .publisher import Publisher
 
@@ -119,13 +118,16 @@ class SigningCapabilities:
 
 
 class PublicationRuntime:
-    def __init__(self,store,github,source_preparation,*,signing_capability=None,**options):
+    def __init__(self,store,github,source_preparation,*,signing_capability=None,jobs=None,**options):
         self.store,self.github,self.sources=store,github,source_preparation
-        self.jobs=ExecutionQueries(store);self.cached={}
+        if jobs is None:
+            from ..store.executions import ExecutionQueries
+            jobs=ExecutionQueries(store)
+        self.jobs=jobs;self.cached={}
         self.capability=signing_capability or (lambda job:dict(app_id=github.connection('controller',job['repo_id'])['app_id'],
                                                              strategy='pending',qualified=False))
         self.capabilities={}
-        self.publisher=Publisher(store,github,self.output,signing_capability=self.qualified_capability,**options)
+        self.publisher=Publisher(store,github,self.output,signing_capability=self.qualified_capability,jobs=jobs,**options)
 
     def qualified_capability(self,job):
         if job['id'] not in self.capabilities:

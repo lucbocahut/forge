@@ -1,0 +1,10 @@
+name = "security"
+job = "Decide whether this change lets an attacker, a mistaken user or a bad dependency do harm, and answer each risk question about what it changes."
+gets = ["work", "change", "answers"]
+code = "read"
+network = "none"
+tools = ["git", "python", "node"]
+services = []
+model = "other"
+minutes = 20
+returns = "security"

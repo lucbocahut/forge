@@ -14,7 +14,7 @@ function waitForText(page, text) {
 // End-to-end behaviour of Settings · General as the factory status page: the
 // five status rows, the single-producer warning banner (and its interplay
 // with the accounts row's own sentence), the worker-capacity save/discard
-// round-trip against the full FactoryView echo, the guided-setup lock, the
+// round-trip against the full RuntimeView echo, the guided-setup lock, the
 // paused-factory fence, and a stacked mobile layout.
 export default async function (page, { base, scenario, requests }) {
   await page.goto(base + '/settings')
@@ -69,7 +69,7 @@ export default async function (page, { base, scenario, requests }) {
   assert.equal((await requests()).filter((entry) => entry.method === 'POST' && entry.path === '/api/runtime').length, 0)
 
   // Save posts the full runtime with only slots.build changed, then the
-  // inputs re-render from the POST response's FactoryView (runtime.post.json
+  // inputs re-render from the POST response's RuntimeView (runtime.post.json
   // echoes slots.build: 3 back), not just the value that was typed.
   await builders.fill('3')
   await page.getByRole('button', { name: 'Save worker limits' }).click()
@@ -113,7 +113,7 @@ export default async function (page, { base, scenario, requests }) {
   assert.equal(await page.locator('#capacity-build').isDisabled(), true)
   assert.equal(await page.getByRole('button', { name: 'Save worker limits' }).count(), 0)
 
-  // A reset fence (both /api/settings and /api/factory) surfaces its reason
+  // A reset fence (both /api/settings and /api/runtime) surfaces its reason
   // through the freshness notice, once.
   await scenario('default')
   await page.reload()

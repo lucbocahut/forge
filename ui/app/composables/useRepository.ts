@@ -1,5 +1,5 @@
 import { ForgeApiError } from '~/composables/useForgeApi'
-import type { FactoryView } from '~/utils/factory'
+import type { RuntimeView } from '~/utils/runtime'
 import {
   accessRows, actionMessage, deploymentCard, displayStatus, hintText,
   protectionReport,
@@ -43,7 +43,7 @@ export function useRepository(repoId: import('vue').Ref<number | null>, active: 
     // A view without the requested repository is not a page: the operator is
     // given an error instead of an empty shell.
     if (!Array.isArray(view.repositories) || (id !== null && !view.repositories.length)) throw new ForgeApiError(200, UNAVAILABLE)
-    // What Forge last observed of a tracked deployment lives on the factory
+    // What Forge last observed of a tracked deployment lives on the runtime
     // view, not on this one. It is read beside the page, never in front of it:
     // the card renders from the profile whether or not it answers.
     if (deploymentActive.value && view.repositories.find(candidate => candidate.id === id)?.deployment?.status === 'confirmed') void loadDeployments()
@@ -196,8 +196,7 @@ export function useRepository(repoId: import('vue').Ref<number | null>, active: 
     if (loadingDeployments) return
     loadingDeployments = true
     try {
-      const factory = await api.get<FactoryView>('/api/factory', { timeout: 15000 })
-      deployments.value = factory.deployments ?? {}
+      deployments.value = (await api.get<RuntimeView>('/api/runtime', { timeout: 15000 })).deployments ?? {}
     } catch {
       // A paused or unreachable factory says nothing about the profile: the
       // card keeps the last observation it had rather than claiming a failure.

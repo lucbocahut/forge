@@ -128,6 +128,8 @@ class InstallationWeb:
     def smoke_phase(self, binding, observed):
         if observed['status'] == 'handover_complete': return 'complete'
         if observed['status'] == 'smoke_merged': return 'handover'
+        if self.store.core:
+            return observed.get('work_state', 'waiting_to_start')
         with self.store.read_snapshot() as db:
             if observed.get('unit_id'):
                 unit = db.execute('SELECT state FROM units WHERE id=?', (observed['unit_id'],)).fetchone()

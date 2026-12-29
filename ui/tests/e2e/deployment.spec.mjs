@@ -14,18 +14,21 @@ async function waitForRequests(requests, match, timeout = 10000) {
   }
 }
 
+const hydrated = page => page.waitForFunction(() => document.querySelector('#__nuxt')?.__vue_app__?.config.globalProperties.$nuxt?.isHydrating === false)
 const posted = (path) => (entry) => entry.method === 'POST' && entry.path === path
 
 // End-to-end behaviour of deployment tracking: the Deployment card on
 // Settings · Repository setup (the strategist's proposal, the decision it
-// posts, and a confirmed profile with its observation), the Activity board's
-// deployed box, and the issue page's Deployment line.
+// posts, and a confirmed profile with its observation), and the recommended
+// permission on Settings · GitHub.
 export default async function (page, { base, scenario, requests }) {
   await scenario('deployment')
 
   // Proposed: what the strategist read, with the domain it found prefilled
   // and nothing saved yet.
   await page.goto(base + '/settings/repositories/1')
+  // A section opened before hydration does not load its content.
+  await hydrated(page)
   await page.locator('summary').filter({ hasText: 'More settings' }).click()
   await page.locator('summary').filter({ hasText: /^Deployment tracking/ }).click()
   await page.getByText('Inspection details', { exact: true }).click()
@@ -55,6 +58,7 @@ export default async function (page, { base, scenario, requests }) {
 
   // Confirmed: the profile as one line, and what Forge last observed.
   await page.goto(base + '/settings/repositories/2')
+  await hydrated(page)
   await page.locator('summary').filter({ hasText: 'More settings' }).click()
   await page.locator('summary').filter({ hasText: /^Deployment tracking/ }).click()
   await waitForText(page, 'Tracked')
@@ -83,24 +87,4 @@ export default async function (page, { base, scenario, requests }) {
   await waitForText(page, 'Recommended deployments: read')
   const controller = page.locator('#connections [data-key="controller"]')
   assert.equal((await controller.locator('[data-badge]').innerText()).trim(), 'Connected')
-
-  // Activity: each Recently completed card carries its deployment verdict in
-  // a word, and only for a tracked repository.
-  await page.goto(base + '/')
-  await page.locator('#completed [data-key="2:606"] [data-fact="deployment"]').waitFor({ timeout: 10000 })
-  const verdicts = await page.locator('#completed .issue-card').evaluateAll(cards => Object.fromEntries(
-    cards.map(card => [card.dataset.key, card.querySelector('[data-fact="deployment"]')?.textContent.trim() ?? ''])))
-  assert.deepEqual(verdicts, { '2:606': 'deployed', '2:607': 'waiting for deploy', '2:608': 'deploy failed' })
-
-  // Issue page: one Deployment line, in the words of the verdict.
-  await page.goto(base + '/issues/2%3A606')
-  await waitForText(page, 'Normalize webhook signature verification')
-  const line = (await page.locator('#issue-deployment').innerText()).trim()
-  assert.ok(line.startsWith('This change was deployed') && line.includes('according to the live site.'), line)
-  assert.equal(line.includes('abc1234'), false, 'no commit hash in the sentence')
-  // A merged issue: the cube is done, every stage earned, nothing left to do.
-  assert.equal(await page.locator('#issue-workbench').getAttribute('aria-label'), 'Cube for #606, Merged stage, merged')
-  assert.deepEqual(await page.locator('#issue-stages li').evaluateAll(items => items.map(item => item.dataset.state)),
-    ['done', 'done', 'done', 'done', 'done'])
-  assert.equal((await page.locator('#issue-nothing-needed').innerText()).trim(), 'Done. Nothing left to do.')
 }

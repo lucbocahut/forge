@@ -58,7 +58,7 @@ class StoreDatabaseTests(unittest.TestCase):
                 pass
             with handle.read_snapshot():
                 pass
-            installed.assert_called_once_with()
+            installed.assert_called_once_with(Path(storage.__file__).parent / 'schema')
             # The caller's list is not retained as mutable schema authority.
             catalog.append((len(catalog) + 1, 'next-release', '-- next release'))
             with handle.read_snapshot():

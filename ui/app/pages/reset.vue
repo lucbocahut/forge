@@ -68,7 +68,7 @@ async function reset() {
   }
 }
 
-// Back to the page that led here (Settings or setup), not to Activity, which
+// Back to the page that led here (Settings or setup), not to the board, which
 // may not exist yet and would bounce to onboarding.
 const router = useRouter()
 function cancel() {

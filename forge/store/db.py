@@ -17,6 +17,10 @@ import time
 import uuid
 
 
+NEWER = ('A newer version of Forge changed this store, so this version cannot use it. Nothing was changed. '
+         'Check out the newer version again')
+
+
 class StoreError(RuntimeError):
     """A storage failure with a stable machine-readable code."""
 
@@ -92,9 +96,9 @@ def _new_file(path, content=b""):
         os.close(descriptor)
 
 
-def _migrations():
+def _migrations(directory=Path(__file__).parent / "schema"):
     result = []
-    for path in sorted((Path(__file__).parent / "schema").glob("[0-9]*_*.sql")):
+    for path in sorted(directory.glob("[0-9]*_*.sql")):
         version = int(path.name.split("_", 1)[0])
         payload = path.read_bytes()
         if version != len(result) + 1:
@@ -137,7 +141,9 @@ class Store:
     Database migration rows, schema metadata and the anchor remain live checks.
     """
 
+    core = False  # True for the store of the new core, which has no table of the old one.
     busy_timeout_ms = 1000
+    schema_directory = Path(__file__).parent / "schema"
 
     def __init__(self, private_root):
         self.root = Path(private_root).absolute()
@@ -145,7 +151,7 @@ class Store:
         self.path = self.directory / "forge.sqlite3"
         self.anchor_path = self.directory / "instance.json"
         self.instance_id = None
-        self._migration_catalog = tuple(_migrations())
+        self._migration_catalog = tuple(_migrations(self.schema_directory))
         self._reader = ContextVar("forge_store_reader", default=None)
         self._read_lease = ContextVar("forge_store_read_lease", default=None)
 
@@ -270,7 +276,7 @@ class Store:
         migrations = self._migration_catalog
         rows = connection.execute("SELECT version, checksum FROM schema_migrations ORDER BY version").fetchall()
         if rows and rows[-1][0] > migrations[-1][0]:
-            raise StoreError("schema_newer", "The store schema is newer than this binary supports")
+            raise StoreError("schema_newer", NEWER)
         if len(rows) != len(migrations):
             raise StoreError("schema_incomplete", "The store requires an explicit schema migration or recovery")
         if [(row[0], row[1]) for row in rows] != [(version, checksum) for version, checksum, _ in migrations]:

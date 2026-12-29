@@ -12,7 +12,7 @@ import uuid
 
 from .store.files import StateError
 from .store.runtime import required
-from .store.transitions import _json
+from .store.canonical import _json
 
 
 def active_in(db):

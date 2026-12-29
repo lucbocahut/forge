@@ -7,6 +7,10 @@ export default defineNuxtConfig({
   // forge/repository_setup.py still sends operators to /factory after setup.
   routeRules: {
     '/factory': { redirect: { to: '/', statusCode: 301 } },
+    // GitHub checks and older notices still link to the pages the board replaced.
+    '/issues/**': { redirect: { to: '/', statusCode: 302 } },
+    '/planning/**': { redirect: { to: '/', statusCode: 302 } },
+    '/pull-requests/**': { redirect: { to: '/', statusCode: 302 } },
   },
   runtimeConfig: {
     forgeApi: 'http://127.0.0.1:8788',   // NITRO_FORGE_API overrides
@@ -17,14 +21,11 @@ export default defineNuxtConfig({
   app: {
     head: {
       titleTemplate: '%s · Forge',
-      // The issue chat's prompt sits at the bottom of a 100dvh pane: let the
-      // on-screen keyboard shrink the layout instead of covering it.
-      viewport: 'width=device-width, initial-scale=1, interactive-widget=resizes-content',
-      htmlAttrs: { lang: 'en', class: 'dark' },
+      htmlAttrs: { lang: 'en' },
       link: [{ rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' }],
     },
   },
-  colorMode: { preference: 'dark', fallback: 'dark', classSuffix: '' },
+  colorMode: { preference: 'system', fallback: 'dark', classSuffix: '' },
   // Nuxt UI draws its own `i-lucide-*` icons (loading spinners, the
   // USelectMenu chevron and check). @nuxt/icon serves those from
   // /api/_nuxt_icon/**, and under the default `serverBundle: 'auto'` it
