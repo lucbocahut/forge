@@ -32,7 +32,7 @@ class Source:
         except subprocess.TimeoutExpired:
             raise Unusable('git took too long') from None
         if check and done.returncode:
-            raise Unusable(f'git {next(a for a in args if a.islower() and a.isalpha() or a.count("-") == 1 and a[0] != "-")} did not work')
+            raise Unusable('Git could not read it')
         return done.stdout if check else done
 
     def apart(self, project, folder):
@@ -77,3 +77,13 @@ class Source:
         content = names + self.git(folder, 'cat-file', '--batch', input=ids)
         if any(s.encode() in content for s in secrets):
             raise Unusable('there is a login in its work')
+        for commit in self.git(folder, 'rev-list', head, '^' + base).decode().split():      # Git itself refuses names such as ".." and ".git"
+            parts = iter(self.git(folder, 'diff-tree', '-r', '-m', '--root', '--no-commit-id', '-z', commit).split(b'\0'))
+            for about, name in zip(parts, parts):
+                _, mode, _, blob, _ = about.split(b' ')
+                if mode == b'160000':
+                    raise Unusable('it points to another project')
+                if mode == b'120000':
+                    goal = self.git(folder, 'cat-file', 'blob', blob.decode()).decode(errors='replace')
+                    if not os.path.normpath(os.path.join('/p', os.path.dirname(name.decode(errors='replace')), goal)).startswith('/p/'):
+                        raise Unusable('it has a link that leaves the project')

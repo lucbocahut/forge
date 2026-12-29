@@ -1,15 +1,21 @@
-"""The locked room of one session: its own network without a way out, a bounded work folder, two small helpers, and the agent's container.
+"""Where a session runs: a package goes in, a package comes out, and nothing else crosses.
+
+`look`, `put`, `hand`, `start`, `beat`, `ask`, `take` and `remove` are all the runner knows about it. Here it is a locked room in
+the container program of this machine: its own network without a way out, a bounded work folder, two small helpers, and the agent's container.
 
 Every name follows from the session's fence, so a second start finds what the first one made. Whatever is found is compared
 with what was asked; anything else is refused, never used.
 """
 import hashlib
+import io
 import json
 import re
+import tarfile
 
 from .docker import Unclear
 
 MB = 1024**2
+MAX_REPORT, MAX_CHANGES, MAX_TALK = 256 * 1024, 16 * MB, 64 * MB
 KEEPER_MB, GATEWAY_MB = 48, 208                    # the helpers' share of the memory a session gets
 PYTHON = '/usr/local/bin/python3'
 ISOLATED = 'com.docker.network.bridge.gateway_mode_ipv4'
@@ -33,16 +39,18 @@ class Boundary:
 
     # ---- looking
 
-    def inventory(self):
-        """{fence: {name: status}} of everything here that carries this Forge's name. Raises when the answer is unclear."""
+    def look(self):
+        """{fence: 'partly', 'ready', 'running' or 'ended'} for everything here that carries this Forge's name. Raises when unclear."""
         found = {}
-        for kind, status in (('container', '{{.State}}'), ('volume', ''), ('network', '')):
-            name = '{{.Names}}' if kind == 'container' else '{{.Name}}'
+        for kind in ('container', 'volume', 'network'):
+            field = '{{.Names}}\t{{.State}}' if kind == 'container' else '{{.Name}}\t'
             raw = self.docker([kind, 'ls', *(['-a'] if kind == 'container' else []), '--filter', f'label=forge.box={self.name}',
-                               '--format', f'{name}\t{{{{.Label "forge.fence"}}}}\t{status}'])
+                               '--format', '{{.Label "forge.fence"}}\t' + field])
             for line in raw.decode().splitlines():
-                name, fence, state = line.split('\t')
-                found.setdefault(fence, {})[name] = state
+                fence, name, state = line.split('\t')
+                found.setdefault(fence, 'partly')
+                if name.endswith('-agent'):
+                    found[fence] = {'created': 'ready', 'exited': 'ended', 'dead': 'ended'}.get(state, 'running')
         return found
 
     def inspect(self, kind, name):
@@ -145,8 +153,8 @@ class Boundary:
         if not found or int(found[1]) < 28:
             raise Refused('closed networks need Docker 28 or newer')
 
-    def prepare(self, fence, settings, folder, given):
-        """Everything of one session, up to its container, which is made but not started. -> what `inspect` says about it"""
+    def put(self, fence, settings, folder, given):
+        """The package in: everything of one session, up to its container, which is made but not started."""
         image, limits, program = settings['image'], settings['limits'], settings.get('program')
         memory = limits['memory_mb'] - KEEPER_MB - GATEWAY_MB       # one number counts for all three, as the engine does
         if not ID.fullmatch(image) or memory < 256 or not 32 <= limits['disk_mb'] < memory or not 16 <= limits['processes'] <= 4096 or not 0 < limits['processor'] <= 64:
@@ -178,9 +186,11 @@ class Boundary:
             raise Refused("a model program needs the host's AppArmor profile, or its own sandbox does not work")
         if self.seccomp:
             extra += ['--security-opt', f'seccomp={self.seccomp}']
-        return self.container(base + '-agent', labels, image=image, command=['-I', '/opt/forge/job.py'], networks=[net], init=True, user='1000:1000',
+        made = self.container(base + '-agent', labels, image=image, command=['-I', '/opt/forge/job.py'], networks=[net], init=True, user='1000:1000',
                               mounts=[('volume', work, '/work', True), ('bind', str(folder), '/run/forge-input', False)], memory_mb=memory,
                               processes=limits['processes'], processor=limits['processor'], extra=extra)
+        if made['State']['Status'] != 'created':
+            raise Unclear('it was started before')
 
     @staticmethod
     def environment(settings):
@@ -191,6 +201,57 @@ class Boundary:
             out.update(npm_config_registry='http://forge-registry:8081/registry.npmjs.org/', PIP_INDEX_URL='http://forge-registry:8081/pypi.org/simple/',
                        PIP_TRUSTED_HOST='forge-registry')
         return {**out, 'NO_PROXY': skip, 'no_proxy': skip}
+
+    # ---- running
+
+    def agent(self, fence):
+        return self.base(fence) + '-agent'
+
+    def hand(self, fence, login):
+        """The login, after everything else and straight into the work folder: never in an image, a command or a setting."""
+        raw, out = json.dumps(login).encode(), io.BytesIO()
+        with tarfile.open(fileobj=out, mode='w') as pack:
+            info = tarfile.TarInfo('login.json')
+            info.size, info.mode, info.uid, info.gid = len(raw), 0o600, 1000, 1000
+            pack.addfile(info, io.BytesIO(raw))
+        self.docker(['cp', '-a', '-', self.agent(fence) + ':/work/'], input=out.getvalue())
+
+    def start(self, fence):
+        self.docker(['start', self.agent(fence)], timeout=60)
+
+    def ask(self, fence, force=False):
+        """To stop. With force nobody is asked."""
+        self.docker(['kill', *([] if force else ['--signal', 'TERM']), self.agent(fence)], check=False)
+
+    def beat(self, fence):
+        """Its last sign of life: when, how much it said, and what it used."""
+        last = {}
+        for line in self.docker(['logs', '--tail', '3', self.agent(fence)]).splitlines():
+            try:
+                value = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(value, dict) and 'alive' in value:
+                last = {k: v for k, v in value.items() if type(v) in (int, float)}
+        return last
+
+    def take(self, fence, changes):
+        """The package out, unread: {'code', 'memory', 'report', 'changes', 'conversation'}. What is missing or too big is None."""
+        value = self.inspect('container', self.agent(fence))
+        if value is None or value['State'].get('Running'):
+            raise Unclear('it has not ended')
+        return {'code': value['State']['ExitCode'], 'memory': bool(value['State'].get('OOMKilled')), 'report': self.file(fence, 'outcome.json', MAX_REPORT),
+                'changes': self.file(fence, 'output.bundle', MAX_CHANGES) if changes else None, 'conversation': self.file(fence, 'conversation', MAX_TALK)}
+
+    def file(self, fence, name, limit):
+        """One plain file. A link or a folder in its place is not one."""
+        raw = self.docker(['cp', f'{self.agent(fence)}:/work/home/{name}', '-'], limit=limit + 65536, timeout=120, check=False)
+        try:
+            with tarfile.open(fileobj=io.BytesIO(raw or b'')) as pack:
+                files = pack.getmembers()
+                return pack.extractfile(files[0]).read() if len(files) == 1 and files[0].isfile() and files[0].size <= limit else None
+        except tarfile.TarError:
+            return None
 
     # ---- removing
 

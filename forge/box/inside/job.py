@@ -14,7 +14,7 @@ import sys
 import time
 
 HERE = Path(__file__).resolve().parent
-CODES = {'ok': 0, 'failed': 1, 'conflict': 4, 'refused': 5, 'late': 6, 'stopped': 7}
+CODES = {'ok': 0, 'failed': 1, 'red': 3, 'conflict': 4, 'refused': 5, 'late': 6, 'stopped': 7}
 TAIL, BEAT, RESERVE = 2 * 1024**2, 2, 4 * 1024**2
 ALONE = os.path.exists('/.dockerenv') and os.getppid() == 1    # Really in a container of its own, not in a test.
 
@@ -49,11 +49,15 @@ class Job:
         self.git('-c', 'protocol.file.allow=always', 'fetch', '-q', str(bundle), 'refs/forge/in/*:refs/forge/in/*')
         self.git('checkout', '-q', '--detach', task['base'])
         kept = self.given / 'kept.bundle'
-        if kept.exists():                                    # go on where an earlier session was stopped
-            self.git('-c', 'protocol.file.allow=always', 'fetch', '-q', str(kept), 'refs/forge/kept/*:refs/forge/kept/*')
-            self.git('checkout', '-q', '--detach', 'refs/forge/kept/head')
-            self.git('read-tree', '-u', '--reset', 'refs/forge/kept/files')
-            self.git('reset', '-q', '--mixed', 'refs/forge/kept/head')
+        if kept.exists():                                    # a shortcut only: without it the work starts from the commit again
+            try:
+                self.git('-c', 'protocol.file.allow=always', 'fetch', '-q', str(kept), 'refs/forge/kept/*:refs/forge/kept/*')
+                self.git('checkout', '-q', '--detach', 'refs/forge/kept/head')
+                self.git('read-tree', '-u', '--reset', 'refs/forge/kept/files')
+                self.git('reset', '-q', '--mixed', 'refs/forge/kept/head')
+            except Trouble:
+                self.git('checkout', '-q', '-f', '--detach', task['base'])
+                self.git('clean', '-qfd')
         if task.get('code') == 'write':
             self.git('checkout', '-q', '-B', 'work')
         if task.get('merge'):
@@ -161,7 +165,7 @@ class Job:
             code, tail = self.run(['bash', '-c', self.task['test']])
             if code in ('late', 'stopped'):
                 return {'status': code}
-            return {'status': 'failed' if code else 'ok', 'said': tail[-8000:].decode(errors='replace')}
+            return {'status': 'red' if code else 'ok', 'said': tail[-8000:].decode(errors='replace')}
         program = runpy.run_path(str(HERE / (self.task['program'] + '.py')))
         kept = program['restore'](self, self.given / 'conversation') if self.task.get('conversation') else None
         argv, text, env, cwd = program['command'](self, secret, kept)
