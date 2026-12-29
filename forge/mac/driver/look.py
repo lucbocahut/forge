@@ -112,7 +112,8 @@ def main():
             env={**clean, 'TEST_RUNNER_FORGE_APP': bundle, 'TEST_RUNNER_FORGE_PORT': port, 'TEST_RUNNER_FORGE_KEY_FILE': str(file)})
         print('Forge is done.')
     finally:
-        file.unlink(missing_ok=True)
+        for left in (file, Path(f'{file}.wish'), Path(f'{file}.done')):
+            left.unlink(missing_ok=True)
 
 
 if __name__ == '__main__':
