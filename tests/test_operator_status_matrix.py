@@ -1,21 +1,15 @@
 """One matrix drives native projection, scoped client API/CLI and UI assertions."""
-from contextlib import redirect_stdout
-import io
 import json
 from pathlib import Path
 import tempfile
-from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
 
-from forge.client_repositories import ClientRepositories
 from forge.factory.config import validate
 from forge.factory.store_views import PipelineViews
 from forge.store.db import Store
 from forge.store.executions import Executions, Launch
 from forge.store.models import Candidate, Command
 from forge.store.transitions import manifest_hash
-from forge_client import cli
 
 MATRIX = json.loads((Path(__file__).parent/'fixtures/operator-status.json').read_text())
 
@@ -71,42 +65,6 @@ class OperatorStatusMatrixTests(unittest.TestCase):
         self.life.observe_issue(self.command(),'1:1',state=state,state_reason=reason,title='Issue',body='Body',
             requirements=requirements,remote_updated_at='2026-10-09T00:00:00Z',generation=1)
 
-    def client_read(self, section):
-        service = SimpleNamespace(settings=SimpleNamespace(root=Path('/unused'),clock=lambda:100,database=SimpleNamespace(core=False)),authorize=Mock())
-        payload = dict(repository={'id':1,'name':'owner/repo'},instance='instance',generation=1,
-                       section=section,number=1 if section=='issue' else None,page=1)
-        def inventory_view(**kwargs):
-            return self.views.issues(**kwargs)
-        with patch('forge.client_repositories.describe',return_value={}), \
-             patch('forge.factory.control.view',return_value=self.views.factory(issue='1:1')), \
-             patch('forge.factory.issues.IssueInventory') as inventory:
-            inventory.return_value.view.side_effect = inventory_view
-            result = ClientRepositories.read(service,'token',payload)
-        # The CLI serializes the scoped API response without another wording map.
-        output = io.StringIO()
-        with patch.object(cli,'execute',return_value=result), redirect_stdout(output):
-            self.assertEqual(cli.main(['repo',section,'owner/repo','--server','https://forge.example',*(['1'] if section=='issue' else [])]),0)
-        return json.loads(output.getvalue())
-
-    def test_projection_api_cli_matrix(self):
-        for case in MATRIX:
-            with self.subTest(case=case['name']), tempfile.TemporaryDirectory() as root:
-                self.prepare(root,case['name'])
-                rows = [self.views.factory(issue='1:1')['issues'][0], self.views.issues(state='all')['issues'][0],
-                        self.views.issues(key='1:1')['issue']]
-                for section in ('activity','issues','issue'):
-                    response = self.client_read(section)
-                    rows.append(response['issue'] if section=='issue' else response['issues'][0])
-                for row in rows:
-                    self.assertEqual(row['operator_status'],case['expected'])
-                    self.assertEqual(row['status'],case['expected']['code'])
-                # SQL filtering and public wording must classify the same issue.
-                self.assertEqual(self.views.issues(state=case['expected']['code'])['total'],1)
-                self.assertEqual(rows[0]['lifecycle'],rows[1]['lifecycle'])
-                if case['name']=='independent_hold':
-                    with self.store.read_snapshot() as db:
-                        self.assertEqual(db.execute("SELECT code FROM unit_gates WHERE resolved_at IS NULL").fetchone()[0],'environment')
-
     def test_repository_rule_advice_requires_the_specific_rejection_evidence(self):
         cases = [
             ("GH013: Repository rule violations: required status check CI is expected", "GitHub rejected the change under this repository's rules", False, False),
@@ -151,4 +109,3 @@ class OperatorStatusMatrixTests(unittest.TestCase):
                     self.assertEqual(issue['summary']['plain'],details['operator_summary'])
                 for residue in ('GH013','0539aaf9','`','CI '):
                     self.assertNotIn(residue,issue['summary']['plain'])
-

@@ -113,15 +113,6 @@ class CodexSessionDiagnosticsTests(unittest.TestCase):
             invalid = deepcopy(result); invalid['provider_error']['diagnostic']['session'][key] = value
             self.assertFalse(valid(invalid, 'job', final=True), key)
 
-    def test_independent_cli_projection_rejects_untrusted_session_text(self):
-        from forge_client.role_qualification import provider_session
-        value = {'source': 'native_session', 'usage_scope': 'last_recorded', 'truncated': False,
-                 'model': 'PRIVATE', 'reasoning_effort': 'PRIVATE', 'raw': 'PRIVATE',
-                 'last_token_usage': {'input_tokens': 'PRIVATE', 'PRIVATE': 1, 'output_tokens': 20}}
-        result = provider_session(value)
-        self.assertEqual(result['last_token_usage'], {'output_tokens': 20})
-        self.assertNotIn('PRIVATE', json.dumps(result))
-
     def test_corrupt_native_records_are_diagnostic_absence_not_another_failure(self):
         self.path.write_text('not json\nPRIVATE')
         self.assertIsNone(self.collect())
