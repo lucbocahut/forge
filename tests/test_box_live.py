@@ -56,7 +56,7 @@ class Live(Case):
         self.assertIn('head', disk['result'])
         self.assertIn('failed', w.sessions['full']['done']['result'])                     # and with the disk still full there is a report
         self.assertGreater(w.outcome('full')['used']['disk'], 55 * MB)
-        self.assertLessEqual(disk['used']['disk'], 64 * MB)
+        self.assertLessEqual(disk['measured']['disk'], 64 * MB)
         self.assertIn('more memory', memory['result']['failed'])
         self.assertLess(w.outcome('fork')['answer']['result']['processes'], 64)
 
@@ -65,6 +65,7 @@ class Live(Case):
         w.start('f1', ['leave one behind', 'commit'])
         self.assertIn('head', w.finish('f1')['result'])
         self.assertEqual(w.place.look(), {})
+        self.assertEqual(subprocess.run(['pgrep', '-fx', 'sleep 3600'], capture_output=True).stdout, b'')
 
     def test_a_login_is_in_no_setting_log_or_image(self):
         w = self.world

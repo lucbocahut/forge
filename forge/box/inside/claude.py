@@ -44,6 +44,19 @@ def events(tail):
 
 def outcome(job, code, tail):
     last = next((e for e in reversed(list(events(tail))) if e.get('type') == 'result'), {})
+    return {**ending(code, last), 'tokens': tokens(last)}
+
+
+def tokens(last):
+    """All it read, and how much of that came from the cache. Claude counts the three kinds apart."""
+    use = last.get('usage')
+    if not isinstance(use, dict):
+        return None
+    fresh, made, cached = (use.get(k) or 0 for k in ('input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'))
+    return {'in': fresh + made + cached, 'cached': cached, 'out': use.get('output_tokens') or 0}
+
+
+def ending(code, last):
     if not code and not last.get('is_error') and isinstance(last.get('structured_output'), dict):
         return {'status': 'ok', 'answer': last['structured_output']}
     status = last.get('api_error_status')          # a number of the program itself, never words of the model
