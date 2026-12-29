@@ -41,7 +41,9 @@ The Mac check (`forge/mac`) is connected: with `mac` set, each commit of that pr
 | `forge backup`, `forge restore FOLDER` | Copy; go back to a copy. There is one every night, and the last 14 stay |
 | `sudo forge update [version]` | A copy first, then the new version. If that does not run within 90 seconds, the old one comes back with its data |
 
-A version that keeps its data in another form is refused by the update: there is no way to change the data yet.
+**When a version keeps its data in another form.** The new version changes the store by itself when it first opens it: numbered steps in `forge/engine/store.py`, only forward, all in one transaction. A crash leaves the old form or the new one, and the next start goes on from there. The update tries this on a copy first and refuses a version that cannot do it.
+
+An older version cannot run on a store that was changed. It says so and does not start; it damages nothing. When a new version fails during the update, this is no problem: the old version comes back together with the copy made just before, so with the old form. To go back later, put the copy from before that update back with `forge restore`. What happened since then is lost to Forge.
 
 ## The screens
 

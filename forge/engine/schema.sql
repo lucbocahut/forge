@@ -8,7 +8,7 @@ CREATE TABLE machine (                                               -- what for
   inside INTEGER REFERENCES machine CHECK (inside <> id),            -- a Linux machine on a Mac takes its size from it
   processors INTEGER NOT NULL DEFAULT 1, offers TEXT NOT NULL DEFAULT '{}',        -- {"xcode": 1}: how many agents at a time; null: any number
   up INTEGER NOT NULL DEFAULT 1, heard_at REAL, down_at REAL, disk REAL NOT NULL DEFAULT 0,       -- disk: the part in use, 0 to 1
-  version INTEGER NOT NULL DEFAULT 0, boot INTEGER NOT NULL DEFAULT 0);            -- both numbers only grow
+  version INTEGER NOT NULL DEFAULT 0, boot INTEGER NOT NULL DEFAULT 0, power TEXT); -- both numbers only grow; power: the state in forge/machines/power.py, empty: unknown
 
 CREATE TABLE model (                                                 -- a program with a sign-in, such as claude or codex
   name TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'ok' CHECK (state IN ('ok', 'limit', 'signed out')),

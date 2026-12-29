@@ -14,6 +14,7 @@ import threading
 import time
 
 from forge.engine import Engine, Store
+from forge.engine.store import Newer
 from forge.github.store import Store as Remembered
 from forge.web.door import MINUTES, Door
 
@@ -65,7 +66,7 @@ def problems(s):
 
 
 def other_form(root):
-    """The databases here that this version of Forge cannot use. There is no way to change them yet, so such a version is not started."""
+    """The databases here that this version of Forge cannot use, so it is not started. Changing an older form is tried on a copy; nothing here is touched."""
     def tables(path):
         db = sqlite3.connect(path)
         try:
@@ -75,9 +76,21 @@ def other_form(root):
     out = []
     with tempfile.TemporaryDirectory() as folder:
         for kind, found in ((Store, [root / 'engine.sqlite']), (Remembered, sorted(root.glob('projects/*/github.sqlite')))):
-            new = Path(folder) / f'{kind.__module__}.sqlite'
+            new, tried = Path(folder) / f'{kind.__module__}.sqlite', Path(folder) / 'copy.sqlite'
             kind(str(new)).db.close()
-            out += [str(p) for p in found if p.exists() and tables(p) != tables(new)]
+            for path in filter(Path.exists, found):
+                if tables(path) != tables(new):
+                    backup.copy(path, tried)
+                    try:
+                        kind(str(tried)).db.close()
+                        same = tables(tried) == tables(new)
+                    except (Newer, sqlite3.Error):
+                        same = False
+                    for left in Path(folder).glob('copy.sqlite*'):
+                        left.unlink()
+                    if same:
+                        continue
+                    out.append(str(path))
     return out
 
 
