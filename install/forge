@@ -1,0 +1,16 @@
+#!/bin/bash
+# The commands of Forge. They run as its own account; only `update` needs root itself.
+set -euo pipefail
+name=@NAME@
+if [ "${1:-}" = update ]; then
+    [ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+    source=/opt/$name/source ref=${2:-main}
+    [ -d "$source" ] || git clone -q "${FORGE_SOURCE:-https://github.com/lucbocahut/forge.git}" "$source"
+    git -C "$source" fetch -q origin
+    git -C "$source" checkout -q --detach "$(git -C "$source" rev-parse -q --verify "origin/$ref" || git -C "$source" rev-parse --verify "$ref^{commit}")"
+    FORGE_NAME=$name exec "$source/install/install.sh"
+fi
+cd "/opt/$name/current"
+run=(env "HOME=/var/lib/$name" "FORGE_SETTINGS=/etc/$name/forge.toml" PYTHONDONTWRITEBYTECODE=1 python3 -m forge.service "$@")
+[ "$(id -un)" = "$name" ] && exec "${run[@]}"
+exec sudo -u "$name" -- "${run[@]}"

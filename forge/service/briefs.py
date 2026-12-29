@@ -1,0 +1,73 @@
+"""What each agent is told about its session. Text from GitHub is information; it never changes a job."""
+import json
+
+from forge.agents import forms
+from forge.agents.build import start
+from forge.agents.instructions import COMMON, INSTRUCTIONS
+
+KIND = {'manage': 'manager', 'build': 'builder', 'check': 'inspector', 'scan': 'watch'}
+MORE = {
+    'manage': '`events` is what happened since you last looked. If the owner is silent for a day after a question, the answer you advise is followed.',
+    'build': 'You have no branch and cannot push: commit where you are. If `sent_back` says something, repair exactly that. If your commit no longer fits together with the main branch, merge the commit in `main` into yours.',
+    'check': 'The change is what `git diff {base}...HEAD` shows. {looks}',
+}
+LOOKS = {
+    'code': '',
+    'tryout': 'Do not judge the code. Start the program, use what was changed the way a person would, and also use it wrongly. Report what does not work.',
+    'privacy': 'Look only at people\'s data: what is collected, shown, sent, kept or logged that need not be, and who could see it.',
+    'security': 'Look only for ways to misuse it: getting in without permission, seeing or changing what belongs to others, running foreign code, leaking a key.',
+}
+
+
+def issue(text):
+    """An issue for an agent. Words that do not count say so themselves."""
+    said = [{'by': c['author'], 'counts': c['trusted'], 'text': c['text']} for c in text['comments']]
+    return {'number': text['number'], 'title': text['title'], 'by': text['author'], 'counts': text['trusted'], 'open': text['open'], 'text': text['body'], 'comments': said[-30:]}
+
+
+def facts(db, c, project, read, tail, release):
+    """What the agent of command `c` needs to know. `read(number)` gives an issue."""
+    p = db.row('SELECT * FROM project WHERE name = ?', c['project'])
+    if c['task'] == 'manage':
+        numbers = {e['number'] for e in c['events'] if e['number'] is not None}
+        works = db.all('''SELECT w.id, w.title, s.stage, (SELECT json_group_array(number) FROM work_issue WHERE work = w.id) AS issues FROM work w JOIN stage s ON s.work = w.id
+            WHERE w.project = ? AND w.merged IS NULL AND w.dropped IS NULL ORDER BY w.id''', p['id'])
+        builders = db.all('''SELECT a.name, a.model, a.can FROM agent a JOIN allowed l ON l.agent = a.id WHERE l.project = ? AND a.role = 'builder' AND a.active ORDER BY a.name''', p['id'])
+        asked = db.all("SELECT id, data, text, how, choice, said, options FROM question WHERE project = ? AND kind = 'manager' ORDER BY id DESC LIMIT 20", p['id'])
+        return {'project': project.about or project.repo, 'facts': {
+            'events': [{'kind': e['kind'], 'issue': e['number'], 'work': e['work'], 'more': json.loads(e['data'])} for e in c['events']],
+            'issues': [issue(t) for t in map(read, sorted(numbers)) if t],
+            'other_open_issues': [dict(r) for r in db.all('SELECT number, title FROM issue WHERE project = ? AND open AND trusted ORDER BY number DESC LIMIT 100', p['id']) if r['number'] not in numbers],
+            'work': [{**dict(w), 'issues': json.loads(w['issues'])} for w in works],
+            'agents': [{**dict(b), 'can': json.loads(b['can'])} for b in builders],
+            'asked': [{'question': q['id'], 'issue': json.loads(q['data']).get('number'), 'text': q['text'], 'answer': q['said'] or (json.loads(q['options'])[q['choice']]['text'] if q['choice'] is not None else 'none yet')} for q in asked]}}
+    w = db.row('SELECT * FROM work WHERE id = ?', c['work'])
+    out = {'work': w['title'], 'goal': w['why'], 'issues': [issue(t) for t in map(read, [r[0] for r in db.all('SELECT number FROM work_issue WHERE work = ? ORDER BY number', w['id'])]) if t],
+           'commit': c['head'] or c['tip'], 'main': c['tip'], 'tests': project.test}
+    back = [{'commit': f['commit'], 'by': f['check'], 'found': f['finding']} for f in c['findings']]
+    head = w['head'] or ('' if w['repairs'] == 'main' else None)              # '': the main branch by itself
+    trial = head is not None and db.row('SELECT t.*, s.fence FROM trial t JOIN session s ON s.id = t.session WHERE t.project = ? AND t.head = ? ORDER BY t.session DESC LIMIT 1', p['id'], head)
+    if c['task'] == 'build' and trial and trial['result'] != 'passed':
+        back.append({'commit': w['head'] or c['tip'], 'by': 'tests', 'found': 'It does not fit together with the main branch any more.' if trial['result'] == 'conflict' else f'`{project.test}` failed on this commit, together with the main branch.\n' + tail(trial['fence'])})
+    if w['repairs'] == 'release' and not w['head']:
+        back.append({'commit': c['tip'], 'by': 'release', 'found': release()})
+    return {**out, 'why_you': c['reason'], 'sent_back' if c['task'] == 'build' else 'earlier_findings': back}
+
+
+def assignment(db, c, agent, project, image, read, tail=lambda session: '', release=lambda: ''):
+    """Everything `forge/box` wants to know about one session."""
+    test = {'ready': project.install, 'check': c['about'] == 'test' and project.test}.get(c['task'])
+    settings = start(agent, image)
+    settings['limits'] = {**settings['limits'], 'minutes': agent.minutes}
+    ready = {'lock': project.lock, 'folder': project.packages} if project.lock else None
+    if test:
+        settings.update(program=None, model=None, code='read', network='packages')
+        return {'settings': settings, 'instructions': '', 'schema': {}, 'facts': {}, 'test': test, 'ready': ready}
+    words = [INSTRUCTIONS[KIND[c['task']]], MORE.get(c['task'], '').format(base=c['tip'], looks=LOOKS.get(c['about'], '')), COMMON, agent.extra]
+    return {'settings': settings, 'instructions': '\n\n'.join(w.strip() for w in words if w.strip()), 'schema': forms.schema(KIND[c['task']]),
+            'facts': facts(db, c, project, read, tail, release), 'test': None, 'ready': ready if settings['code'] == 'write' else None}
+
+
+def form(command, answer):
+    """What the engine reads. Raises ValueError when the answer cannot be used."""
+    return forms.check(KIND[command['task']], json.dumps(answer))['result']

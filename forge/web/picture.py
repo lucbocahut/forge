@@ -189,7 +189,7 @@ class Picture:
             q, boss = self.ask_issue.get((i['project'], i['number'])), self.boss(i['project'])
             line = q['text'] if q else f'{boss} reads your answer'
             out.append({'id': f'i{i["project"]}-{i["number"]}', 'project': f'p{i["project"]}', 'title': i['title'], 'why': q['why'] if q else '', 'from': f'Issue {i["number"]}', 'room': 0, 'line': line, 'ask': q and q['id'], 'on': [],
-                        'working': False, 'nap': False, 'hurt': False, 'broke': False, 'going': False, 'still': not self.alive(i['project']), 'worked': '', 'was': None,
+                        'working': False, 'nap': False, 'hurt': False, 'broke': False, 'going': False, 'stops': False, 'still': not self.alive(i['project']), 'worked': '', 'was': None,
                         'steps': [{'state': 'You' if q else 'Now', 'text': line}, {'state': 'Then', 'text': f'{boss} makes a job of it'}]})
         return out
 
@@ -217,6 +217,8 @@ class Picture:
             line = q['text']
         elif s:
             line = f'{who[0]} {("repairs it" if repairs else "builds it") if s["task"] == "build" else DOES.get(s["about"], "checks " + s["about"])}'
+        elif w['stop'] and not w['merged']:
+            line = 'Being stopped'
         elif still:
             line = 'Stopped'
         elif held:
@@ -248,6 +250,7 @@ class Picture:
         then += ['Forge merges it' + {'merge': '', 'script': ' and releases it', 'iphone': ' for the next iPhone build'}[p['ship']]] if not w['merged'] and not going else []
         return {'id': f'w{w["id"]}', 'project': f'p{p["id"]}', 'title': w['title'], 'why': w['why'], 'from': 'Made by Forge' if w['cause'] else f'Made from issue{"s" if len(numbers) > 1 else ""} {listed(map(str, numbers))}',
                 'room': room, 'line': line, 'ask': q and q['id'], 'on': [f'a{s["agent"]}'] if s else [], 'working': bool(s or going) and not q, 'nap': (nap or broke) and not s, 'hurt': hurt, 'broke': broke, 'going': going, 'still': still,
+                'stops': not (w['merged'] or w['repairs'] or w['stop'] or going), 'issue': bool(numbers),
                 'worked': '' if minutes is None else long(minutes) if minutes >= 1 else 'just started', 'was': f'i{p["id"]}-{numbers[0]}' if numbers else None,
                 'steps': [{'state': 'Done', 'text': x} for x in self.past(w)[-12:]] + [{'state': 'You' if q else 'Stopped' if still else 'Now', 'text': line}] + [{'state': 'Then', 'text': x} for x in then]}
 
@@ -296,7 +299,7 @@ class Picture:
             now = f'{"Repairing" if hurt else "Building"} {title} for {project}.' if s['task'] == 'build' else f'Inspecting {title} for {project}: {DOES.get(s["about"], s["about"])}.'
             now += '' if self.alive(s['project']) else ' Stops after this.'
         elif s:
-            now = {'manage': 'Reading new messages and planning the work.', 'scan': f'Reading the {s["about"]} of {project}. If something is wrong, an issue is opened.', 'check': f'Testing the main version of {project}.'}.get(s['task'], '')
+            now = {'manage': 'Reading new messages and planning the work.', 'scan': f'Reading the {s["about"]} of {project}. If something is wrong, an issue is opened.', 'check': f'Testing the main version of {project}.', 'ready': f'Getting the packages of {project} ready.'}.get(s['task'], '')
         elif away:
             now = away + '.'
         elif self.queue[a['id']]:
@@ -316,7 +319,7 @@ class Picture:
             return []
         rows = self.db.all('''SELECT w.* FROM work w JOIN stage g ON g.work = w.id WHERE g.stage = 'waiting' AND w.merged IS NULL AND w.dropped IS NULL
             AND w.id NOT IN (SELECT work FROM held) AND (w.after IS NULL OR EXISTS (SELECT 1 FROM work o WHERE o.id = w.after AND o.merged IS NOT NULL)) ORDER BY w.urgent DESC, w.rank, w.id''')
-        return [f'w{w["id"]}' for w in rows if self.projects[w['project']]['state'] == 'on' and w['wish'] != a['id'] and any(x['id'] == a['id'] for x in self.engine.able(w))][:5]
+        return [f'w{w["id"]}' for w in rows if self.projects[w['project']]['state'] == 'on' and w['wish'] != a['id'] and w['id'] not in self.queue[a['id']] and any(x['id'] == a['id'] for x in self.engine.able(w))][:5]
 
     def project(self, p, jobs):
         db, key, boss = self.db, f'p{p["id"]}', self.manager.get(p['id'])
@@ -401,10 +404,11 @@ class Picture:
         total = sum(m['memory'] for m in machines)
         tiles = []
         for m in self.db.all('SELECT * FROM model ORDER BY name'):
-            back = m['state'] == 'ok' or (m['state'] == 'limit' and self.t >= m['until'])
-            tiles.append({'name': called(m['name']), 'state': 'Works' if back else 'Used up' if m['state'] == 'limit' else 'Signed out', 'full': 0 if back else 1,
-                          'note': some(sum(1 for a in self.on.values() if self.agents.get(a['agent']) and self.agents[a['agent']]['model'] == m['name']), 'agent uses', 'agents use') + ' it now.' + (f' {m["used"]:.0%} of its limit is used.' if m['used'] is not None else ' How much of its limit is left is unknown.') if back
-                          else (f'It works again at {self.at(m["until"])}.' if m['sure'] else f'It did not say until when. Forge tries again at {self.at(m["until"])}.') if m['state'] == 'limit' else 'Its agents wait until you sign in.'})
+            back, users = m['state'] == 'ok' or (m['state'] == 'limit' and self.t >= m['until']), sum(1 for s in self.on.values() if self.agents.get(s['agent'], {}).get('model') == m['name'])
+            used = m['used'] if m['state'] == 'ok' else None if back or m['state'] == 'signed out' else 1       # from before the limit began anew, it says nothing
+            note = 'Its agents wait until you sign in.' if m['state'] == 'signed out' else some(users, 'agent uses', 'agents use') + f' it now. Limit used: {"not known" if used is None else f"{used:.0%}"}.' if back \
+                else f'It works again at {self.at(m["until"])}.' if m['sure'] else f'When it works again: not known. Forge tries at {self.at(m["until"])}.'
+            tiles.append({'name': called(m['name']), 'state': 'Works' if back else 'Used up' if m['state'] == 'limit' else 'Signed out', 'full': used, 'note': note})
         for m in machines:
             if m['xcode']:
                 users, nexts = [a for a in agents if a['booked'] and a['xcode']], [a for a in agents if not a['booked'] and a['xcode'] and a['queue']]

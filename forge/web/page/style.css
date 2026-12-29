@@ -69,6 +69,7 @@ article,.break{border-radius:20px;overflow:hidden;background:#192024}
 .window{position:relative;width:100%;max-width:640px;max-height:100%;background:#192024;border-radius:20px;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 20px 60px rgba(0,0,0,.5)}
 .window h2{font-size:26px;line-height:1.15}
 .inside{padding:20px 22px;overflow-y:auto;display:flex;flex-direction:column;gap:16px;font-size:16px}
+.window>.keys p{flex:1 1 100%;font-size:16px}
 .window>.keys{padding:14px 22px 18px;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:10px}
 nav{display:flex;flex-wrap:wrap;align-items:center;gap:0 8px;font-size:15px}nav button{min-height:44px;display:flex;align-items:center;gap:6px;text-decoration:underline;text-underline-offset:3px}nav svg{width:26px;overflow:hidden}
 .jobhead{display:flex;align-items:center;gap:22px;padding-top:14px}.jobhead svg.box{width:68px}

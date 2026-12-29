@@ -1,0 +1,78 @@
+# Forge on a server
+
+`python3 -m forge.service run` is all of Forge in one program. The engine decides; the other parts gather facts and carry out what it decided.
+
+| Part | Does |
+|---|---|
+| `service.py` | One thread for each part: engine, agents, images, each project on GitHub, sign-ins |
+| `briefs.py` | What each agent is told |
+| `ship.py` | Releases, through programs of the owner |
+| `logins.py` | Keeps and renews the sign-ins; signs in as the GitHub App |
+| `sandbox.py` | Proves that the model programs' own sandbox holds on this machine |
+| `settings.py` | Reads the settings and brings the engine's store in line |
+| `backup.py` | Copies what cannot be made again |
+
+Every part tells the engine's store by itself and reads there what to do. Nothing is handed from one to the other, so the program may die anywhere: agents go on in their containers, and after a new start each part goes on from its own files. Everybody wakes on events and looks around every 10 seconds.
+
+The Mac check (`forge/mac`) is connected: with `mac` set, each commit of that project is also built by GitHub on that Mac. No agent works on a Mac yet, so those that need an iPhone get no work. Nobody scans logs yet either.
+
+## Installing
+
+[Step by step](install.md), for Ubuntu 24.04. `install/install.sh` is safe to repeat. It installs Docker, loads the protection profile and the list of system calls, makes the accounts `forge` and `forge-release` and the folders below, and the service, switched off.
+
+| Place | What |
+|---|---|
+| `/etc/forge/forge.toml`, `/etc/forge/agents/` | The settings, and one file for each agent |
+| `/etc/forge-release/` | Your programs that put a project online |
+| `/opt/forge/releases/`, `/opt/forge/current` | The versions of Forge, and the one in use |
+| `/var/lib/forge/` | What Forge knows, and the sign-ins |
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `forge status` | What is going on, and which part has trouble |
+| `forge stop`, `forge start` | Begin nothing new, at once; and again |
+| `forge on NAME`, `forge off NAME` | One project |
+| `forge device` | A link that signs in one phone or computer, once, within ten minutes |
+| `forge devices`, `forge forget ID` | Which ones there are; sign one out |
+| `forge backup`, `forge restore FOLDER` | Copy; go back to a copy. There is one every night, and the last 14 stay |
+| `sudo forge update [version]` | A copy first, then the new version. If that does not run within 90 seconds, the old one comes back with its data |
+
+A version that keeps its data in another form is refused by the update: there is no way to change the data yet.
+
+## The screens
+
+They listen on 127.0.0.1 only. To reach them from a phone, put something private in front that passes on to that port, such as `tailscale serve`, and write its address in `[screens] address`. The installer does not do this. Being in the private network is not enough: only devices signed in with a link see or change anything. A device that was not used for 180 days is forgotten.
+
+## A project
+
+```toml
+[projects."owner/name"]
+people = ["your-github-name"]     # only their issues and comments count
+start = "ready"                   # "ready": only issues with that label; "people": all of theirs
+about = "A web shop for bicycle parts."
+test = "npm test"
+needs = ["web"]                   # what its tests need: web, database, browser
+memory = 4                        # GB for its tests
+lock = "package-lock.json"        # these three save every agent the installation of packages
+packages = "node_modules"
+install = "npm ci"
+checks = ["code"]                 # besides the tests: code, tryout, privacy, security
+agents = []                       # empty: all of them
+mac = 17                          # only for an iPhone app: GitHub's number of the runner on your Mac, see mac.md
+ship = "script"                   # or "merge": it is done when it is merged
+release = "/etc/forge-release/shop"
+live = "/etc/forge-release/shop-live"
+close = "/etc/forge-release/shop-close"
+```
+
+`release new|back COMMIT FOLDER` puts the files in FOLDER online, for good (`new`) or because a release failed (`back`). It may be asked twice for the same. `live` prints the full commit that is online: ask the running program, do not remember it, because this answer decides whether a release worked. `close` and `open` shut a project off and open it again when there are signs of a break-in; without them Forge stops its own work and asks you.
+
+When `release` fails, the end of what it wrote to standard error goes to the builder who repairs it, and so to a model: write no secret there.
+
+They run as the account `forge-release`, which sees none of Forge's sign-ins. Code of a project never runs here, only what your program does with it.
+
+## Tests
+
+`tests/test_service.py` goes from an issue to a merged pull request with an invented GitHub and an invented model. With `tests/box/lab.sh` the containers are real, and one test kills the program again and again. `tests/service/install.sh` proves the installer in a machine of its own.

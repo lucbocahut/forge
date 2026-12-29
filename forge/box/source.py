@@ -15,14 +15,9 @@ class Unusable(ValueError):
 
 
 class Source:
-    """`root` has one bare copy for each project, `<project>.git`, which someone else keeps up to date."""
-    def __init__(self, root):
-        self.root = Path(root)
-
-    def path(self, project):
-        if not re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,99}', project):
-            raise Unusable('not the name of a project')
-        return self.root / (project + '.git')
+    """`path(project)` is its bare copy, which someone else keeps up to date. It is only read here."""
+    def __init__(self, path):
+        self.path = path
 
     @staticmethod
     def git(path, *args, check=True, input=None, timeout=300):
@@ -59,8 +54,8 @@ class Source:
         done = self.git(self.path(project), 'cat-file', 'blob', f'{commit}:{name}', check=False)
         return None if done.returncode else hashlib.sha256(done.stdout).hexdigest()
 
-    def accept(self, project, bundle, fence, head, base, secrets):
-        """Checks the work in a copy apart, and only then adds it to the project. An agent's word is never taken for it."""
+    def accept(self, project, bundle, head, base, secrets):
+        """Checks the work in a copy apart. An agent's word is never taken for it. Who publishes it checks again."""
         if head == base:
             raise Unusable('it changed nothing')
         if not OID.fullmatch(head or '') or not Path(bundle).exists() or not 0 < Path(bundle).stat().st_size <= MAX_BUNDLE:
@@ -74,8 +69,6 @@ class Source:
             if self.git(folder, 'merge-base', '--is-ancestor', base, head, check=False).returncode:
                 raise Unusable('its work does not stand on the commit it started from')
             self.search(folder, head, base, secrets)
-            self.git(self.path(project), '-c', 'protocol.file.allow=always', 'fetch', '-q', '--no-tags', folder,
-                     'refs/forge/kept/head:refs/forge/out/' + re.sub('[^A-Za-z0-9]', '-', fence))
 
     def search(self, folder, head, base, secrets):
         """No login may be in any new commit, file or file name."""

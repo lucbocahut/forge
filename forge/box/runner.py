@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import threading
 import time
 
 from . import package
@@ -50,6 +51,15 @@ def settle(folder):
         os.close(place)
 
 
+class NotYet(Exception):
+    """Something this session needs is still being made or fetched. Nobody's failure: it is asked for again at the next pass."""
+
+
+def plain(command, answer):
+    """The answer as it is."""
+    return answer['result']
+
+
 class Session:
     """One folder. A mark is a file; it is there or it is not."""
     def __init__(self, folder):
@@ -70,11 +80,15 @@ class Session:
 
 class Runner:
     """`prepare(command)` -> {settings, instructions, facts, schema, test}: what the agent is and is told.
-    `login(program, until)` -> {'login': the content of the login file}, or names and values for the environment; or raises Away."""
+    `login(program, until)` -> {'login': the content of the login file}, or names and values for the environment; or raises Away.
+    Both may raise NotYet. `form(command, answer)` -> what the engine wants to know of an agent's answer; it raises ValueError when that cannot be used.
+    `offers()` -> what was proven to work on this machine, or None when that is not known yet.
+    `load()` -> the machine's one minute load, only written down: it decides nothing. A Linux VM does not see the Mac around it."""
 
-    def __init__(self, root, machine, place, source, prepare, login, *, clock=time.time, boot=None):
+    def __init__(self, root, machine, place, source, prepare, login, *, form=plain, offers=lambda: None, load=lambda: os.getloadavg()[0], clock=time.time, boot=None):
         self.root, self.machine, self.place, self.source = Path(root), machine, place, source
         self.prepare, self.login, self.clock = prepare, login, clock
+        self.form, self.offers, self.load, self.counting = form, offers, load, threading.Lock()
         self.boot = boot or (lambda: Path('/proc/sys/kernel/random/boot_id').read_text().strip())
         self.sessions, self.packages, self.looked = self.root / 'sessions', self.root / 'packages', clock()
         for folder in (self.sessions, self.packages):
@@ -85,7 +99,10 @@ class Runner:
         lock = os.open(self.root / 'lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            yield
+            try:
+                yield
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)               # said aloud: a program that another thread is just starting holds a copy for a moment
         finally:
             os.close(lock)
 
@@ -109,8 +126,11 @@ class Runner:
             mine = [c for c in commands if c.get('machine') == self.machine]
             stops = {c['fence'] for c in mine if c['do'] == 'stop'}
             for c in mine:
-                if c['do'] == 'start' and not self.folder(c['fence']).exists():
-                    self.receive(c)
+                if c['do'] == 'start' and c['fence'] not in stops and not self.folder(c['fence']).exists():
+                    try:
+                        self.receive(c)
+                    except NotYet as why:
+                        LOG.info('%s waits: %s', c['fence'], why)
             for s in self.all():
                 try:
                     self.advance(s, there.get(s.fence), s.fence in stops, report)
@@ -223,8 +243,6 @@ class Runner:
             if not s.has('heard'):
                 report({'kind': 'gone', 'fence': s.fence})
                 s.mark('heard')
-            if s.has('finished') and not self.held(s):         # cleaned before, all but its result
-                self.drop(s)
             return
         if self.restarted(s):
             return self.remove(s)                               # the machine's report says it, so that it counts as the machine's trouble
@@ -251,7 +269,10 @@ class Runner:
         try:
             self.place.put(s.fence, s.settings, s.folder / 'input', s.given)
             if s.settings.get('program'):
-                login = self.login(s.settings['program'], s.task['deadline'])
+                try:
+                    login = self.login(s.settings['program'], s.task['deadline'])
+                except NotYet as why:
+                    return LOG.info('%s waits: %s', s.fence, why)
                 s.mark('secrets', package.leaves(login))        # what must never be seen again is known here before the agent can see it
                 self.place.hand(s.fence, login)
         except Refused as error:
@@ -261,8 +282,24 @@ class Runner:
         s.mark('started', {'boot': self.boot(), 'at': self.clock()})
         self.place.start(s.fence)
 
+    def busiest(self, s):
+        """The highest load of the machine while this session ran."""
+        load, before = round(self.load(), 1), s.read('load', 0)
+        if load > before:
+            s.mark('load', load)
+        return max(load, before)
+
+    def excused(self, s):
+        """Tests that ran out of time may have had a slow moment. They run once more; the second time it counts. A failed test always counts."""
+        same = ('project', 'head', 'tip')
+        if any(o.has('excused') and o.fence != s.fence and all(o.command.get(k) == s.command.get(k) for k in same) for o in self.all()):
+            return False
+        s.mark('excused')
+        return True
+
     def watch(self, s, stop):
         now = self.clock()
+        self.busiest(s)
         if stop or now > s.task['deadline'] + GRACE + 20:       # it ends itself at its deadline; this is for one that does not
             if not s.has('stopping'):
                 s.mark('stopping', now)
@@ -276,6 +313,7 @@ class Runner:
 
     def keep(self, s, stop):
         """The package out: checked, saved, and only then written down as the outcome."""
+        self.busiest(s)
         writes, secrets, kept = s.settings['code'] == 'write', s.read('secrets', []), s.folder / 'kept'
         got = self.place.take(s.fence, writes)
         out = package.read(s.fence, got, secrets)
@@ -288,7 +326,7 @@ class Runner:
             out['status'] = 'stopped'                           # too late: nobody waits for this package any more
         elif out['status'] == 'ok' and s.command['task'] == 'build':
             try:
-                self.source.accept(s.command['project'], kept / 'changes', s.fence, out.get('head'), s.task['base'], secrets)
+                self.source.accept(s.command['project'], kept / 'changes', out.get('head'), s.task['base'], secrets)
             except Unusable as error:
                 out.update(status='failed', why=str(error))
         elif out['status'] == 'ok' and s.command['task'] == 'ready' and not self.keep_packages(s):
@@ -297,7 +335,7 @@ class Runner:
 
     def tell(self, s, report):
         out, program = s.read('outcome'), s.settings.get('program')
-        measured = {k: v for k, v in (out.get('used') or s.read('pulse', {})).items() if k in ('memory', 'processor', 'disk')}
+        measured = {k: v for k, v in (out.get('used') or s.read('pulse', {})).items() if k in ('memory', 'processor', 'disk')} | {'load': s.read('load', 0)}
         fact = {'kind': 'done', 'fence': s.fence, 'measured': measured}
         if out.get('tokens'):
             fact['used'] = {k: out['tokens'][k] for k in ('in', 'cached', 'out')} | ({'model': s.settings['model']} if s.settings.get('model') else {})
@@ -307,14 +345,20 @@ class Runner:
             report({'kind': 'model', 'name': program, 'version': self.count('model'), 'state': 'signed out' if out.get('why') == 'signed out' else 'limit',
                     'seconds': out.get('seconds')})
             fact['away'] = True
-        elif not program and out['status'] in ('ok', 'red', 'conflict'):
-            fact['result'] = {'result': {'ok': 'passed', 'red': 'failed', 'conflict': 'conflict'}[out['status']]}
+        elif s.command.get('about') == 'test' and out['status'] == 'late' and self.excused(s):
+            fact['away'] = True
+        elif not program and out['status'] in ('ok', 'red', 'conflict', 'late'):
+            fact['result'] = {'result': {'ok': 'passed', 'conflict': 'conflict'}.get(out['status'], 'failed')}
         else:
             answer = out.get('answer') if out['status'] == 'ok' else None
-            if isinstance(answer, dict) and answer.get('outcome') == 'done' and isinstance(answer.get('result'), dict):
-                fact['result'] = {**answer['result'], **({'head': out['head']} if s.command['task'] == 'build' else {})}
-            else:
-                why = answer.get('why') or answer.get('summary') if isinstance(answer, dict) else out.get('why')
+            try:
+                if not isinstance(answer, dict) or answer.get('outcome') != 'done':
+                    raise ValueError('')
+                fact['result'] = dict(self.form(s.command, answer))
+                if s.command['task'] == 'build':
+                    fact['result']['head'] = out['head']
+            except (ValueError, KeyError, TypeError, AttributeError) as error:
+                why = str(error) if isinstance(answer, dict) and answer.get('outcome') == 'done' else answer.get('why') or answer.get('summary') if isinstance(answer, dict) else out.get('why')
                 fact['result'] = {'failed': str(why or 'It ran out of time.')[:600]}
         report(fact)
         s.mark('told')
@@ -334,26 +378,18 @@ class Runner:
         if all(s.has('gone') for s in done):
             for s in done:
                 if self.held(s) and s.fence not in c.get('results', ()):        # those the engine names were published, or never will be
-                    s.mark('finished')                         # the engine asks once for each work, and others must not wait for this one
                     (s.folder / 'kept/conversation').unlink(missing_ok=True)
                 else:
                     self.drop(s)
             report({'kind': 'effect', 'key': c['key'], 'ok': True})
 
     def held(self, s):
-        """A builder's accepted result is kept until it is on GitHub: until then this may be the only copy."""
-        return s.command['task'] == 'build' and s.read('outcome', {}).get('status') == 'ok' and not s.has('published')
+        """A builder's accepted result: until the engine names it, this may be the only copy."""
+        return s.command['task'] == 'build' and s.read('outcome', {}).get('status') == 'ok'
 
     def result(self, fence):
         """The file with a builder's commits, for the `publish` command that names this session."""
         return self.folder(fence) / 'kept/changes'
-
-    def published(self, fence):
-        """Call this once the engine has the `published` fact, and before that fact is ticked off, so that it is repeated after a crash.
-        The commit in that fact has another number than the one here, because GitHub signs it. So it goes by session, never by commit."""
-        with self.alone():
-            if self.folder(fence).exists():
-                Session(self.folder(fence)).mark('published')
 
     def drop(self, s):
         """Out of sight in one move, so that a half-deleted session is never read."""
@@ -364,11 +400,12 @@ class Runner:
 
     def count(self, name):
         """A number that only grows, also over restarts."""
-        path = self.root / 'counts'
-        counts = json.loads(path.read_text()) if path.exists() else {}
-        counts[name] = counts.get(name, 0) + 1
-        write(path, counts)
-        return counts[name]
+        with self.counting:
+            path = self.root / 'counts'
+            counts = json.loads(path.read_text()) if path.exists() else {}
+            counts[name] = counts.get(name, 0) + 1
+            write(path, counts)
+            return counts[name]
 
     def boots(self):
         path, now = self.root / 'boot', self.boot()
@@ -381,9 +418,11 @@ class Runner:
     def say_machine(self, report):
         """Whatever may still hold memory counts as running."""
         here = {s: s.read('pulse', {}) for s in self.all() if s.has('began') and not s.has('gone')}
+        offers = self.offers()
         moved, disk = [s for s, pulse in here.items() if pulse.pop('new', False)], shutil.disk_usage(self.root)
         report({'kind': 'machine', 'name': self.machine, 'version': self.count('machine'), 'boot': self.boots(), 'up': True, 'disk': disk.used / disk.total,
                 'running': [s.fence for s in here], 'moved': [s.fence for s in moved],
+                **({} if offers is None else {'offers': offers}),
                 'used': {s.fence: {k: pulse.get(k) for k in ('memory', 'processor', 'disk')} for s, pulse in here.items() if pulse}})
         for s in moved:
             s.mark('pulse', here[s])

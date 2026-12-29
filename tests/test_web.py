@@ -8,6 +8,7 @@ import threading
 import unittest
 
 from forge.engine import Store
+from forge.web.door import Door
 from forge.machines.allocate import CODES
 from forge.web.picture import Picture, take
 from forge.web.server import FILES, PAGE, Live, Server, fact
@@ -75,7 +76,8 @@ class People(unittest.TestCase):
         self.assertEqual(fact({'do': 'switch', 'on': False}), {'kind': 'switch', 'state': 'stopped'})
         self.assertEqual(fact({'do': 'switch', 'project': 'atlas', 'on': True}), {'kind': 'switch', 'project': 'atlas', 'state': 'on'})
         self.assertEqual(fact({'do': 'give', 'work': 4, 'agent': 'Dash'}), {'kind': 'give', 'work': 4, 'agent': 'Dash'})
-        for wrong in ({'do': 'done', 'fence': 's1'}, {'do': 'answer', 'question': '3', 'choice': 0}, {'do': 'answer', 'question': 3, 'choice': True}, {'do': 'answer', 'question': 3, 'text': ' '},
+        self.assertEqual(fact({'do': 'stop', 'work': 4}), {'kind': 'stop', 'work': 4})
+        for wrong in ({'do': 'stop', 'work': 'all'}, {'do': 'done', 'fence': 's1'}, {'do': 'answer', 'question': '3', 'choice': 0}, {'do': 'answer', 'question': 3, 'choice': True}, {'do': 'answer', 'question': 3, 'text': ' '},
                       {'do': 'answer', 'question': 3, 'text': 'x' * 5000}, {'do': 'switch', 'on': 'no'}, {'do': 'give', 'work': 1}):
             with self.assertRaises((ValueError, KeyError)):
                 fact(wrong)
@@ -104,9 +106,36 @@ class People(unittest.TestCase):
                 break
         name, job = free[0]['name'], free[0]['gives'][0]
         self.assertFalse(free[0]['busy'])
+        self.assertFalse(set(free[0]['gives']) & set(free[0]['queue']))         # what it gets anyway is no choice
         self.assertEqual(shop.tell_now(fact({'do': 'give', 'work': int(job[1:]), 'agent': name})), 'taken')
         self.assertEqual(tuple(shop.db.row('SELECT a.name, w.wish_by FROM work w JOIN agent a ON a.id = w.wish WHERE w.id = ?', int(job[1:]))), (name, 'person'))
         self.assertEqual(shop.tell_now(fact({'do': 'give', 'work': 9999, 'agent': name})), 'gone')
+
+    def test_one_job_stops_and_its_issue_stays_open(self):
+        shop = Shop(7)
+        shop.run(OPENS)
+        job = next(j for j in take(shop.db)['jobs'] if j['stops'] and j['on'])
+        self.assertEqual(shop.tell_now(fact({'do': 'stop', 'work': int(job['id'][1:])})), 'taken')
+        p = take(shop.db)
+        self.assertNotIn(job['id'], [j['id'] for j in p['jobs']])
+        self.assertFalse([a for a in p['agents'] if a['job'] == job['id']])
+        self.assertTrue(shop.db.value('SELECT min(i.open) FROM work_issue x JOIN issue i ON i.project = x.project AND i.number = x.number WHERE x.work = ?', int(job['id'][1:])))
+        self.assertEqual(shop.tell_now(fact({'do': 'stop', 'work': int(job['id'][1:])})), 'gone')
+
+    def test_of_a_model_only_what_is_known_is_told(self):
+        shop = Shop(7)
+        shop.run(OPENS)
+        t = shop.db.setting('time')
+        def tile(**now):
+            shop.db.write('UPDATE model SET state = ?, until = ?, sure = ?, used = ? WHERE name = ?', *({'state': 'ok', 'until': None, 'sure': 0, 'used': None, **now}[k] for k in ('state', 'until', 'sure', 'used')), 'codex')
+            return next(x for x in take(shop.db)['mac']['tiles'] if x['name'] == 'Codex')
+        self.assertIn('Limit used: not known.', tile()['note'])
+        self.assertIsNone(tile()['full'])
+        self.assertIn('Limit used: 35%.', tile(used=.35)['note'])
+        self.assertRegex(tile(state='limit', until=t + 600, sure=1)['note'], r'^It works again at \d\d:\d\d\.$')
+        self.assertIn('not known', tile(state='limit', until=t + 600)['note'])
+        self.assertIsNone(tile(state='limit', until=t - 1, used=1)['full'])          # the limit began anew: the old number is no longer true
+        self.assertEqual(tile(state='signed out')['state'], 'Signed out')
 
     def test_a_whole_day_with_every_screen(self):
         """Look every ten minutes, answer some questions late and others never: the picture always holds."""
@@ -201,6 +230,51 @@ class Wire(unittest.TestCase):
         for f in PAGE.iterdir():
             if f.suffix in ('.html', '.css', '.js'):
                 self.assertFalse(re.search(r'https?://(?!www\.w3\.org/2000/svg)', f.read_text()), f)
+
+    def guarded(self):
+        """The same screens behind a door, with a private address in front."""
+        self.door = Door(Path(self.enterContext(tempfile.TemporaryDirectory())) / 'devices.json')
+        self.host, self.server = Simulation(7, opens=500, playing=False), None
+        self.server = Server(self.host, door=self.door, address='https://forge.example.net')
+        self.host.start()
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.stop, self.server, self.host)
+
+    def enter(self, code, **more):
+        return self.ask('POST', '/in', 'code=' + code, **{'Host': 'forge.example.net', 'Origin': 'https://forge.example.net', 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'Mozilla (iPhone)', **more})
+
+    def test_a_device_gets_in_once_with_a_link(self):
+        self.guarded()
+        for path in ('/', '/events', '/app.js'):
+            self.assertEqual(self.ask('GET', path).status, 401)
+        self.assertEqual(self.act({'do': 'step'}).status, 403)
+        code = self.door.link()
+        self.assertIn(code, self.ask('GET', '/in/' + code, Host='forge.example.net').read().decode())
+        self.assertEqual(self.enter(code, Origin='https://evil.example').status, 403)
+        r = self.enter(code)                                   # opening the page has not used it up
+        cookie = r.headers['Set-Cookie']
+        self.assertEqual(r.status, 303)
+        for word in ('HttpOnly', 'SameSite=Lax', 'Secure'):
+            self.assertIn(word, cookie)
+        self.assertEqual(self.enter(code).status, 403)
+        key = cookie.split(';')[0]
+        self.assertEqual(self.ask('GET', '/', Host='forge.example.net', Cookie=key).status, 200)
+        self.assertEqual(self.act({'do': 'step'}, Host='forge.example.net', Origin='https://forge.example.net', Cookie=key).status, 200)
+        self.assertEqual(self.act({'do': 'step'}, Host='forge.example.net', Origin='https://evil.example', Cookie=key).status, 403)
+        self.assertNotIn(key.split('=')[1], self.door.path.read_text())
+        self.assertEqual(self.door.devices()[0]['name'], 'iPhone')
+        self.door.remove(self.door.devices()[0]['id'])
+        self.assertEqual(self.ask('GET', '/', Host='forge.example.net', Cookie=key).status, 401)
+
+    def test_a_link_and_a_forgotten_device_end(self):
+        self.guarded()
+        code, now = self.door.link(), self.door.clock
+        self.door.clock = lambda: now() + 601
+        self.assertIsNone(self.door.enter(code, 'x'))
+        key = self.door.enter(self.door.link(), 'x')
+        self.assertTrue(self.door.knows(key))
+        self.door.clock = lambda: now() + 181 * 86400
+        self.assertFalse(self.door.knows(key))
 
 
 class Real(unittest.TestCase):

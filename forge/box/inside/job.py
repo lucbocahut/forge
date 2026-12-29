@@ -181,9 +181,8 @@ class Job:
         unpacked = self.unpack()
         if not self.task.get('program'):
             code, tail = self.run(['bash', '-c', self.task['test']])
-            if code in ('late', 'stopped'):
-                return {'status': code}
-            return {'status': 'red' if code else 'ok', 'ready': unpacked, 'said': tail[-8000:].decode(errors='replace')}
+            said = tail[-8000:].decode(errors='replace') + ('\nIt was still running when its time was up.' if code == 'late' else '')
+            return {'status': code if code in ('late', 'stopped') else 'red' if code else 'ok', 'ready': unpacked, 'said': said}
         program = runpy.run_path(str(HERE / (self.task['program'] + '.py')))
         kept = program['restore'](self, self.given / 'conversation') if self.task.get('conversation') else None
         argv, text, env, cwd = program['command'](self, secret, kept)
