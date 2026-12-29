@@ -1,0 +1,5 @@
+name = "moss"
+kind = "inspector"
+looks_at = "privacy"
+model = "claude"
+memory = 2

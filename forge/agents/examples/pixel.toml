@@ -1,0 +1,5 @@
+name = "pixel"
+kind = "deployer"
+model = "codex"
+needs = ["iphone"]
+alone = true
