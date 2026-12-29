@@ -112,17 +112,24 @@ class OnAMac(Case):
     MORE = 'mac = 17\n'
 
     def test_a_commit_is_also_built_on_the_mac(self):
-        """The Mac fails once by itself, and later finds something. The first costs the builder nothing."""
-        answers, asked = [{'state': 'waiting'}, {'state': 'machine', 'again': True, 'why': 'No space.'}, {'state': 'failed', 'finding': 'The app ends when it starts.'}, {'state': 'passed'}], []
+        """The Mac fails once by itself, which costs the builder nothing. Then it finds something in two commits, whether it is its turn or not."""
+        asked = []                                             # (commit, runner)
         def look(project, now, head, base, since, runner):
             asked.append((head, runner))
-            return {'head': head, **(answers.pop(0) if len(answers) > 1 else answers[0])}
+            heads, db = list(dict.fromkeys(h for h, _ in asked)), Store(str(self.root / 'forge/data/engine.sqlite'))
+            built_again = db.value("SELECT 1 FROM effect WHERE kind = 'again' AND state = 'done'")
+            db.db.close()
+            if head == heads[0] and not built_again:
+                return {'head': head, 'state': 'machine', 'again': True, 'why': 'No space.'}
+            return {'head': head, 'state': 'failed', 'finding': f'The app ends when it starts, {heads.index(head) + 1}.'} if head in heads[:2] else {'head': head, 'state': 'passed'}
         self.enterContext(patch('forge.service.service.mac.look', look)), self.enterContext(patch('forge.service.service.READ', 1))
         self.start()
         self.hub.issue('Owner', 'Say done', '', ['ready'])
         self.until(self.merged)
-        self.assertEqual([s for s in self.sessions() if s[0] == 'build' or s[1] == 'mac'], [('build', '', 'done'), ('check', 'mac', 'done'), ('check', 'mac', 'done'), ('build', '', 'done'), ('check', 'mac', 'done')])
-        self.assertEqual(self.told('build')[1]['facts']['sent_back'][0]['found'], 'The app ends when it starts.')
+        self.assertEqual([s for s in self.sessions() if s[0] == 'build'], [('build', '', 'done')] * 3)
+        self.assertEqual([[b['found'] for b in told['facts']['sent_back']] for told in self.told('build')],
+                         [[], ['The app ends when it starts, 1.'], ['The app ends when it starts, 1.', 'The app ends when it starts, 2.']])
+        self.assertEqual(self.db.value("SELECT count(*) FROM effect WHERE kind = 'again'"), 1)
         self.assertEqual({runner for _, runner in asked}, {17})
 
 

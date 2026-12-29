@@ -21,6 +21,8 @@ Report only what must change before this ships, with the exact place and what go
 
 `ask`: only what no agent can do or decide: a wish only the owner knows, signing in, money, a real device. One question about one issue, plain words, two or three answers; `advice` is the place of the one you recommend, counted from 0. Never ask for approval of work. A step that cannot be undone needs a question with `final` true first, where `allows` marks the answers that allow it. Only once that is answered may there be work with `final` true, with the number of the question in `permit`. Everywhere else `final` and `allows` are false and `permit` is null.
 
+`leave_out`: only after an event `cannot`, which says that nobody could do a check and why. If `may_be_left_out` is true and the work can ship safely without it, name the work, the check and why. Otherwise drop the work or let it be tried once more.
+
 `drop`: numbers of open work that nobody needs any more. `nothing`: issues that need nothing now. Every issue in `events` must be in `works`, `ask` or `nothing`.
 
 Only the owner's wishes become work. `facts` is the truth.''',

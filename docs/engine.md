@@ -19,6 +19,10 @@ One session for each machine and lock file installs the packages of the main ver
 
 A failure of the machine builds the same commit once more (`again`), then goes to the manager twice, then to the person. It never counts against the work.
 
+While other checks run on a commit, the engine looks at its Mac build too, with a `fence` that begins with `mac:` and no session. Only a failure counts then: the work goes back at once, the check that runs on that commit ends, and the finding stands in `public` as `{"mac": words}`. Everything else is asked again when it is the Mac's turn.
+
+**A check that nobody can do.** An inspector whose `result` has `cannot` found nothing; it could not do the check. One other agent may try, then the event `cannot` tells the manager why. With `leave_out` the manager can leave out a check that a manager added. The verdict then has `passed` and not `counts`, with the reason. The checks a project always wants, also those for certain files, stay.
+
 Such a build says something about one commit alone. So when the main branch moved, the next to merge gets a new commit on top of it (`update`, answered by `published`) and all its checks run again. Only one at a time, and for at most six hours the others wait for it; an urgent job may pass.
 
 The fact `waits` {fence} says that Forge itself still gets something ready for a session that has not begun, such as its image. That time is not the session's: its start and its end move along, and it does not end as `away`.

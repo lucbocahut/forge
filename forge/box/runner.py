@@ -375,6 +375,8 @@ class Runner:
             except (ValueError, KeyError, TypeError, AttributeError) as error:
                 why = str(error) if isinstance(answer, dict) and answer.get('outcome') == 'done' else answer.get('why') or answer.get('summary') if isinstance(answer, dict) else out.get('why')
                 fact['result'] = {'failed': str(why or 'It ran out of time.')[:600]}
+                if isinstance(answer, dict) and answer.get('outcome') in ('failed', 'blocked'):
+                    fact['result']['cannot'] = True             # it says so itself, so the same agent would say it again
         report(fact)
         s.mark('told')
 

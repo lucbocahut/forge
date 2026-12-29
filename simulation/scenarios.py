@@ -276,6 +276,16 @@ def _(w):
                        dropped_ones_stay=len({f for f in w.kept if w.db.value('SELECT w.dropped FROM session s JOIN work w ON w.id = s.work JOIN machine m ON m.id = s.machine WHERE s.fence = ? AND m.name = ?', f, 'linux')}))
 
 
+@scenario('A session that never began is cleaned with its work')
+def _(w):
+    w.at(8 * H - 1, w.machines['mac'].update, {'up': False})          # and nobody has noticed yet
+    w.at(8 * H, lambda: w.issue('pocket', 20, fail=0, needs=['ios']))
+    w.at(9 * H, w.machines['mac'].update, {'up': True})
+    w.at(20 * H, w.machines['mac'].update, {'disk': .93})
+    never = lambda: [r[0] for r in w.db.all("SELECT fence FROM session WHERE task = 'build'") if r[0] not in w.seen]
+    return lambda: say(all_began=not never(), not_cleaned=not count(w, "effect e, json_each(e.data, '$.results') f WHERE e.kind = 'clean' AND e.state = 'done' AND f.value = ?", *never()[:1] or ['']))
+
+
 @scenario('The packages of the main version change')
 def _(w):
     day(w, 8)
@@ -327,6 +337,36 @@ def _(w):
 def _(w):
     w.at(8 * H, lambda: w.issue('pocket', 20, fail=0, first='mac'))
     return lambda: say(not_sent_back=built(w) != 2, no_reason=not count(w, "verdict WHERE name = 'mac' AND NOT passed AND finding <> ''"))
+
+
+@scenario('The Mac build fails while other checks run')
+def _(w):
+    w.at(8 * H, lambda: w.issue('pocket', 20, fail=0, first='mac', checks=['tryout', 'privacy', 'security', 'simulator']))
+    late = []
+
+    def look():
+        b = next(iter(w.builds.values()), None)
+        if b and w.now >= b[0]['end'] + 5:
+            late.append(w.db.value('SELECT count(*) FROM session WHERE task = ? AND started_at > ?', 'build', w.clock() - 300) or w.db.value("SELECT stage FROM stage WHERE work = 1"))
+        else:
+            w.at(w.now + 1, look)
+    w.at(8 * H, look)
+    reason = lambda: w.db.value("SELECT json_extract(failed, '$.mac') FROM public WHERE state = 'failed'")
+    return lambda: say(read_late=late[0] not in (1, 'workshop') and late, no_reason=not reason(), check_went_on=count(w, "session WHERE task = 'check' AND ending = 'dropped'") != 1, builds=built(w) != 2, asked_something=asked(w))
+
+
+@scenario('Nobody can do an extra check')
+def _(w):
+    w.at(8 * H, lambda: w.issue('pocket', 20, fail=0, checks=['simulator'], cannot='simulator'))
+    w.at(8 * H + 50, lambda: w.push('pocket'))                 # so that it is needed again on a newer commit
+    return lambda: say(manager_not_told_once=count(w, "event WHERE kind = 'cannot'") != 1, asked_too_often=w.db.value("SELECT max(n) FROM (SELECT count(*) AS n FROM session WHERE about = 'simulator' GROUP BY head)") != 1,
+                       not_marked=not count(w, "verdict WHERE name = 'simulator' AND passed AND NOT counts AND finding <> ''"), built_again=built(w) != 1, asked_something=asked(w))
+
+
+@scenario('Nobody can do a check that the project always wants', 4)
+def _(w):
+    w.at(8 * H, lambda: w.issue('atlas', 20, fail=0, cannot='code'))
+    return lambda: say(not_told=not count(w, "event WHERE kind = 'cannot'"), left_out=count(w, 'verdict WHERE passed AND NOT counts'), not_asked=not asked(w, 'stuck'), shipped=w.merged)
 
 
 @scenario('The Mac fails once, not the code')
@@ -450,7 +490,9 @@ def _(w):
 def _(w):
     day(w, 18, 8 * H, 20)
     w.at(10 * H, w.model_away, 'claude')
-    return lambda: say(asked_more_than_once=len(asked(w, 'signed out')) > 2, blamed_the_work=asked(w, 'stuck'))
+    # The person may say "not now". Then it asks again, but a day later and never twice at a time.
+    soon = lambda: w.db.value('''SELECT 1 FROM question a JOIN question b ON b.id > a.id AND b.cause = a.cause WHERE a.kind = 'signed out' AND (a.ended_at IS NULL OR b.asked_at < a.ended_at + 86400)''')
+    return lambda: say(not_asked=not count(w, "question WHERE kind = 'signed out'"), asked_again_too_soon=soon(), blamed_the_work=asked(w, 'stuck'))
 
 
 @scenario('Claude is signed out and comes back by itself')
@@ -603,6 +645,21 @@ def _(w):
             w.at(w.now + 1, press)
     w.at(9 * H, press)
     return lambda: say(manager_not_told=not count(w, "event WHERE kind = 'merged by hand' AND handled_at IS NOT NULL"))
+
+
+@scenario('One part of an issue is made smaller while the other goes on', 4)
+def _(w):
+    w.at(8 * H, lambda: w.issue('atlas', parts=[{'size': 10, 'impossible': True, 'splits': 1, 'fail': 0}, {'size': 200, 'fail': 0, 'first': 'code'}]))
+    seen = []
+
+    def look():
+        works = w.issues['atlas'][1]['works']
+        if len(works) > 2:
+            seen.append(w.db.value('SELECT merged FROM work WHERE id = ?', works[1]))
+        else:
+            w.at(w.now + 1, look)
+    w.at(9 * H, look)
+    return lambda: say(other_was_done_already=seen != [None], parts=len(w.issues['atlas'][1]['works']) != 4, shipped=len(w.merged) != 3)
 
 
 @scenario('A person closes a pull request', 3)

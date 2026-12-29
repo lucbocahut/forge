@@ -40,6 +40,8 @@ RULES = {
     'keep': 'the last fifth of the daily minutes is for repairs',
     'clean': 'a disk fills up: remove the copies of finished work',
     'mac': 'a build fails because of the Mac: once more, then the manager, then the person; never the builder',
+    'beside': 'what the Mac says is read while the other checks run, and a failure sends the work back at once',
+    'cannot': 'an inspector that cannot do its check is not asked again and again: the manager hears why',
     'line': 'the main branch moved: only the next to merge is brought up to date and built again',
     'scarce': 'an agent that holds what only one can use takes other work only when nobody waits for it',
     'ready': 'installed packages are made once for each lock file of the main branch',
@@ -120,13 +122,20 @@ class Engine(Reports):
                 row['issues'] = [dict(i, trusted=bool(i['trusted'])) for i in db.all('''SELECT i.number, i.title, i.trusted FROM work_issue x JOIN issue i ON i.project = x.project AND i.number = x.number
                     WHERE x.work = ? ORDER BY i.number''', row['work'])]
                 row['findings'] = [dict(f) for f in db.all('SELECT v.head AS "commit", v.name AS "check", v.finding FROM verdict v WHERE v.work = ? AND NOT v.passed ORDER BY v.session', row['work'])] \
-                    + [{'commit': f['head'], 'check': 'public', 'finding': 'These checks on GitHub failed: ' + ', '.join(json.loads(f['failed']))} for f in db.all("SELECT * FROM public WHERE work = ? AND state = 'failed' ORDER BY after", row['work'])]
+                    + [{'commit': f['head'], 'check': 'mac', 'finding': json.loads(f['failed'])['mac']} if f['failed'].startswith('{') else
+                       {'commit': f['head'], 'check': 'public', 'finding': 'These checks on GitHub failed: ' + ', '.join(json.loads(f['failed']))} for f in db.all("SELECT * FROM public WHERE work = ? AND state = 'failed' ORDER BY after", row['work'])]
                 out.append(dict(do='start', **row))
         behind = db.setting('clock', 0) - db.setting('time', 0)
         for r in db.all('''SELECT s.fence, s.work, s.head, w.built_on AS base, s.ended_at IS NOT NULL AS over, m.name AS machine, p.name AS project,
                 (SELECT max(ended_at) FROM effect WHERE work = s.work AND kind IN ('publish', 'update', 'again')) AS since
                 FROM session s JOIN machine m ON m.id = s.machine JOIN project p ON p.id = s.project JOIN work w ON w.id = s.work WHERE s.released_at IS NULL AND s.on_mac'''):
             out.append(dict(r, do='look', over=bool(r['over']), since=r['since'] + behind))       # over: only say when nothing of it is building any more
+        for p in self.projects() if running and self.rule('beside') else ():      # GitHub builds while the other checks run: a failure need not wait for its turn
+            for w in self.works(p, 'inspection') if 'mac' in p['checks'] else ():
+                if not w['held'] and 'mac' in json.loads(w['checks']) and not db.value("SELECT 1 FROM verdict WHERE work = ? AND head = ? AND name = 'mac'", w['id'], w['head']) \
+                        and not db.value('SELECT 1 FROM session WHERE work = ? AND ended_at IS NULL AND on_mac', w['id']):
+                    since = db.value("SELECT max(ended_at) FROM effect WHERE work = ? AND kind IN ('publish', 'update', 'again')", w['id'])
+                    out.append(dict(do='look', fence=f'mac:{w["id"]}:{w["head"]}', work=w['id'], head=w['head'], base=w['built_on'], since=since + behind, over=False, machine=None, project=p['name']))
         return out
 
     # ---- sessions
@@ -341,7 +350,8 @@ class Engine(Reports):
                 if not self.drop(w, why):              # a merge is on its way: as soon as that is answered
                     db.write('UPDATE work SET stop = ? WHERE id = ?', why, w['id'])
                 for n in self.numbers(w) if do != 'drop' else ():
-                    self.wake(q['project'], do, f'{do}:{q["id"]}:{w["id"]}:{n}', number=n, data={'was': w['title']})
+                    self.wake(q['project'], do, f'{do}:{q["id"]}:{w["id"]}:{n}', number=n, data={'was': w['title'], 'others': [r[0] for r in db.all('''SELECT o.title FROM work o JOIN work_issue x ON x.work = o.id
+                        WHERE x.project = ? AND x.number = ? AND o.id <> ? AND o.dropped IS NULL ORDER BY o.id''', w['project'], n, w['id'])]})      # these parts stay: only the dropped one is planned again
         elif do == 'try':
             last = db.value('SELECT coalesce(max(id), 0) FROM session')
             for w in works:

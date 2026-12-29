@@ -32,7 +32,7 @@ RESULTS = {
         works=many(form(title=TEXT, why=TEXT, issues=many(WHOLE), checks=many(TEXT), needs=many(TEXT), wish=maybe(TEXT), urgent=YES,
                         after=maybe(WHOLE, form(work=WHOLE)), final=YES, permit=maybe(WHOLE))),
         ask=many(form(number=WHOLE, text=TEXT, why=TEXT, options=many(form(text=TEXT, then=TEXT, allows=YES)), advice=WHOLE, final=YES)),
-        drop=many(WHOLE), nothing=many(WHOLE)),
+        drop=many(WHOLE), leave_out=many(form(work=WHOLE, check=TEXT, why=TEXT)), nothing=many(WHOLE)),
 }
 
 
