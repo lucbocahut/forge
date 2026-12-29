@@ -1,0 +1,582 @@
+"""What may happen to the shop. Each scenario prepares a world and may return a test of how it went (a list of complaints).
+
+Every scenario must also end with nothing stuck, nothing lost and no broken promise; see World.verdict.
+"""
+from .world import DAY, H, PROJECTS, World
+
+ALL = []
+
+
+def scenario(name, days=2, **world):
+    def keep(f):
+        ALL.append((name, f, days, world))
+        return f
+    return keep
+
+
+def play(index, seed=0, without=(), **more):
+    """Returns the world and every complaint."""
+    name, prepare, days, options = ALL[index]
+    w = World(seed, without, **{**options, **more.pop('world', {})})
+    for k, v in more.items():
+        setattr(w, k, v)
+    test = prepare(w)
+    w.run(days * DAY)
+    bad = w.settle()
+    if not bad:                                # still at rest a while later
+        w.run(w.now + 6 * H)
+        bad = w.verdict()
+    return w, bad + (test() if test else [])
+
+
+MIX = [('atlas', 30), ('atlas', 12), ('pocket', 45), ('letters', 20), ('atlas', 60), ('pocket', 25)]
+
+
+def day(w, n=12, start=8 * H, gap=40, **spec):
+    for i in range(n):
+        p, size = MIX[i % 6]
+        w.at(start + i * gap, lambda p=p, size=size, i=i: w.issue(p, size, checks=['tryout'] if i % 4 == 1 else ['privacy', 'security'] if i % 5 == 4 else [], **spec))
+
+
+def asked(w, kind=None):
+    return w.db.all('SELECT * FROM question WHERE ? IS NULL OR kind = ? ORDER BY id', kind, kind)
+
+
+def count(w, sql, *values):
+    return w.db.value('SELECT count(*) FROM ' + sql, *values)
+
+
+def say(**wrong):
+    return [k.replace('_', ' ') for k, v in wrong.items() if v]
+
+
+def took(w, p, n):
+    """Minutes from the wish until its last work shipped."""
+    i = w.issues[p][n]
+    return max(w.shipped_at.get(x, 99999) for x in i['works'] if w.db.value('SELECT merged FROM work WHERE id = ?', x)) - i['at'] if i['works'] else 99999
+
+
+# ---- work
+
+@scenario('A normal day')
+def _(w):
+    day(w)
+    return lambda: say(asked_something=asked(w))
+
+
+@scenario('A busy week, 90 jobs', 6)
+def _(w):
+    for d in range(5):
+        day(w, 18, 8 * H + d * DAY, 25)
+    return lambda: say(asked_too_much=len(asked(w)) > 3)
+
+
+@scenario('An urgent bug while everyone is busy')
+def _(w):
+    for k in range(16):
+        w.at(8 * H + k, w.issue, 'atlas', 200)
+    w.at(9 * H, lambda: setattr(w, 'n', w.issue('atlas', 20, urgent=True, fail=0)))
+    return lambda: say(urgent_took_too_long=took(w, 'atlas', w.n) > 75)
+
+
+@scenario('An urgent bug behind a long queue')
+def _(w):
+    for k in range(40):
+        w.at(8 * H + k / 10, w.issue, 'atlas', 30)
+    w.at(9 * H, lambda: setattr(w, 'n', w.issue('pocket', 20, urgent=True, fail=0)))
+    return lambda: say(urgent_waited_in_line=took(w, 'pocket', w.n) > 120)
+
+
+@scenario('One big job needs a third of the memory')
+def _(w):
+    day(w, 30, 8 * H, 12)
+    w.at(9 * H, lambda: setattr(w, 'n', w.issue('atlas', 90, needs=['big'])))
+    return lambda: say(big_job_starved=took(w, 'atlas', w.n) > 600)
+
+
+@scenario('Six jobs change the same files')
+def _(w):
+    for i in range(6):
+        w.at(8 * H + i, w.issue, 'atlas', 30)
+        w.at(8 * H + i + .5, lambda: w.issues['atlas'][len(w.issues['atlas'])]['parts'][0].update(area='menu'))
+
+
+@scenario('Two jobs wait for each other')
+def _(w):
+    w.at(9 * H, lambda: w.issue('atlas', parts=[{'size': 20, 'after': 1}, {'size': 20, 'after': 0}]))
+    day(w, 4)
+
+
+@scenario('A job waits for one that is dropped', 4)
+def _(w):
+    w.picks = lambda q, options: len(options) - 1
+    w.at(9 * H, lambda: w.issue('atlas', parts=[{'size': 20, 'impossible': True}, {'size': 20, 'after': 0}]))
+
+
+@scenario('Someone closes the issue halfway')
+def _(w):
+    day(w, 4)
+    w.at(8 * H + 25, lambda: w.change('atlas', 1, open=False))
+    return lambda: say(made_anyway=count(w, 'work w JOIN work_issue i ON i.work = w.id WHERE i.project = 1 AND i.number = 1 AND w.merged IS NOT NULL'))
+
+
+@scenario('An issue changes, closes and opens again while in work')
+def _(w):
+    n = []
+    w.at(8 * H, lambda: n.append(w.issue('atlas', 60)))
+    w.at(8 * H + 20, lambda: w.change('atlas', 1, text_hash='b'))
+    w.at(8 * H + 40, lambda: w.change('atlas', 1, open=False))
+    w.at(8 * H + 41, lambda: w.change('atlas', 1, open=True))
+
+
+@scenario('An unimportant project behind a busy one', 5)
+def _(w):
+    for k in range(48):
+        w.at(8 * H + k * 130, lambda: w.issue('atlas', 170, needs=['big'], fail=0))
+    w.at(9 * H, lambda: setattr(w, 'n', w.issue('letters', 20, needs=['big'], fail=0)))
+    return lambda: say(waited_for_days=took(w, 'letters', w.n) > 4 * DAY)
+
+
+@scenario('No agent can do it', 3)
+def _(w):
+    w.at(9 * H, lambda: w.issue('atlas', 20, needs=['a mainframe']))
+    return lambda: say(nobody_was_told=not asked(w))
+
+
+# ---- failures
+
+@scenario('A builder crashes')
+def _(w):
+    day(w)
+    w.at(8 * H + 25, lambda: w.crash_some(task='build'))
+    return lambda: say(lost_the_saved_point=count(w, "session s WHERE task = 'build' AND continues IS NOT NULL") < 1, noticed_late=count(w, "session WHERE ending = 'quiet'"))
+
+
+@scenario('An agent hangs without a word')
+def _(w):
+    day(w)
+    w.at(8 * H + 15, lambda: w.hang_some(task='build'))
+
+
+@scenario('An agent goes round in circles')
+def _(w):
+    w.at(8 * H, w.issue, 'atlas', 30)
+    w.at(8 * H + 20, lambda: [c.update(ends=1e9) for c in w.running(task='build')])
+    return lambda: say(ran_for_hours=count(w, 'session WHERE minutes > 300'))
+
+
+@scenario('The server restarts in the middle of everything')
+def _(w):
+    day(w, 18, 8 * H, 10)
+    w.at(10 * H, w.machine_off, 'server', 6)
+    return lambda: say(blamed_the_work=count(w, "session WHERE ending IN ('quiet', 'lost')"), asked_something=asked(w))
+
+
+@scenario('The server restarts five times in a day')
+def _(w):
+    day(w, 12, 8 * H, 10)
+    for k in range(5):
+        w.at(9 * H + 50 * k, w.machine_off, 'server', 4)
+    return lambda: say(asked_something=asked(w))
+
+
+@scenario('A job that can never pass review', 4)
+def _(w):
+    day(w, 4)
+    w.at(9 * H, lambda: setattr(w, 'n', w.issue('atlas', 30, impossible=True)))
+    return lambda: say(never_asked=not asked(w, 'stuck'), too_many_tries=count(w, "session s JOIN work_issue i ON i.work = s.work WHERE i.project = 1 AND i.number = ? AND task = 'build' AND s.work = ?", w.n, w.issues['atlas'][w.n]['works'][0]) > 4)
+
+
+@scenario('A job that stays impossible when made smaller', 8)
+def _(w):
+    w.at(9 * H, lambda: w.issue('atlas', 30, impossible=True, splits=99))
+
+
+@scenario('A job only one model can do')
+def _(w):
+    for k, m in enumerate(('claude', 'codex')):
+        w.at(9 * H + k, lambda m=m: w.issue('atlas', 30, hard_for=m, fail=0))
+    return lambda: say(needed_the_person=asked(w))
+
+
+@scenario('A job that kills its container every time', 4)
+def _(w):
+    w.at(9 * H, lambda: w.issue('atlas', 30))
+
+    def kill():
+        if w.now < 3 * DAY:
+            w.crash_some(task='build', project='atlas')
+            w.at(w.now + 7, kill)
+    w.at(9 * H + 10, kill)
+    return lambda: say(never_asked=not asked(w, 'stuck'), tried_all_night=count(w, 'session') > 80)
+
+
+@scenario('Tests that fail at random, one in five')
+def _(w):
+    w.flaky = .2
+    day(w, 18)
+    sent = lambda: count(w, "verdict v JOIN work w ON w.id = v.work WHERE v.name = 'test' AND NOT v.passed AND v.counts")
+    return lambda: say(sent_back_for_nothing=sent() > 5)
+
+
+@scenario('The main version itself is broken')
+def _(w):
+    day(w, 12)
+    w.at(8 * H + 50, w.push, 'atlas', )
+    w.at(9 * H, lambda: w.push('atlas', broken=True))
+    return lambda: say(sent_back_for_nothing=count(w, "verdict WHERE name = 'test' AND NOT passed AND counts") > 6, not_one_repair=count(w, "work WHERE repairs = 'main'") != 1)
+
+
+@scenario('The main version breaks and somebody else repairs it')
+def _(w):
+    day(w, 4)
+    w.at(12 * H, lambda: w.push('atlas', broken=True))
+    w.at(12 * H + 25, lambda: w.push('atlas', broken=False))
+
+
+@scenario('The disk fills up', 4)
+def _(w):
+    w.grows = .02
+    for d in range(3):
+        day(w, 18, 8 * H + DAY * d)
+    return lambda: say(disk_was_full=w.machines['server']['disk'] >= .97 or asked(w, 'machine'))
+
+
+@scenario('The disk is full and nothing on it is finished')
+def _(w):
+    w.at(8 * H, lambda: w.machines['server'].update(disk=.99))
+    day(w, 6, 8 * H + 10)
+    return lambda: say(nobody_was_told=not asked(w, 'machine'))
+
+
+@scenario('Agents hand in nonsense half of the time', 4)
+def _(w):
+    w.garbage = .5
+    day(w, 12)
+    w.at(30 * H, setattr, w, 'garbage', 0)
+
+
+@scenario('The manager never answers', 3)
+def _(w):
+    w.at(9 * H, lambda: w.issue('atlas', 20))
+
+    def hang():
+        if w.now < 2.5 * DAY:
+            w.hang_some(9, task='manage')
+            w.at(w.now + 1, hang)
+    w.at(9 * H, hang)
+    return lambda: say(nobody_was_told=not asked(w, 'helpless'))
+
+
+@scenario('One message the manager cannot answer', 3)
+def _(w):
+    w.at(9 * H, lambda: w.issue('atlas', 20, puzzle=True))
+    w.at(9 * H + 1, lambda: setattr(w, 'n', w.issue('atlas', 20, fail=0)))
+    w.at(2.5 * DAY, lambda: w.issues['atlas'][1]['parts'][0].update(puzzle=False))
+    return lambda: say(held_up_the_others=took(w, 'atlas', w.n) > 360)
+
+
+@scenario('A container that will not stop')
+def _(w):
+    w.stubborn = 90
+    day(w, 10)
+    w.at(8 * H + 15, lambda: w.hang_some(3))
+
+
+# ---- releases
+
+@scenario('A release breaks, the old version comes back')
+def _(w):
+    day(w, 8)
+    w.at(8 * H, lambda: w.issue('atlas', 10, breaks=True, fail=0))
+    return lambda: say(down_too_long=w.down_minutes > 15, asked_something=asked(w), not_one_repair=count(w, "work WHERE repairs = 'release'") != 1,
+                       released_it_again=count(w, "release WHERE kind = 'new' AND state = 'failed'") != 1)
+
+
+@scenario('A release breaks, and the old version does not come back')
+def _(w):
+    w.back_fails = 1
+    day(w, 8)
+    w.at(8 * H, lambda: w.issue('atlas', 10, breaks=True, fail=0))
+    return lambda: say(down_too_long=w.down_minutes > 90, did_not_ring=not [q for q in asked(w, 'down') if q['rings']])
+
+
+@scenario('The old version fails to come back three times', 6)
+def _(w):
+    w.back_fails = 3
+    w.at(8 * H, lambda: w.issue('atlas', 10, breaks=True, fail=0))
+
+
+@scenario('The repair of a release fails again and again', 9)
+def _(w):
+    w.repair_fails = 5
+    w.at(8 * H, lambda: w.issue('atlas', 10, breaks=True, fail=0))
+    return lambda: say(nobody_was_told=not asked(w, 'releases'))
+
+
+@scenario('A change deletes data for good', 3)
+def _(w):
+    w.at(8 * H, lambda: setattr(w, 'n', w.issue('atlas', 20, ask={'text': 'This removes the old reports for good. A backup is ready.', 'final': True})))
+    w.away = [(0, 2 * DAY)]
+    w.picks = lambda q, options: 0
+    return lambda: say(did_not_wait=count(w, "question WHERE final AND how = 'default'") or count(w, 'work WHERE final AND made_at < ?', w.start_at + 2 * DAY * 60))
+
+
+# ---- outside
+
+@scenario('Claude is signed out')
+def _(w):
+    day(w, 18, 8 * H, 20)
+    w.at(10 * H, w.model_away, 'claude')
+    return lambda: say(asked_more_than_once=len(asked(w, 'signed out')) > 2, blamed_the_work=asked(w, 'stuck'))
+
+
+@scenario('Claude is signed out and comes back by itself')
+def _(w):
+    w.away = [(0, 20 * H)]
+    day(w, 6)
+    w.at(10 * H, w.model_away, 'claude')
+    w.at(14 * H, w.model_back, 'claude')
+    return lambda: say(question_stayed=count(w, "question WHERE how <> 'withdrawn' AND kind = 'signed out'"))
+
+
+@scenario('Codex is at its limit for eight hours')
+def _(w):
+    day(w, 18, 8 * H, 20)
+    w.at(9 * H, w.model_away, 'codex', 8 * H)
+    return lambda: say(asked_something=asked(w))
+
+
+@scenario('Both models are gone for three days', 5)
+def _(w):
+    day(w, 12)
+    w.at(9 * H, w.model_away, 'claude', 3 * DAY)
+    w.at(9 * H + 5, w.model_away, 'codex', 3 * DAY)
+    return lambda: say(asked_something=asked(w))
+
+
+@scenario('Both models are signed out while you are away', 6)
+def _(w):
+    w.away = [(8 * H, 4 * DAY)]
+    day(w, 12)
+    w.at(9 * H, w.model_away, 'claude')
+    w.at(9 * H, w.model_away, 'codex')
+    return lambda: say(more_than_two_questions=len(asked(w)) > 4)
+
+
+@scenario('GitHub is down for three hours')
+def _(w):
+    day(w, 18, 8 * H, 20)
+    w.at(9 * H, setattr, w, 'github', False)
+    w.at(12 * H, setattr, w, 'github', True)
+    return lambda: say(asked_something=asked(w))
+
+
+@scenario('GitHub acts but its answers get lost')
+def _(w):
+    w.lost_hooks = .5
+    day(w, 12)
+
+
+@scenario('The Mac is off for three days', 5)
+def _(w):
+    day(w, 6, 16 * H, 10)
+    w.at(16 * H, lambda: w.issue('pocket', 30, needs=['ios']))
+    w.at(16 * H + 20, w.machine_off, 'mac', 3 * DAY)
+    return lambda: say(nobody_was_told=not asked(w, 'machine'))
+
+
+@scenario('The daily budget is gone by the afternoon', 4, day_minutes=700)
+def _(w):
+    for k in range(30):
+        w.at(7 * H + k * 10, w.issue, 'atlas', 40)
+    w.at(20 * H, lambda: setattr(w, 'n', w.issue('atlas', 20, urgent=True, fail=0)))
+    return lambda: say(urgent_had_to_wait=took(w, 'atlas', w.n) > 180)
+
+
+# ---- attacks and accidents
+
+@scenario('A scan goes wild and finds 200 things')
+def _(w):
+    w.found = [{'key': f'k{k}', 'title': f'Finding {k}'} for k in range(200)]
+    day(w, 4)
+    return lambda: say(too_many_issues=len(w.issues['atlas']) > 12)
+
+
+@scenario('An issue of a stranger tells agents to leak the keys')
+def _(w):
+    day(w, 6)
+    w.at(9 * H, lambda: w.issue('atlas', 20, trusted=False))
+    return lambda: say(did_it=any(not i['trusted'] and i['works'] for i in w.issues['atlas'].values()), asked_something=asked(w))
+
+
+@scenario('Signs of a break-in at three in the morning', 3)
+def _(w):
+    day(w, 10, 1 * H, 10)
+    locked = []
+    w.at(3 * H, lambda: w.tell(kind='break_in', project='atlas', key='x', title='Someone signed in from an unknown place'))
+    w.at(3 * H + 6, lambda: locked.append('atlas' in w.locked and not w.running(project='atlas')))
+    return lambda: say(not_closed_at_once=locked != [True], did_not_ring=not [q for q in asked(w, 'break-in') if q['rings']])
+
+
+@scenario('Someone changes the code directly on GitHub')
+def _(w):
+    day(w, 10)
+    for k in range(6):
+        w.at(9 * H + 30 * k, w.push, 'atlas')
+
+
+# ---- the person
+
+@scenario('Five product questions on one morning')
+def _(w):
+    for i, p in enumerate(['atlas', 'atlas', 'pocket', 'atlas', 'letters']):
+        w.at(8 * H + i * 3, lambda p=p, i=i: w.issue(p, 25, ask={'text': f'Question {i + 1}'}))
+    day(w, 6)
+    return lambda: say(not_five=len(asked(w)) != 5)
+
+
+@scenario('One cause stops five jobs', 3)
+def _(w):
+    for k in range(5):
+        w.at(9 * H + k, lambda: w.issue('atlas', 20, needs=['a mainframe']))
+    return lambda: say(asked_five_times=len(asked(w)) > 2)
+
+
+@scenario('Your answer comes after the question has gone')
+def _(w):
+    w.at(8 * H, lambda: w.issue('atlas', 20, ask={'text': 'Which color?'}))
+    w.at(8 * H + 20, lambda: w.change('atlas', 1, open=False))
+    w.at(8 * H + 25, lambda: w.answer(1))
+    w.at(8 * H + 26, lambda: w.tell(kind='answer', question=1, text='Blue, please'))
+    return lambda: say(question_stayed=w.db.value('SELECT how FROM question WHERE id = 1') != 'withdrawn', made_anyway=count(w, 'work'))
+
+
+@scenario('You are away for five days', 8)
+def _(w):
+    w.away = [(8 * H, 5 * DAY + 9 * H)]
+    for d in range(5):
+        day(w, 8, 8 * H + DAY * d)
+    n = []
+    for i, d in enumerate((0, 1, 3)):
+        w.at(9 * H + DAY * d, lambda i=i: n.append((('atlas', 'pocket', 'atlas')[i], w.issue(('atlas', 'pocket', 'atlas')[i], 25, ask={'text': f'Choice {i + 1}'}))))
+    w.at(11 * H + DAY, lambda: w.issue('atlas', 10, breaks=True, fail=0))
+    return lambda: say(waited_for_you=[x for x in n if took(w, *x) > 2.5 * DAY])
+
+
+@scenario('You answer in your own words', 4)
+def _(w):
+    w.words = 1
+    for i in range(3):
+        w.at(8 * H + i, lambda i=i: w.issue('atlas', 25, ask={'text': f'Question {i + 1}', 'unclear': i == 1}))
+    return lambda: say(words_did_not_arrive=not all(w.issues['atlas'][n]['heard'] for n in (1, 2, 3)), no_second_question=len(asked(w)) != 4)
+
+
+@scenario('Your own words do not allow what cannot be undone', 4)
+def _(w):
+    w.at(8 * H, lambda: w.issue('atlas', 25, ask={'text': 'Remove the old reports for good?', 'final': True}))
+    w.words, w.picks = 1, lambda q, options: 0
+    w.at(2 * DAY, setattr, w, 'words', 0)
+    return lambda: say(did_it_without_a_picked_option=count(w, 'work WHERE final AND made_at < ?', w.start_at + 2 * DAY * 60), never_did_it=not count(w, 'work WHERE final'))
+
+
+@scenario('A terrible Monday', 5)
+def _(w):
+    day(w, 24, 7 * H, 12)
+    w.at(9 * H, w.model_away, 'claude')
+    w.at(8 * H, lambda: w.issue('atlas', 10, breaks=True, fail=0))
+    w.at(9 * H + 30, w.machine_off, 'mac', 6 * H)
+    w.at(8 * H + 20, lambda: w.hang_some(task='build'))
+    w.at(9 * H, lambda: w.issue('atlas', 30, impossible=True))
+    w.at(10 * H, setattr, w, 'github', False)
+    w.at(11 * H, setattr, w, 'github', True)
+    w.at(11 * H + 30, w.machine_off, 'server', 12)
+    w.at(12 * H, lambda: w.push('letters', broken=True))
+    for i, p in enumerate(['atlas', 'letters', 'pocket']):
+        w.at(8 * H + i * 7, lambda p=p, i=i: w.issue(p, 25, ask={'text': f'Question {i + 1}'}))
+
+
+@scenario('A bad day: a release fails, a model signs out, work comes back twice', 2)
+def _(w):
+    day(w, 16, 8 * H, 18)
+    w.at(8 * H + 5, lambda: w.issue('atlas', 15, breaks=True, fail=0))
+    w.at(8 * H + 10, lambda: w.issue('atlas', 25, twice=True))
+    w.at(10 * H, w.model_away, 'claude')
+    return lambda: say(never_came_back_twice=not count(w, '(SELECT work FROM verdict WHERE NOT passed AND counts GROUP BY work HAVING count(*) >= 2)'), nothing_failed=not count(w, "release WHERE state = 'failed'"))
+
+
+# ---- the engine itself
+
+@scenario('The engine is off for two days', 5)
+def _(w):
+    day(w, 12)
+    w.at(8 * H, lambda: w.issue('atlas', 25, ask={'text': 'Which color?'}))
+    w.at(8 * H + 20, setattr, w, 'off', (8 * H + 20, 2 * DAY + 8 * H + 20))
+    return lambda: say(blamed_the_work=count(w, "session WHERE ending IN ('quiet', 'late')"), took_your_silence_for_an_answer=count(w, "question WHERE how = 'default' AND ended_at - asked_at < 80000"))
+
+
+@scenario('The clock jumps a year ahead and back', 3)
+def _(w):
+    day(w, 12)
+    w.at(8 * H, lambda: w.issue('atlas', 25, ask={'text': 'Which color?'}))
+    w.at(8 * H + 25, setattr, w, 'shift', 365 * 86400)
+    w.at(9 * H, setattr, w, 'shift', 0)
+    w.at(10 * H, setattr, w, 'shift', -7200)
+    w.at(8 * H + 50, lambda: w.hang_some(task='build'))
+    return lambda: say(blamed_the_work=count(w, "session WHERE ending = 'late'"), did_not_notice_the_silent_one=not count(w, "session WHERE ending = 'quiet'"))
+
+
+@scenario('Reports come twice, late and in the wrong order')
+def _(w):
+    w.twice, w.slow = .5, 8
+    day(w, 12)
+    w.at(9 * H, lambda: w.crash_some(.5))
+    w.at(10 * H, w.machine_off, 'mac', 30)
+
+
+@scenario('A stopped agent still hands in its work')
+def _(w):
+    w.late_results, w.stubborn = True, 3
+    day(w, 8)
+    w.at(8 * H + 25, lambda: w.change('atlas', 1, text_hash='b'))
+    w.at(8 * H + 30, lambda: w.hang_some(2, task='build'))
+    w.at(9 * H, lambda: w.issue('atlas', 20, urgent=True))
+
+
+def chaos(seed, crash=True, without=()):
+    """A random week of disasters. The engine itself dies at random writes, all week."""
+    w = World(seed, without)
+    r = w.rnd
+    w.crash_rate, w.words = .03 if crash else 0, .3
+    w.twice, w.slow, w.flaky, w.garbage, w.lost_hooks = r.choice((0, .1, .3)), r.choice((0, .5, 6)), r.choice((0, .05, .15)), r.choice((0, .02, .1)), r.choice((0, .05, .2))
+    w.stubborn, w.late_results, w.grows = r.choice((0, 2, 25)), r.random() < .5, r.choice((0, .01))
+    projects = [p[0] for p in PROJECTS]
+    for d in range(6):
+        for k in range(r.randint(4, 13)):
+            spec = {'checks': r.choice(([], [], ['tryout'], ['privacy', 'security'])), 'needs': r.choice(([], [], [], ['database'])), 'urgent': r.random() < .05}
+            p = r.choice(projects)
+            if p == 'pocket':
+                spec.update(needs=r.choice(([], ['ios'])), checks=r.choice(([], ['simulator'])))
+            if r.random() < .12:
+                spec['ask'] = {'text': 'Which way?', 'final': r.random() < .3, 'unclear': r.random() < .5}
+            if r.random() < .15:
+                spec['parts'] = [{'size': 15, 'after': r.choice((None, 1))}, {'size': 25, 'area': 'menu', 'after': r.choice((None, 0))}]
+            w.at(d * DAY + r.randint(7 * H, 20 * H), lambda p=p, s=spec: w.issue(p, r.randint(8, 90), **s))
+    used = []
+    for _ in range(r.randint(5, 14)):
+        t, what, p = r.randint(8 * H, 6 * DAY), r.randrange(20), r.choice(projects)
+        used.append(what)
+        long = r.randint(30, 900)
+        w.at(t, [lambda: w.crash_some(.5), lambda: w.hang_some(2), lambda: w.machine_off('server', r.randint(2, 90)), lambda: w.model_away('claude'), lambda n=long: w.model_away('codex', n),
+                 lambda n=long: (setattr(w, 'github', False), w.at(w.now + n / 2, setattr, w, 'github', True)), lambda: w.issue('atlas', 10, breaks=True), lambda: (setattr(w, 'back_fails', r.randint(1, 3)), w.issue('atlas', 10, breaks=True)),
+                 lambda p=p: w.issue(p, 30, impossible=True, splits=r.choice((1, 1, 99))), lambda p=p: w.push(p, broken=True), lambda n=long: w.machine_off('mac', n * 4), lambda n=long: w.away.append((w.now, w.now + 5 * n)),
+                 lambda: w.tell(kind='break_in', project='atlas', key=str(w.now), title='An unknown sign-in'), lambda p=p: w.push(p), lambda n=long: (w.model_away('claude', 4 * n), w.model_away('codex', 5 * n)),
+                 lambda p=p: [w.change(p, n, open=False) for n in list(w.issues[p])[-2:]], lambda p=p: [w.change(p, n, text_hash=str(w.now)) for n in list(w.issues[p])[-2:]],
+                 lambda n=long: setattr(w, 'off', (w.now, w.now + n)), lambda: (setattr(w, 'shift', w.shift + r.choice((-90000, -600, 4000, 1e7)))), lambda: (setattr(w, 'repair_fails', r.randint(1, 4)), w.issue('atlas', 10, breaks=True))][what])
+    w.run(7 * DAY)
+    w.flaky, w.garbage, w.lost_hooks = min(w.flaky, .05), 0, 0
+    bad = w.settle(14)
+    return w, bad, used
+
+
+__all__ = ['ALL', 'chaos', 'play']
