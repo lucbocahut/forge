@@ -37,13 +37,13 @@ jobs:
           "$RUNNER_TEMP/gitleaks" git --redact --no-banner --log-opts=--all .
           "$RUNNER_TEMP/gitleaks" dir --redact --no-banner .
 
-  python-part:
+  python:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2]
+        part: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -68,17 +68,7 @@ jobs:
         with: { node-version: 24 }
       - name: Backend tests
         # In memory: the tests write thousands of small databases to disk.
-        run: mkdir -m 700 /dev/shm/tests && TMPDIR=/dev/shm/tests python3 tools/run_tests.py --part ${{ matrix.part }}/2 --jobs 5
-
-  python:
-    # One name for all parts.
-    needs: python-part
-    if: always()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 1
-    steps:
-      - name: Require all backend parts
-        run: test '${{ needs.python-part.result }}' = 'success'
+        run: mkdir -m 700 /dev/shm/tests && TMPDIR=/dev/shm/tests python3 tools/run_tests.py --part ${{ matrix.part }}/3 --jobs 5
 
   ui-unit:
     runs-on: ubuntu-24.04
@@ -106,8 +96,8 @@ jobs:
         with: { node-version: 24, cache: npm, cache-dependency-path: ui/package-lock.json }
       - run: npm ci
       - run: npm run build
-      - run: npx playwright-core install chromium --with-deps
       - run: npm run test:e2e
         env:
+          FORGE_BROWSER_PATH: /usr/bin/google-chrome  # Comes with the machine.
           # GitHub's Ubuntu runners restrict unprivileged user namespaces; the runner VM is the sandbox.
           FORGE_CHROMIUM_SANDBOX: '0'

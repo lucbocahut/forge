@@ -18,7 +18,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-SLICE = 24_000  # Bytes of source. A longer file is shared by several processes.
+SLICE = 16_000  # Bytes of source. A longer file is shared by several processes.
 
 
 def slices(names):
