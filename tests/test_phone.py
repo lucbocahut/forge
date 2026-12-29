@@ -4,6 +4,7 @@ import http.client
 import importlib.util
 import json
 from pathlib import Path
+import plistlib
 import socket
 import subprocess
 from tempfile import mkdtemp
@@ -23,8 +24,8 @@ REPO, HEAD, OTHER = 'someone/thing', 'a' * 40, 'b' * 40
 JPEG = base64.b64encode(b'\xff\xd8\xff\xe0 a picture').decode()
 
 
-def load(name):
-    spec = importlib.util.spec_from_file_location('inside_' + name, INSIDE / (name + '.py'))
+def load(name, folder=INSIDE):
+    spec = importlib.util.spec_from_file_location('inside_' + name, folder / (name + '.py'))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -290,6 +291,52 @@ class Tools(Case):
         swift = (Path(__file__).parents[1] / 'forge/mac/driver/Phone.swift').read_text()
         for name in actions.ACTIONS:
             self.assertIn(f'case "{name}":', swift)
+
+
+class Step(Case):
+    """What the build itself runs on the Mac, with pretend Xcode programs."""
+
+    def setUp(self):
+        super().setUp()
+        self.look = load('look', Path(__file__).parents[1] / 'forge/mac/driver')
+        self.app = self.root / 'My App.app'
+        self.app.mkdir()
+        (self.app / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'com.example.App'}))
+        self.ran = []
+        self.enterContext(patch.dict('os.environ', {'RUNNER_TEMP': str(self.root), 'FORGE_PORT': str(self.port), 'FORGE_SIMULATOR': '6B6CE405-0DD8-486C-B571-684C95DAE414', 'FORGE_APP': str(self.app),
+                                                     'ACTIONS_ID_TOKEN_REQUEST_URL': 'https://x', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN': 'invented-token'}))
+        self.enterContext(patch.object(self.look, 'run', self.run_it)), self.enterContext(patch.object(self.look, 'paper', lambda: f'build {HEAD} 1'))
+
+    def run_it(self, argv, seconds, env):
+        file = self.root / 'forge-phone.key'
+        self.ran.append((argv, dict(env), file.read_text() if file.exists() else None, file.exists() and file.stat().st_mode & 0o777))
+        return 0
+
+    def test_the_key_goes_in_a_file_only(self):
+        self.look.main()
+        *before, (argv, env, key, mode) = self.ran
+        self.assertEqual(([b[2] for b in before], mode), ([None] * len(before), 0o600))
+        self.assertEqual(key, self.phones.all[0].key)
+        for argv, env, *_ in self.ran:
+            self.assertNotIn(key, json.dumps([argv, env]))
+            self.assertNotIn('invented-token', json.dumps([argv, env]))
+        self.assertEqual((env['TEST_RUNNER_FORGE_APP'], argv[-1]), ('com.example.App', 'test-without-building'))
+        self.assertFalse((self.root / 'forge-phone.key').exists())
+
+    def test_it_ends_at_once_when_nobody_wants_it(self):
+        self.want.clear()
+        with self.assertRaisesRegex(self.look.Enough, 'does not want'):
+            self.look.main()
+        for name, value in (('FORGE_SIMULATOR', 'booted; ls'), ('FORGE_PORT', '80/../x'), ('FORGE_APP', '/nothing.app')):
+            with self.subTest(name), patch.dict('os.environ', {name: value}), self.assertRaisesRegex(self.look.Enough, 'not there'):
+                self.look.main()
+        self.assertEqual(self.ran, [])
+
+    def test_whatever_forge_says_it_starts_nothing_else(self):
+        for said in ({'key': '"; ls'}, {'key': 5}, {}):
+            with self.subTest(said), patch.object(self.phones, 'hello', lambda paper: said.get('key')), self.assertRaises((self.look.Enough, TypeError)):
+                self.look.main()
+        self.assertEqual(self.ran, [])
 
 
 class Paper(unittest.TestCase):
