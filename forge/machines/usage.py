@@ -36,3 +36,12 @@ def read(group):
                    table(group / 'cpu.stat')['usage_usec'] / 1e6, number(group / 'pids.current'))
     except (OSError, KeyError, ValueError):
         return None
+
+
+STARVED = .35            # of the processors it wants: with less, an app can take a minute to start, and its test fails for nothing
+
+
+def starved(load, processors):
+    """Did a test get too little of the processors for a failure to count? `load` is the system's one minute average, the highest during the test,
+    measured on the machine itself: a Linux VM does not see what else runs on its Mac."""
+    return load * STARVED > processors

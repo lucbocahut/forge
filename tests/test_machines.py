@@ -167,6 +167,10 @@ class Facts(unittest.TestCase):
         self.assertEqual(says(529), ('limit', 60))
         self.assertIsNone(models.learn(400))
 
+    def test_a_failure_on_an_overloaded_machine_does_not_count(self):
+        self.assertTrue(usage.starved(300, 10))
+        self.assertFalse(usage.starved(20, 10))
+
     def test_only_named_and_unused_work_is_removed(self):
         for w in 'w1', 'w2', 'w3', 'other':
             (self.dir / w).mkdir()
