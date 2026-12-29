@@ -1,0 +1,224 @@
+"""The screens' server: what the picture says, what the person may ask, and how a page stays in touch."""
+from http.client import HTTPConnection
+from pathlib import Path
+import json
+import re
+import tempfile
+import threading
+import unittest
+
+from forge.engine import Store
+from forge.web.picture import Picture, take
+from forge.web.server import FILES, PAGE, Live, Server, fact
+from forge.web.simulate import OPENS, Shop, Simulation, essence
+
+
+class Pictures(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.shop = Shop(7)
+        cls.shop.run(OPENS)
+        cls.now = take(cls.shop.db)
+
+    def test_one_picture_holds_together(self):
+        p = self.now
+        jobs, agents = {j['id']: j for j in p['jobs']}, {a['id']: a for a in p['agents']}
+        self.assertEqual(len(jobs), len(p['jobs']))
+        for j in p['jobs']:
+            self.assertTrue(j['line'] and j['title'] and j['steps'], j)
+            self.assertEqual(sum(s['state'] in ('Now', 'You', 'Stopped') for s in j['steps']), 1, j)
+            for a in j['on']:
+                self.assertEqual(agents[a]['job'], j['id'])
+        for a in p['agents']:
+            self.assertTrue(set(a['queue']) <= set(jobs))
+        self.assertEqual(p['mac']['used'], sum(a['memory'] for a in p['agents'] if a['booked']))
+        self.assertGreater(len(p['shipped']), 0)
+
+    def test_yellow_means_only_that_the_person_is_needed(self):
+        asked = {q['job'] for q in self.now['questions']}
+        self.assertTrue(asked)
+        for j in self.now['jobs']:
+            self.assertEqual(bool(j['ask']), j['id'] in asked, j)
+            self.assertFalse(j['ask'] and j['working'], j)
+
+    def test_looking_changes_nothing(self):
+        before = '\n'.join(self.shop.db.db.iterdump())
+        take(self.shop.db)
+        self.assertEqual(before, '\n'.join(self.shop.db.db.iterdump()))
+
+    def test_reasons_for_waiting_are_plain_words(self):
+        view = object.__new__(Picture)
+        view.agents, view.machines, view.shift = {7: {'name': 'Cleo'}}, {1: {'name': 'mac', 'xcode': True, 'inside': None}, 2: {'name': 'linux', 'xcode': False, 'inside': 1}}, 0
+        for why, until, words in (('xcode on mac is in use', None, 'Waits for Xcode'), ('7 needs 6 GB, and 3.5 GB is free on linux', None, 'Waits for memory'), ('7 is at work', None, ''), ('Cleo is at work', None, ''),
+                                  ('mac is off', None, 'Waits: the Mac is off'), ('claude needs a person to sign in', None, 'Waits: Claude needs you to sign in'), ('codex is used up for now', None, 'Waits: Codex is used up'),
+                                  ('the disk of linux is full', None, 'Waits: the disk of the Linux part of the Mac is full'), ('nobody can do this', None, 'Waits: nobody can do this')):
+            view.why = {1: {'why': why, 'until': until}}
+            self.assertEqual(view.waits({'id': 1}), words)
+        view.why = {}
+        self.assertEqual(view.waits({'id': 1}), '')
+
+
+class People(unittest.TestCase):
+    def test_only_known_orders_reach_the_engine(self):
+        self.assertEqual(fact({'do': 'answer', 'question': 3, 'choice': 0}), {'kind': 'answer', 'question': 3, 'choice': 0})
+        self.assertEqual(fact({'do': 'answer', 'question': 3, 'text': ' Half a day '}), {'kind': 'answer', 'question': 3, 'text': 'Half a day'})
+        self.assertEqual(fact({'do': 'switch', 'on': False}), {'kind': 'switch', 'state': 'stopped'})
+        self.assertEqual(fact({'do': 'switch', 'project': 'atlas', 'on': True}), {'kind': 'switch', 'project': 'atlas', 'state': 'on'})
+        self.assertEqual(fact({'do': 'give', 'work': 4, 'agent': 'Dash'}), {'kind': 'give', 'work': 4, 'agent': 'Dash'})
+        for wrong in ({'do': 'done', 'fence': 's1'}, {'do': 'answer', 'question': '3', 'choice': 0}, {'do': 'answer', 'question': 3, 'choice': True}, {'do': 'answer', 'question': 3, 'text': ' '},
+                      {'do': 'answer', 'question': 3, 'text': 'x' * 5000}, {'do': 'switch', 'on': 'no'}, {'do': 'give', 'work': 1}):
+            with self.assertRaises((ValueError, KeyError)):
+                fact(wrong)
+
+    def test_answers_and_orders_change_the_shop_at_once(self):
+        shop = Shop(7)
+        shop.run(OPENS)
+        first, second = take(shop.db)['questions'][:2]
+        self.assertEqual(shop.tell_now(fact({'do': 'answer', 'question': first['id'], 'choice': first['advice']})), 'taken')
+        self.assertEqual(shop.tell_now(fact({'do': 'answer', 'question': second['id'], 'text': 'Keep them for a month'})), 'taken')
+        p = take(shop.db)
+        self.assertEqual([q for q in p['questions'] if q['id'] in (first['id'], second['id'])], [])
+        self.assertEqual(shop.tell_now(fact({'do': 'answer', 'question': first['id'], 'choice': 0})), 'known')
+        for on, word in ((False, 'stopped'), (True, 'on')):
+            shop.tell_now(fact({'do': 'switch', 'project': 'atlas', 'on': on}))
+            self.assertEqual(next(x['state'] for x in take(shop.db)['projects'] if x['send'] == 'atlas'), word)
+        shop.tell_now(fact({'do': 'switch', 'on': False}))
+        self.assertFalse(take(shop.db)['running'])
+
+    def test_a_resting_builder_gets_the_job_the_person_gives(self):
+        shop = Shop(7)
+        for t in range(480, 1440, 5):
+            shop.run(t)
+            free = [a for a in take(shop.db)['agents'] if a['gives']]
+            if free:
+                break
+        name, job = free[0]['name'], free[0]['gives'][0]
+        self.assertFalse(free[0]['busy'])
+        self.assertEqual(shop.tell_now(fact({'do': 'give', 'work': int(job[1:]), 'agent': name})), 'taken')
+        self.assertEqual(tuple(shop.db.row('SELECT a.name, w.wish_by FROM work w JOIN agent a ON a.id = w.wish WHERE w.id = ?', int(job[1:]))), (name, 'person'))
+        self.assertEqual(shop.tell_now(fact({'do': 'give', 'work': 9999, 'agent': name})), 'gone')
+
+    def test_a_whole_day_with_every_screen(self):
+        """Look every ten minutes, answer some questions late and others never: the picture always holds."""
+        shop, lines = Shop(3), set()
+        for t in range(480, 1800, 10):
+            shop.run(t)
+            p = take(shop.db)
+            lines |= {j['line'] for j in p['jobs']}
+            json.dumps(p)
+            if t % 120 == 0 and p['questions']:
+                q = p['questions'][0]
+                shop.tell_now({'kind': 'answer', 'question': q['id'], 'choice': q['advice'] or 0})
+        self.assertEqual(shop.bad, [])
+        self.assertFalse([x for x in lines if not x or 'None' in x])
+
+
+class Wire(unittest.TestCase):
+    def setUp(self):
+        self.start(Simulation(7, opens=500, playing=False))
+
+    def start(self, host):
+        self.host, self.server = host, Server(host)
+        host.start()
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.stop, self.server, host)
+
+    @staticmethod
+    def stop(server, host):
+        host.stop()
+        server.shutdown()
+        server.server_close()
+        host.join(10)
+
+    def ask(self, method, path, body=None, **headers):
+        c = HTTPConnection('127.0.0.1', self.server.server_port, timeout=30)
+        self.addCleanup(c.close)
+        c.request(method, path, body, headers)
+        return c.getresponse()
+
+    def act(self, ask, **more):
+        return self.ask('POST', '/act', json.dumps(ask), **{'Content-Type': 'application/json', 'Origin': f'http://127.0.0.1:{self.server.server_port}', **more})
+
+    def picture(self, stream):
+        while True:
+            line = stream.readline()
+            if line.startswith(b'data: '):
+                return json.loads(line[6:])
+
+    def test_a_page_opened_halfway_gets_everything_and_then_what_changes(self):
+        one, two = self.ask('GET', '/events'), self.ask('GET', '/events')
+        first = self.picture(one)
+        self.assertEqual(first, self.picture(two))
+        self.assertEqual(json.load(self.act({'do': 'step'})), {'result': 'taken'})
+        then = self.picture(one)
+        self.assertNotEqual(essence(first), essence(then))
+        self.assertEqual(then, self.picture(two))
+        self.assertEqual(self.picture(self.ask('GET', '/events')), then)      # a third page, or the same one after a lost connection
+
+    def test_a_restart_is_visible(self):
+        first = self.picture(self.ask('GET', '/events'))
+        self.start(Simulation(7, opens=500, playing=False))
+        self.assertNotEqual(first['run'], self.picture(self.ask('GET', '/events'))['run'])
+
+    def test_play_moves_the_clock_and_pause_holds_it(self):
+        stream = self.ask('GET', '/events')
+        first = self.picture(stream)
+        self.act({'do': 'play', 'on': True})
+        self.act({'do': 'speed'})
+        while self.picture(stream)['time'] == first['time']:
+            pass
+        self.act({'do': 'play', 'on': False})
+        now = self.picture(self.ask('GET', '/events'))
+        self.assertEqual(now['sim'], {'playing': False, 'speed': 4})
+        self.host.tick()
+        self.assertEqual(now, self.picture(self.ask('GET', '/events')))
+
+    def test_only_its_own_page_may_ask(self):
+        self.assertEqual(self.ask('GET', '/', Host='evil.example').status, 403)
+        self.assertEqual(self.act({'do': 'step'}, Origin='https://evil.example').status, 403)
+        self.assertEqual(self.act({'do': 'step'}, **{'Content-Type': 'text/plain'}).status, 403)
+        self.assertEqual(self.ask('POST', '/act', '{"do":"step"}', **{'Content-Type': 'application/json'}).status, 403)
+        self.assertEqual(self.act({'do': 'done', 'fence': 's1'}).status, 400)
+        self.assertEqual(self.act([]).status, 400)
+        self.assertEqual(self.ask('GET', '/../server.py').status, 404)
+        self.assertEqual(self.server.server_address[0], '127.0.0.1')
+
+    def test_the_page_brings_everything_itself(self):
+        for path in FILES:
+            r = self.ask('GET', path)
+            self.assertEqual(r.status, 200, path)
+            self.assertIn("default-src 'none'", r.headers['Content-Security-Policy'])
+        for f in PAGE.iterdir():
+            if f.suffix in ('.html', '.css', '.js'):
+                self.assertFalse(re.search(r'https?://(?!www\.w3\.org/2000/svg)', f.read_text()), f)
+
+
+class Real(unittest.TestCase):
+    def test_the_same_screens_show_a_store_on_disk(self):
+        """Another process writes the store; the screens see it, and what the person does is an engine event."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, 'work')
+            shop = Shop(7, path=str(path))
+            shop.run(OPENS)
+            host = Live(path)
+            host.open()
+            host.publish()
+            seen = json.loads(host.text)
+            self.assertIsNone(seen['sim'])
+            self.assertEqual(essence(seen), essence(take(shop.db)))
+            q = seen['questions'][0]
+            self.assertEqual(host.do({'do': 'answer', 'question': q['id'], 'choice': q['advice']}), 'taken')
+            self.assertNotIn(q['id'], [x['id'] for x in take(shop.db)['questions']])
+            host.tick()
+            n = host.number
+            shop.db.write("UPDATE project SET state = 'stopped' WHERE name = 'atlas'")
+            host.tick()
+            self.assertGreater(host.number, n)
+            host.db.db.close()
+            shop.db.db.close()
+        with self.assertRaises(FileNotFoundError):
+            Live(path)
+
+
+if __name__ == '__main__':
+    unittest.main()

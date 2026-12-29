@@ -1,7 +1,7 @@
 # Documentation
 
 Forge is being rebuilt; see the [README](../README.md) for what works now.
-Two pages describe new parts: [the engine](engine.md) and [the connection to GitHub](github.md).
+Three pages describe new parts: [the engine](engine.md), [the connection to GitHub](github.md) and [the Mac check](mac.md).
 
 All others describe the old server. They stay only while its code is still on
 `main`. The complete old version, with all its documentation, is on the

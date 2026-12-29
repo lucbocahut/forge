@@ -9,11 +9,8 @@ description = "Turns GitHub issues into reviewed changes. Being rebuilt."
 requires-python = ">=3.10"
 
 [tool.setuptools.packages.find]
-include = ["forge_client", "forge_client.*", "forge", "forge.*"]
+include = ["forge", "forge.*"]
 
 [tool.setuptools.package-data]
-forge = ["harnesses/*/manifest.json", "templates/*.toml"]
 "forge.box" = ["inside/*", "host/*"]
-"forge.core" = ["schema/*.sql"]
 "forge.engine" = ["schema.sql"]
-"forge.store" = ["schema/*.sql", "sqlite.json"]

@@ -22,6 +22,7 @@ for id, fact in p.facts():
 |---|---|---|
 | `publish` | One commit from an agent's result, on `forge/work-<work>`, with a pull request | `published`: `head`, `pull`, changed `files` |
 | `merge` | Merges `head`, if the main branch still ends at `tip` | `effect`, with the new `tip`, and `on`: what it was really merged onto |
+| `again` | Closes the pull request of `work` at `head` and opens it again, so that GitHub builds the same commit once more | `effect` |
 | `issue`, `close` | A new issue; closes one that did not change since | `effect` |
 | `comment` | A comment | `commented` |
 | `sync` | Reads everything that was missed | `effect`, after the facts themselves |
@@ -42,6 +43,7 @@ Every job is saved first, starts from the top each time, and looks before each s
 - GitHub allows one open pull request for a branch, and merges it once, only at the named commit.
 - An issue or comment carries a hidden mark. After a lost answer it is looked for during two minutes before it is written again.
 - Closing counts how often Forge closed the issue before, so one that a person opened again stays open.
+- `again` notes each half before it does it. After a crash the pull request always ends open.
 
 One gap is left: GitHub cannot be told which main branch to merge onto. It is read right before, and `on` in the answer says what it was.
 

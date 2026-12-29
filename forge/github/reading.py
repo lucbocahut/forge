@@ -241,7 +241,7 @@ class Reading:
     def on_branch(self, now, b):
         """Is it still ours, is it merged, and what do the public checks say?"""
         s = self.store
-        if s.value("SELECT 1 FROM job WHERE state = 'open' AND kind IN ('publish', 'merge') AND json_extract(data, '$.work') = ?", b['work']):
+        if s.value("SELECT 1 FROM job WHERE state = 'open' AND kind IN ('publish', 'merge', 'again') AND json_extract(data, '$.work') = ?", b['work']):
             return                                                  # it is being changed right now
         pull = self.api('GET', f'/pulls/{b["pull"]}') if b['pull'] else {'state': 'open'}
         if pull.get('merged') or pull['state'] != 'open':
