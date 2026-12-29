@@ -339,6 +339,36 @@ def _(w):
     return lambda: say(not_sent_back=built(w) != 2, no_reason=not count(w, "verdict WHERE name = 'mac' AND NOT passed AND finding <> ''"))
 
 
+@scenario('The Mac build fails while other checks run')
+def _(w):
+    w.at(8 * H, lambda: w.issue('pocket', 20, fail=0, first='mac', checks=['tryout', 'privacy', 'security', 'simulator']))
+    late = []
+
+    def look():
+        b = next(iter(w.builds.values()), None)
+        if b and w.now >= b[0]['end'] + 5:
+            late.append(w.db.value('SELECT count(*) FROM session WHERE task = ? AND started_at > ?', 'build', w.clock() - 300) or w.db.value("SELECT stage FROM stage WHERE work = 1"))
+        else:
+            w.at(w.now + 1, look)
+    w.at(8 * H, look)
+    reason = lambda: w.db.value("SELECT json_extract(failed, '$.mac') FROM public WHERE state = 'failed'")
+    return lambda: say(read_late=late[0] not in (1, 'workshop') and late, no_reason=not reason(), check_went_on=count(w, "session WHERE task = 'check' AND ending = 'dropped'") != 1, builds=built(w) != 2, asked_something=asked(w))
+
+
+@scenario('Nobody can do an extra check')
+def _(w):
+    w.at(8 * H, lambda: w.issue('pocket', 20, fail=0, checks=['simulator'], cannot='simulator'))
+    w.at(8 * H + 50, lambda: w.push('pocket'))                 # so that it is needed again on a newer commit
+    return lambda: say(manager_not_told_once=count(w, "event WHERE kind = 'cannot'") != 1, asked_too_often=w.db.value("SELECT max(n) FROM (SELECT count(*) AS n FROM session WHERE about = 'simulator' GROUP BY head)") != 1,
+                       not_marked=not count(w, "verdict WHERE name = 'simulator' AND passed AND NOT counts AND finding <> ''"), built_again=built(w) != 1, asked_something=asked(w))
+
+
+@scenario('Nobody can do a check that the project always wants', 4)
+def _(w):
+    w.at(8 * H, lambda: w.issue('atlas', 20, fail=0, cannot='code'))
+    return lambda: say(not_told=not count(w, "event WHERE kind = 'cannot'"), left_out=count(w, 'verdict WHERE passed AND NOT counts'), not_asked=not asked(w, 'stuck'), shipped=w.merged)
+
+
 @scenario('The Mac fails once, not the code')
 def _(w):
     w.mac_silent = 1
@@ -460,7 +490,9 @@ def _(w):
 def _(w):
     day(w, 18, 8 * H, 20)
     w.at(10 * H, w.model_away, 'claude')
-    return lambda: say(asked_more_than_once=len(asked(w, 'signed out')) > 2, blamed_the_work=asked(w, 'stuck'))
+    # The person may say "not now". Then it asks again, but a day later and never twice at a time.
+    soon = lambda: w.db.value('''SELECT 1 FROM question a JOIN question b ON b.id > a.id AND b.cause = a.cause WHERE a.kind = 'signed out' AND (a.ended_at IS NULL OR b.asked_at < a.ended_at + 86400)''')
+    return lambda: say(not_asked=not count(w, "question WHERE kind = 'signed out'"), asked_again_too_soon=soon(), blamed_the_work=asked(w, 'stuck'))
 
 
 @scenario('Claude is signed out and comes back by itself')
