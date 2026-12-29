@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request
 
 from ..github.wire import Away, No
+from ..machines.usage import starved
 from . import log as logs
 
 WORKFLOW = '.github/workflows/mac.yml'
@@ -28,9 +29,10 @@ WHY = {
     'not run': 'GitHub finished without running the Mac build.',
     'stopped': 'The Mac build was stopped before it finished.',
     'setup': 'The Mac could not prepare or run the build.',
+    'busy': 'The Mac was too busy while the tests ran, so a failed test says nothing.',
     'silent': 'The app or its tests did not start or answer in time. The Mac may be too busy.',
 }
-REPEAT = {'not run', 'stopped', 'setup', 'silent'}        # the others do not get better by building again
+REPEAT = {'not run', 'stopped', 'setup', 'silent', 'busy'}        # the others do not get better by building again
 
 
 def look(project, now, head, base, since, runner):
@@ -60,6 +62,8 @@ def judge(now, head, run, jobs, *, since, runner, trusted, used, builds=1, log=N
         return dict(kind='mac', head=head, state=state, url=run and run['html_url'], builds=builds, **more)
 
     def failed(findings, sure):
+        if len(findings) > logs.FINDINGS:
+            findings = [*findings[:logs.FINDINGS - 1], logs.Finding('', None, f'And {len(findings) - logs.FINDINGS + 1} more errors.')]
         shot = next((a['id'] for a in artifacts if run and a['name'] == f'{ARTIFACT}-{run["run_attempt"]}' and not a['expired']), None)
         words = '\n'.join(map(str, findings))[:WORDS - 200] + (f'\nScreenshot and test summary: {run["html_url"]}/artifacts/{shot}' if shot else '')
         return answer('failed', finding=words, findings=[dict(file=f.file, line=f.line, problem=f.problem) for f in findings], sure=sure)
@@ -69,6 +73,8 @@ def judge(now, head, run, jobs, *, since, runner, trusted, used, builds=1, log=N
         why = WHY[what]
         if what == 'silent' and not again:
             why = f'The app or its tests did not start or answer, in {builds} builds. The Mac is too busy, or the app hangs or stops while it starts.'
+        if what == 'busy' and not again:
+            why = f'The Mac is too busy. Up to {seen_load[0]:.0f} programs wanted one of its {seen_load[1]} processors, and tests failed. This was build {builds} of the same commit.'
         return answer('machine', what=what, why=why, again=again, sure=sure, seen=[str(f) for f in seen])
 
     # A pull request runs its own copy of the workflow. A changed copy proves nothing.
@@ -101,10 +107,15 @@ def judge(now, head, run, jobs, *, since, runner, trusted, used, builds=1, log=N
         return machine('stopped' if job['conclusion'] == 'cancelled' else 'setup')
 
     seen = logs.read(log)
-    if seen.code:                                         # next to a real failure, what the machine did is only noise
-        return failed(seen.code, 'certain')
+    seen_load = seen.load
+    busy = bool(seen_load and starved(*seen_load))
+    real = seen.code if busy else seen.code + seen.tests
+    if real:                                              # next to a real failure, what the machine did is only noise
+        return failed(real, 'certain')
     if seen.broken:
         return machine('setup')
+    if busy and (seen.tests or seen.gone or seen.silent or built == 'timed_out'):
+        return machine('busy', 'likely', seen.tests + seen.gone + seen.silent)
     if seen.gone:
         return failed(seen.gone, 'likely') if builds >= BUILDS else machine('silent', 'unclear', seen.gone)
     if seen.silent or built == 'timed_out':

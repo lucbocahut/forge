@@ -16,6 +16,10 @@ FAILED = re.compile(r"Test [Cc]ase '(?P<test>[^']+)' failed")
 GENERAL = re.compile(r'^(?:ld|clang|xcodebuild|error): (?:error: )?(?P<problem>.+)$')
 CRASH = re.compile(r"(?P<problem>.*(?:\bcrashed\b|has since exited|Terminating app due to uncaught exception|^Forge crash report: ).*)")
 
+# A test that failed: `-[Suite test] : words`, or one that only gave its name.
+TEST = re.compile(r'^-\[|^Failing test: |recorded an issue')
+LOAD = re.compile(r'^Forge load: (\d{1,6}(?:\.\d+)?) of (\d{1,4})$')
+
 # The app was asked to start, or to answer, and nothing came. A busy Mac does this. So can an app that hangs.
 SILENT = re.compile(r'does not have a process ID|Failed to launch|[Tt]imed out (?:while|waiting)|failed to initialize for UI testing'
                     r'|test runner (?:hung|timed out)|exceeded execution time allowance|has timed out after', re.I)
@@ -48,11 +52,13 @@ class Finding:
 
 @dataclass(frozen=True)
 class Read:
-    code: tuple = ()      # wrong in the code or a test
+    code: tuple = ()      # wrong in the code: it does not build, or it crashed
+    tests: tuple = ()     # a test that says no
     gone: tuple = ()      # the app ran and disappeared
     silent: tuple = ()    # the app or the tests did not start or answer
     broken: bool = False  # the machine says itself that it could not
     tail: str = ''
+    load: tuple | None = None   # the most programs that wanted a processor, and how many processors there are
 
 
 def clean(log):
@@ -66,9 +72,9 @@ def clean(log):
 def read(log):
     text = clean(log)
     lines = [line.strip() for line in text.split('\n')]
-    # After the first of GitHub's own marks it only cleans up. What a workflow adds there about crashes still counts.
+    # After the first of GitHub's own marks the build is over. There the workflow says what the Mac saw meanwhile.
     end = next((i for i, line in enumerate(lines) if line.startswith('##[error]')), len(lines))
-    found, general, failed = {}, {}, {}
+    found, general, failed, load = {}, {}, {}, None
 
     def add(to, file, line, problem):
         one = Finding(file[:300], int(line[:9]) if line else None, problem.strip()[:PROBLEM])
@@ -78,8 +84,10 @@ def read(log):
         if i > end:
             if line.startswith('Forge crash report: '):
                 add(found, '', None, line)
+            elif match := LOAD.match(line):
+                load = max(load or (0, 0), (float(match[1]), int(match[2])))
         elif match := SWIFT_TEST.search(line):
-            add(found, match['file'], match['line'], match['test'] + ': ' + match['problem'])
+            add(found, match['file'], match['line'], match['test'] + ' recorded an issue: ' + match['problem'])
         elif match := ERROR.match(line):
             add(found, match['file'], match['line'], match['problem'])
         elif match := FAILED.search(line):
@@ -94,14 +102,13 @@ def read(log):
     for test in failed:
         if test not in said:
             add(found, '', None, 'Failing test: ' + test)
-    code, gone, silent = [], [], []
+    code, tests, gone, silent = [], [], [], []
     for one in found.values():
-        kind = code if CRASH.match(one.problem) or ASSERTED.search(one.problem) else gone if GONE.search(one.problem) else silent if SILENT.search(one.problem) else code
+        says = one.problem
+        kind = code if CRASH.match(says) else tests if ASSERTED.search(says) else gone if GONE.search(says) else silent if SILENT.search(says) else tests if TEST.search(says) else code
         kind.append(one)
     broken = bool(BROKEN.search(text))
-    if not (code or gone or silent or broken):
+    if not (code or tests or gone or silent or broken):
         code = list(general.values())
-    if len(code) > FINDINGS:
-        code = code[:FINDINGS - 1] + [Finding('', None, f'And {len(code) - FINDINGS + 1} more errors.')]
     tail = '\n'.join([line for line in text.split('\n')[:end] if line.strip()][-TAIL_LINES:])[-TAIL:]
-    return Read(tuple(code), tuple(gone), tuple(silent), broken, tail)
+    return Read(tuple(code), tuple(tests), tuple(gone), tuple(silent), broken, tail, load)
