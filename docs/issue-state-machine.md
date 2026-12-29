@@ -87,4 +87,4 @@ flowchart TD
 
 Reopening removes the old completion from the current status. It does not silently reuse an obsolete approval or merge result; an untracked reopened issue returns to Backlog until admitted.
 
-Next: [Talking to a worker](issue-conversations.md) or [Workers, accounts and merging](factory-runtime.md). The [status reference](operator-status.md) describes the API fields and the [store design](store-foundation.md) describes lifecycle records.
+Next: Talking to a worker or [Workers, accounts and merging](factory-runtime.md). The status reference describes the API fields and the store design describes lifecycle records.

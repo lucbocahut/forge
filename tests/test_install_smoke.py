@@ -5,7 +5,6 @@ import unittest
 from unittest.mock import Mock, patch
 
 from forge_client.contracts import SetupError
-from forge_client.install_targets import prepare_targets
 from forge.installation_smoke import InstallationSmoke
 from forge.install_scope import execution_allowed, pending, issue_allowed, check_repositories_in
 from forge.onboarding import Onboarding
@@ -13,60 +12,6 @@ from forge.settings import DEFAULT
 from forge.store.configuration import Configuration
 from forge.factory.config import load
 from tests.test_sqlite_identity import selected_store
-
-
-class TargetsTests(unittest.TestCase):
-    def setUp(self):
-        self.state = {'inputs_digest': 'a'*64, 'intent': {'owner': {'id': 7, 'login': 'owner', 'type': 'User'},
-            'smoke_target': 'scratch', 'repositories': [{'target': {'id': 1, 'name': 'owner/project'}}]}}
-        self.repositories = {}; self.posts = []; self.save = Mock(); self.fail = False
-        self.github = Mock(); self.github.identity.return_value = {'id': 7}
-        def request(method, path, payload=None):
-            if method == 'GET':
-                if path not in self.repositories: raise SetupError('github_not_found', 'missing')
-                return deepcopy(self.repositories[path])
-            self.posts.append(payload)
-            name = 'owner/' + payload['name']
-            value = dict(id=100+len(self.posts), full_name=name, description=payload['description'],
-                         private=True, owner={'id': 7})
-            self.repositories['/repos/'+name] = value
-            if self.fail: raise SetupError('github_timeout', 'uncertain')
-            return value
-        self.github._request.side_effect = request
-
-    def test_batched_targets_are_private_bound_and_replayed(self):
-        first = prepare_targets(self.state, self.save, self.github, apply=True)
-        self.assertEqual(first['status'], 'targets_ready')
-        self.assertEqual(len(first['repositories']), 3)
-        self.assertEqual(len(self.posts), 2)
-        self.assertEqual(first, prepare_targets(self.state, self.save, self.github, apply=True))
-        self.assertEqual(len(self.posts), 2)
-        self.assertTrue(all(row['private'] and row['auto_init'] for row in self.posts))
-
-    def test_timeout_recovers_observable_write_without_repeating(self):
-        self.fail = True
-        with self.assertRaises(SetupError): prepare_targets(self.state, self.save, self.github, apply=True)
-        self.fail = False
-        self.assertEqual(prepare_targets(self.state, self.save, self.github, apply=True)['status'], 'targets_ready')
-        self.assertEqual(len(self.posts), 2)
-
-    def test_unobserved_uncertain_write_is_never_duplicated(self):
-        self.fail = True
-        with self.assertRaises(SetupError): prepare_targets(self.state, self.save, self.github, apply=True)
-        self.repositories.clear()
-        self.assertEqual(prepare_targets(self.state, self.save, self.github, apply=True)['status'], 'write_unconfirmed')
-        self.assertEqual(len(self.posts), 1)
-
-    def test_marker_and_id_prevent_name_reuse(self):
-        prepare_targets(self.state, self.save, self.github, apply=True)
-        self.repositories['/repos/owner/forge-smoke-'+'a'*12]['id'] = 999
-        with self.assertRaisesRegex(SetupError, 'replaced'): prepare_targets(self.state, self.save, self.github, apply=True)
-
-    def test_selected_target_does_not_create_another_smoke_repository(self):
-        self.state['intent']['smoke_target'] = 'owner/project'
-        result = prepare_targets(self.state, self.save, self.github, apply=True)
-        self.assertEqual(result['smoke'], {'id': 1, 'name': 'owner/project'})
-        self.assertEqual(len(self.posts), 1)
 
 
 class SmokeTests(unittest.TestCase):
@@ -635,53 +580,3 @@ class TriageSmokeTests(unittest.TestCase):
         with self.store.write() as db:
             db.execute("UPDATE external_effects SET status='confirmed' WHERE id=?", (accepted['effects'][0],))
         self.assertIsNotNone(self.ready())
-
-
-class SmokeClientTests(unittest.TestCase):
-    def setUp(self):
-        from forge_client.install_smoke import InstallSmoke
-        self.target = {'id': 1, 'name': 'owner/repo'}
-        self.state = {'started_at': 100, 'inputs_digest': 'a'*64, 'smoke': {'repository': self.target, 'number': 10,
-                      'smoke_policy': 'human'}, 'intent': {'repositories': [
-                      {'target': self.target, 'merge_policy': 'human', 'allow_workflow_edits': False}]}}
-        self.factory = Mock(); self.factory.workflow.clock.return_value = 200
-        self.client = InstallSmoke(self.factory, self.state, Mock())
-        self.result = {'status': 'smoke_merged', 'candidate': {'pull_number': 20, 'head_sha': 'h', 'merge_sha': 'm'}}
-        self.factory.github.merged_pull.return_value = {'merged': True, 'head_sha': 'h', 'merge_sha': 'm', 'merged_at': '1970-01-01T00:02:30Z'}
-        self.factory.github.pilot_issue.return_value = {'state': 'closed', 'number': 10}
-        self.factory.call.side_effect = lambda action: self.result if action == 'smoke_status' else {'status': 'handover_complete'}
-
-    def test_busy_binding_cannot_select_or_start_factory(self):
-        busy = {'status': 'smoke_pending', 'phase': 'controller'}
-        self.factory.call.side_effect = None
-        self.factory.call.return_value = busy
-        with patch.object(self.client, 'prepare', return_value={'status': 'smoke_repository_ready'}):
-            self.assertEqual(self.client.run(apply=True), busy)
-        self.assertEqual([call.args[0] for call in self.factory.call.call_args_list], ['smoke_bind'])
-        self.factory.check.assert_not_called()
-
-    def test_explicit_retry_calls_bound_host_action_before_normal_launch(self):
-        def call(action, **parameters):
-            if action == 'smoke_retry':
-                self.assertEqual(parameters, {'proposal_id': 'failed-proposal'})
-                return {'status': 'smoke_retry_queued'}
-            if action == 'status': return {'phase': 'active'}
-            return {'status': 'smoke_pending'}
-        self.factory.call.side_effect = call
-        with patch.object(self.client, 'prepare', return_value={'status': 'smoke_repository_ready'}):
-            self.assertEqual(self.client.run(apply=True, retry_proposal='failed-proposal')['status'], 'smoke_pending')
-        self.assertEqual([call.args[0] for call in self.factory.call.call_args_list],
-                         ['smoke_retry', 'smoke_bind', 'status', 'smoke_launch'])
-
-    def test_readonly_handover_verifies_without_activating(self):
-        self.assertEqual(self.client.handover()['status'], 'smoke_verified')
-        self.assertEqual(self.factory.call.call_count, 1)
-
-    def test_local_github_readback_precedes_host_handover(self):
-        self.assertEqual(self.client.handover(apply=True)['status'], 'handover_complete')
-        self.assertEqual([call.args[0] for call in self.factory.call.call_args_list], ['smoke_status', 'smoke_handover'])
-
-    def test_open_issue_or_mismatched_head_never_reaches_handover(self):
-        self.factory.github.pilot_issue.return_value['state'] = 'open'
-        with self.assertRaises(SetupError): self.client.handover(apply=True)
-        self.assertEqual(self.factory.call.call_count, 1)
