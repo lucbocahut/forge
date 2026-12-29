@@ -31,4 +31,5 @@ It is no longer developed.
   come out as files. Only `forge/github`, outside the container, writes to GitHub.
 - **Agents do get the login of their model.** The model program's own sandbox hides it
   from the commands it runs. An allowed service can still receive what an agent sends.
-- **The screens** are made for the person at this computer, not for a network.
+- **The screens** listen on the server itself only. A phone reaches them through something private in front, and
+  only after it was signed in with a link made on the server.

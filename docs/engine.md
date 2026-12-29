@@ -1,6 +1,6 @@
 # The engine
 
-`forge/engine` decides what happens next in Forge. It is tested on its own and with the simulation; no installed Forge uses it yet.
+`forge/engine` decides what happens next in Forge. It is tested on its own and with the simulation; `forge/service` runs it.
 
 - `schema.sql`: the facts, the views that follow from them (stage of work, place of an agent, room on a machine, inbox), and guards that refuse what may never happen.
 - `reports.py`: `Engine.report(now, fact)` takes in one fact from the world. It may come late, twice or in the wrong order.

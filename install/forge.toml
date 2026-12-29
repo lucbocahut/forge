@@ -1,0 +1,34 @@
+# The settings of Forge. docs/service.md explains each of them. After a change: sudo systemctl restart forge
+root = "/var/lib/forge"
+agents = "agents"                      # one file for each agent, in this folder
+
+[machine]
+name = "server"
+keep = 4                               # GB that agents never get
+tests = 2                              # test runs at a time
+profile = "forge-box"
+filter = "/opt/forge/seccomp.json"
+
+[screens]
+port = 8790                            # on 127.0.0.1 only
+# address = "https://forge.example.ts.net"    # the private address in front of it, if you set one up
+
+[logins]                               # saved with: forge login claude < file
+claude = "/var/lib/forge/logins/claude/login.json"
+codex = "/var/lib/forge/logins/codex/login.json"
+
+[release]
+as = ["sudo", "-n", "-u", "forge-release", "--"]
+
+# [github]
+# app = 12345
+# key = "/etc/forge/github-app.pem"
+# me = "your-app[bot]"
+
+# A project is off until: forge on owner/name
+# [projects."owner/name"]
+# people = ["your-github-name"]        # only their issues and comments count
+# about = "A web shop for bicycle parts."
+# test = "npm ci && npm test"
+# needs = ["web"]
+# checks = ["code"]
