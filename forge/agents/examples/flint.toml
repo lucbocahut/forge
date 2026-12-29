@@ -3,4 +3,4 @@ kind = "inspector"
 looks_at = "security"
 model = "codex"
 needs = ["web", "security"]
-memory = 4
+memory = 2

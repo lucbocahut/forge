@@ -2,4 +2,4 @@ name = "hoot"
 kind = "inspector"
 looks_at = "logs"
 model = "claude/haiku"
-memory = 1
+memory = 2

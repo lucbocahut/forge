@@ -2,4 +2,4 @@ name = "cleo"
 kind = "builder"
 model = "codex"
 needs = ["web", "browser"]
-memory = 6
+memory = 4

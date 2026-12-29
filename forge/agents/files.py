@@ -6,16 +6,17 @@ import tomllib
 
 # What each kind may have at most, and what it gets when the file says nothing. A file can only make it narrower.
 # An inspector also says what it looks at. (code, network, memory in GB, minutes)
+# The memory is provisional, from the first measurements in the lab.
 KINDS = {
     'builder': ('write', 'packages', 6, 45),
     'deployer': ('read', 'packages', 4, 45),
     'manager': ('read', 'none', 2, 10),
 }
 LOOKS_AT = {
-    'code': ('read', 'none', 3, 20),
-    'use': ('read', 'packages', 4, 20),
-    'privacy': ('read', 'none', 3, 20),
-    'security': ('read', 'none', 3, 20),
+    'code': ('read', 'none', 2, 20),
+    'use': ('read', 'packages', 3, 20),
+    'privacy': ('read', 'none', 2, 20),
+    'security': ('read', 'none', 2, 20),
     'logs': ('none', 'none', 2, 10),
 }
 CODE = ('none', 'read', 'write')

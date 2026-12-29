@@ -3,3 +3,4 @@ kind = "builder"
 model = "claude"
 needs = ["iphone"]
 alone = true
+memory = 14
