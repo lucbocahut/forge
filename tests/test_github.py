@@ -405,6 +405,16 @@ class WritingTest(Case):
         self.finish()
         self.assertEqual(self.hub.ref('forge/work-1'), theirs)
 
+    def test_the_pull_request_of_dropped_work(self):
+        drop = lambda work: self.p.want(self.now, dict(do='close', key=f'close:work:{work}', project='thing', work=work, text='Forge closes this pull request: nobody wants it. The branch stays.'))
+        ours, theirs = self.publish(), self.publish(work=2, name='b')
+        commit = self.hub.commit('forge/work-2', {'theirs.txt': 'x'})
+        drop(1), drop(2), drop(3)                                   # nothing was ever published for the third
+        self.assertEqual({f['key']: f['ok'] for f in self.finish() if f['kind'] == 'effect'}, {'close:work:1': True, 'close:work:2': False, 'close:work:3': True})
+        self.assertEqual([self.hub.pulls[f['pull']]['state'] for f in (ours, theirs)], ['closed', 'open'])
+        self.assertEqual([self.hub.ref(f'forge/work-{n}') for n in (1, 2)], [ours['head'], commit])
+        self.assertEqual([(c['number'], c['body'].splitlines()[0]) for c in self.hub.comments.values()], [(ours['pull'], 'Forge closes this pull request: nobody wants it. The branch stays.')])
+
     def test_public_checks(self):
         head = self.publish()['head']
         self.assertEqual(self.read('checks'), [])

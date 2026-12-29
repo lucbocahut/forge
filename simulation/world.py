@@ -610,6 +610,15 @@ class World:
         return {'ok': True}
 
     def do_close(self, c):
+        if c['work']:
+            pull = self.pulls.get(c['work'])
+            if not self.db.value('SELECT dropped FROM work WHERE id = ?', c['work']):
+                self.wrong('closed the pull request of work that is wanted')
+            if pull and pull['state'] == 'open' and pull['strange']:
+                return {'ok': False}
+            if pull and pull['state'] == 'open':
+                pull['state'] = 'closed'
+            return {'ok': True}
         i = self.issues[c['project']][c['number']]
         if i['open'] and i['version'] == c['version']:
             self.change(c['project'], c['number'], open=False, done=True)
@@ -778,6 +787,8 @@ class World:
                           ('effect', "SELECT count(*) FROM effect WHERE state = 'open' AND kind <> 'sync' AND made_at < (SELECT value FROM setting WHERE name = 'time') - 1800")):
             if db.value(sql):
                 out.append(f'stuck: {db.value(sql)} {name}')
+        out += [f'left open: the pull request of dropped work {w}' for w, pull in self.pulls.items()
+                if pull['state'] == 'open' and not pull['strange'] and db.value('SELECT dropped FROM work WHERE id = ?', w)]
         done = {r[0]: r[1] for r in db.all('SELECT w.id, w.merged FROM work w WHERE w.merged IS NOT NULL')}
         after_all = {w for w in self.by_person if db.value('SELECT dropped FROM work WHERE id = ?', w)}
         if set(done) != set(self.merged) - after_all:

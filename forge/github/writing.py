@@ -291,6 +291,8 @@ class Writing:
 
     def do_close(self, now, job, d, plan):
         """Close an issue, unless it changed since. If a person opens it again afterwards, it stays open."""
+        if d.get('work'):
+            return self.close_pull(now, job, d, plan)
         issue = self.fresh_issue(now, int(d['number']))
         if issue and issue['open'] and not issue['closed_by_me'] > plan.get('before', issue['closed_by_me']):
             if issue['version'] != d['version']:
@@ -301,6 +303,29 @@ class Writing:
             self.fresh_issue(now, int(d['number']))
         with self.store.together():
             self.finish(job, True)
+
+    def close_pull(self, now, job, d, plan):
+        """Close Forge's own pull request of work that nobody wants any more. What somebody else added to stays open, and so does the branch."""
+        b = self.store.row('SELECT * FROM branch WHERE work = ?', d['work'])
+        if b and b['pull'] and self.still_ours(now, b):
+            at = f'/issues/{b["pull"]}/comments'
+            self.once(now, job, plan, at, at + '?' + urlencode(dict(since=stamp(began(job)))), dict(body=self.say(d['text']) + '\n\n' + mark(job['key'])))
+            if self.still_ours(now, b) and self.api('PATCH', f'/pulls/{b["pull"]}', dict(state='closed'))['state'] != 'closed':
+                raise Later(5)
+        with self.store.together():
+            self.finish(job, True, work=d['work'])
+
+    def still_ours(self, now, b):
+        """Whether this pull request is open and holds only what Forge put there."""
+        pull = self.api('GET', f'/pulls/{b["pull"]}')
+        if pull['merged'] or pull['state'] != 'open':
+            return False
+        ours = self.own(now, b, self.ref(b['name']))
+        if ours is False:
+            raise Bad('Somebody else changed its branch, so its pull request stays open.')
+        if ours is None or pull['head']['sha'] != b['head']:       # perhaps an old answer
+            raise Later(15)
+        return True
 
     def do_sync(self, now, job, d, plan):
         self.read_all(now)
