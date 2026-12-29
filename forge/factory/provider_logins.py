@@ -6,23 +6,26 @@ import time
 
 from ..credentials import Credentials
 from ..store.runtime import writable
+from .claude_auth import problem as claude_problem
 from .codex_auth import renewable
+
+CHECKS = {'codex': renewable, 'claude': claude_problem}
 
 
 def check_logins(root, store, config, *, clock=time.time):
-    references = sorted({entry['provider_auth_file_env']
+    references = {entry['provider_auth_file_env']: entry['provider']
         for entry in config.get('provider_pool') or [config]
-        if entry.get('provider') == 'codex' and entry.get('provider_auth_file_env')})
+        if entry.get('provider') in CHECKS and entry.get('provider_auth_file_env')}
     if not references:
         return []
     credentials = Credentials(root)
     observations = []
     # A reconnect must not race a stale read followed by a new auth block.
     with credentials.locked():
-        for reference in references:
+        for reference, provider in sorted(references.items()):
             try:
                 path = credentials.environment(only=[reference]).get(reference)
-                problem = renewable(json.loads(Path(path).read_text())) if path else 'missing'
+                problem = CHECKS[provider](json.loads(Path(path).read_text())) if path else 'missing'
             except (OSError, ValueError):
                 problem = 'unreadable'
             observations.append((reference, problem))
@@ -45,16 +48,18 @@ def check_logins(root, store, config, *, clock=time.time):
                         db.execute('DELETE FROM provider_cooldowns WHERE account_ref=?', (reference,))
                     continue
                 details = {'source': 'login_check', 'problem': 'login_' + problem}
+                provider = references[reference]
                 if owned or cooldown is None or cooldown['retry_at'] <= now:
+                    since = cooldown['observed_at'] if owned else now  # When it was first seen.
                     db.execute('INSERT INTO provider_cooldowns(account_ref,provider,reason_code,retry_at,observed_at,source_job_id) '
-                        "VALUES(?,'codex','blocked_auth',?,?,NULL) ON CONFLICT(account_ref) DO UPDATE SET "
+                        "VALUES(?,?,'blocked_auth',?,?,NULL) ON CONFLICT(account_ref) DO UPDATE SET "
                         'provider=excluded.provider,reason_code=excluded.reason_code,retry_at=excluded.retry_at,'
                         'observed_at=excluded.observed_at,source_job_id=NULL',
-                        (reference, now + config['availability_retry_seconds'], now))
+                        (reference, provider, now + config['availability_retry_seconds'], since))
                     details['cooldown'] = dict(db.execute('SELECT * FROM provider_cooldowns WHERE account_ref=?',
                                                          (reference,)).fetchone())
                 db.execute('INSERT INTO provider_observations(id,provider,account_ref,readiness,reason_code,observed_at,details_json) '
-                    "VALUES(?,'codex',?,'unavailable','blocked_auth',?,?) ON CONFLICT(id) DO UPDATE SET "
+                    "VALUES(?,?,?,'unavailable','blocked_auth',?,?) ON CONFLICT(id) DO UPDATE SET "
                     'observed_at=excluded.observed_at,details_json=excluded.details_json',
-                    (identifier, reference, now, json.dumps(details, sort_keys=True)))
+                    (identifier, provider, reference, now, json.dumps(details, sort_keys=True)))
     return [{'account_ref': reference, 'reason': 'login_' + problem} for reference, problem in observations if problem]

@@ -4,10 +4,12 @@ Every start and every change of the settings begins paused. Only when this host
 proves healthy may the engine start work, and only while the settings say that
 Forge is on.
 """
+import json
 from pathlib import Path
 import time
 
 from ..credentials import Credentials
+from ..factory.claude_auth import expires_at
 from ..factory.config import load
 from ..factory.provider_logins import check_logins
 from ..factory.publisher_runtime import SigningCapabilities
@@ -18,6 +20,8 @@ from .containers import Containers
 from .engine import UNCLEAR, Engine
 from .github_effects import GitHubEffects
 from .store import required
+
+LONGEST_JOB = 3600 + 900  # Seconds. With a margin, because Claude Code renews its sign-in some minutes before it ends.
 
 
 class Supervisor:
@@ -35,6 +39,20 @@ class Supervisor:
         config = load(self.root)
         ready = config['provider_ready']
         return [e for e in config['provider_pool'] if (ready is None or e['id'] in ready) and e['id'] not in self.excluded]
+
+    def _renewing(self):
+        """Providers whose sign-in a worker may have to renew during its job. That works once, so only one worker may hold it."""
+        config, found = load(self.root), set()
+        until = self.clock() + LONGEST_JOB
+        for entry in config['provider_pool']:
+            if entry['provider'] == 'claude' and (reference := entry.get('provider_auth_file_env')):
+                try:
+                    login = json.loads(Path(Credentials(self.root).environment(only=[reference])[reference]).read_text())
+                except (OSError, ValueError, KeyError):
+                    login = None
+                if expires_at(login) < until:
+                    found.add('claude')
+        return found
 
     def _worker(self, provider, model, source):
         """The runner of one account. A Run that is under way needs it even when the account is resting."""
@@ -57,7 +75,7 @@ class Supervisor:
                                     signing_capability=SigningCapabilities(self.store, github), reliability=config['reliability'])
             self.engine = Engine(
                 self.store, github, containers, effects, after=recovery.after, config=lambda: load(self.root),
-                providers=self._entries, generation=digest([source_revision(), config['image']]), plan=planning.step, clock=self.clock)
+                providers=self._entries, renewing=self._renewing, generation=digest([source_revision(), config['image']]), plan=planning.step, clock=self.clock)
             self.built_from, self.healthy = built_from, False
             self._mode('paused')  # What was healthy with other settings or another image proves nothing.
             self.engine.renew()

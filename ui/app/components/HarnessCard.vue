@@ -11,7 +11,6 @@ const emit = defineEmits<{ open: [harness: Harness] }>()
 
 const line = computed(() => harnessLine(props.harness))
 const state = computed(() => harnessState(props.harness, props.activity))
-const BADGE = { sign_in_expired: 'Signed out', quota: 'Usage limit reached', unavailable: 'Not verified' } as const
 </script>
 
 <template>
@@ -24,7 +23,7 @@ const BADGE = { sign_in_expired: 'Signed out', quota: 'Usage limit reached', una
     <div class="min-w-0 flex-1">
       <h3 class="flex flex-wrap items-center gap-2 text-[15px] font-medium break-words">
         {{ harness.name }}
-        <UBadge v-if="alert" :color="alert.color" variant="solid" size="sm" data-account-status>{{ BADGE[alert.status] }}</UBadge>
+        <UBadge v-if="alert" :color="alert.color" variant="solid" size="sm" data-account-status>{{ alert.badge }}</UBadge>
       </h3>
       <p v-if="alert" class="mt-1 text-[13px] leading-relaxed" :class="alert.color === 'error' ? 'text-error' : 'text-warning'">{{ alert.title }} {{ alert.description }}</p>
       <small class="block text-[13px] leading-relaxed whitespace-pre-line text-muted">{{ line }}</small>

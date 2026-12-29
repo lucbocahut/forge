@@ -421,7 +421,7 @@ class Onboarding:
 
         def status(entry):
             cooldown = health.get(entry['provider'], {})
-            if cooldown.get('until', 0) > self.clock():
+            if cooldown:  # It stands until the account works again.
                 return status_label(cooldown)
             if data['phase'] == 'active' and config.get('provider_ready') is not None and entry['id'] not in config['provider_ready']:
                 return 'verification required'

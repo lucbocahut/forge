@@ -494,6 +494,7 @@ class ContainerRunner:
                 raise ValueError('Invalid refreshed authentication')
             if hashlib.sha256(value.encode()).hexdigest() == expected:
                 return 'unchanged'
+            from .claude_auth import problem as claude_problem
             if self.config.get('provider', 'codex') == 'codex':
                 from .codex_auth import renewable
                 if renewable(json.loads(value)):
@@ -501,6 +502,8 @@ class ContainerRunner:
                     # login it was cut from. Only a full login, from a worker
                     # launched before snapshots were the only path, is saved.
                     return 'access_only'
+            if self.config['provider'] == 'claude' and claude_problem(json.loads(value)):
+                return 'signed_out'  # Another worker may have renewed the login this copy was cut from.
             return 'saved' if Credentials(root).refresh(ref, expected, value) else 'superseded'
         except (RunnerError, OSError, ValueError, tarfile.TarError, UnicodeError):
             # Lost credentials must never block capacity cleanup. A later login

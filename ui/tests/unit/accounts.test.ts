@@ -15,7 +15,7 @@ describe('coding account alerts', () => {
   it('says exactly what is wrong with an expired sign-in and where to reconnect', () => {
     const all = [account('codex', 'sign_in_expired', { since: SINCE, waiting_issues: 5, reason_code: 'blocked_auth' }), account('claude', 'ok')]
     expect(accountAlert(all[0]!, all, clock)).toEqual({
-      provider: 'codex', status: 'sign_in_expired', color: 'error',
+      provider: 'codex', status: 'sign_in_expired', color: 'error', badge: 'Signed out',
       title: "Codex can't sign in: its login expired at 22:25.",
       description: '5 issues are waiting on it. Claude is covering what it can.',
       actionLabel: 'Reconnect Codex', to: '/settings/harnesses#account-codex',
@@ -27,6 +27,16 @@ describe('coding account alerts', () => {
     const alert = accountAlert(all[0]!, all, clock)!
     expect(alert.title).toBe('Codex is signed out: its saved login can no longer renew.')
     expect(alert.description).toBe('Reconnect Codex to resume. 1 issue is waiting on it. No other coding account can take over, so new work waits.')
+  })
+
+  it('says that a failure stands until the account works again', () => {
+    const failed = { since: SINCE, reason_code: 'provider_error' }
+    const resting = accountAlert(account('claude', 'unavailable', { ...failed, until: SINCE + 300 }), [], clock)!
+    expect([resting.badge, resting.title, resting.actionLabel]).toEqual(['Not working', 'Claude failed at 22:25 and has not worked since.', 'Check Claude'])
+    expect(resting.description).toContain('Forge tries it again at 22:30.')
+    expect(accountAlert(account('claude', 'unavailable', failed), [], clock)!.description).toContain('Forge tries it again with the next job.')
+    expect(accountAlert(account('claude', 'unavailable', { reason_code: 'verification_required' }), [], clock)!.badge).toBe('Not verified')
+    expect(accountAlert(account('claude', 'sign_in_expired', { ...failed, detail: 'login_signed_out' }), [], clock)!.title).toBe('Claude is signed out.')
   })
 
   it('only mentions a usage limit for quota, in the warning colour', () => {

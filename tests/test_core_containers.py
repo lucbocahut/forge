@@ -566,6 +566,22 @@ class ContainerTests(CoreCase):
                 self.assertEqual((self.last().ending, self.last().fault), outcome)
         self.assertEqual(self.sql('SELECT provider FROM provider_cooldowns'), [('codex',)])
 
+    def test_a_failed_account_is_failing_until_a_later_job_worked(self):
+        self.approve()
+        before, failing = self.begin(), 'SELECT observed_at FROM provider_cooldowns'
+        self.sql("INSERT INTO provider_cooldowns VALUES('OPENAI_API_KEY','codex','provider_error',?,?,NULL)", self.now + 1, self.now + 1)
+        self.now += 900  # Its rest is long over.
+        self.containers.step(before.id)
+        self.finish(before, 'change', outcome='failed', why='No.')
+        self.containers.step(before.id)
+        self.assertEqual(len(self.sql(failing)), 1)  # It started before the failure.
+        for status, left in (('harness_error', 1), ('ok', 0)):
+            run = self.begin()
+            self.containers.step(run.id)
+            self.finish(run, 'change', status=status, outcome='failed', why='No.')
+            self.containers.step(run.id)
+            self.assertEqual(len(self.sql(failing)), left, status)
+
     def test_a_late_worker_is_ended(self):
         run = self.start()
         self.now = run.started_at + 60 * run.minutes_reserved

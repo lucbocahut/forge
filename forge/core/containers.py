@@ -361,6 +361,9 @@ class Containers:
                 return False  # Its request changed just now. The next pass reads the new fence and stops it.
             if fault == 'provider':
                 self._rest(db, runner, job, capture, now)
+            elif ((capture or {}).get('execution_envelope') or {}).get('harness_status') == 'ok':
+                # It worked. A job from before the failure proves nothing about the time after it.
+                db.execute('DELETE FROM provider_cooldowns WHERE account_ref=? AND observed_at<?', (self._account(runner, job), job['started_at']))
             self.settle(db, job['id'], now)
             if differs == 'key_in_output' and job['work_id'] and (work := works.get(db, job['work_id'])).state != 'finished':
                 works.set_problem(db, work.id, version=work.version, key='leaked-key:' + job['id'],
@@ -408,16 +411,19 @@ class Containers:
             provider=job['provider'], model=job['model'],
             result_bytes=0 if raw is None else len(json.dumps(raw)), log_bytes=len(capture['logs'].encode())))
 
-    def _rest(self, db, runner, job, capture, now):
-        """Leave a provider that failed alone for a while."""
+    @staticmethod
+    def _account(runner, job):
         config = runner.config
+        return config.get('provider_auth_file_env') or ','.join(config.get('provider_environment') or ()) or job['provider']
+
+    def _rest(self, db, runner, job, capture, now):
+        """Leave a provider that failed alone for a while. The failure itself stands until it works again."""
         error = (capture.get('execution_envelope') or {}).get('provider_error') or {}
-        account = config.get('provider_auth_file_env') or ','.join(config.get('provider_environment') or ()) or job['provider']
-        retry = error.get('retry_after') or config.get('availability_retry_seconds', 300)
+        retry = error.get('retry_after') or runner.config.get('availability_retry_seconds', 300)
         db.execute('INSERT INTO provider_cooldowns(account_ref,provider,reason_code,retry_at,observed_at,source_job_id) '
                    'VALUES(?,?,?,?,?,?) ON CONFLICT(account_ref) DO UPDATE SET reason_code=excluded.reason_code, '
                    'retry_at=excluded.retry_at, observed_at=excluded.observed_at, source_job_id=excluded.source_job_id',
-                   (account, job['provider'], 'blocked_auth' if error.get('code') == 'auth' else 'provider_error',
+                   (self._account(runner, job), job['provider'], 'blocked_auth' if error.get('code') == 'auth' else 'provider_error',
                     now + retry, now, job['id']))
 
     def _reset(self, runner, job):
