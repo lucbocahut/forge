@@ -456,6 +456,23 @@ class WritingTest(Case):
             self.assertRegex(why((place / 'odd').read_bytes(), head=odd), 'damaged|not allowed')
         self.assertEqual(self.hub.log, [])
 
+    def test_the_same_commit_is_built_again(self):
+        done = self.publish()
+        ask = dict(do='again', project='thing', work=1, head=done['head'])
+        self.p.want(self.now, {**ask, 'key': 'again:1'})
+        self.assertEqual([(f['kind'], f['ok']) for f in self.finish()], [('effect', True)])
+        self.assertEqual([x[0] for x in self.hub.log if x[0] in ('closed', 'open')], ['closed', 'open'])
+        self.assertEqual(self.read('pull'), [])                     # nobody hears that it was closed for a moment
+        self.p.want(self.now, {**ask, 'key': 'again:2', 'head': self.base()})
+        self.assertIn('not the commit', self.finish()[0]['why'])
+        self.hub.pulls[done['pull']]['state'] = 'closed'             # a person closed it: it stays closed
+        self.p.want(self.now, {**ask, 'key': 'again:3'})
+        self.assertIn('was closed', self.finish()[0]['why'])
+        self.assertEqual(self.hub.pulls[done['pull']]['state'], 'closed')
+
+    def base(self):
+        return self.hub.ref('main')
+
     def test_commits_for_an_agent(self):
         base, tip = self.hub.ref('main'), self.hub.commit('main', {'a': 'b'})
         file, place = self.at / 'source.bundle', self.at / 'inside'
@@ -482,6 +499,7 @@ class OnceTest(Case):
 
     def wants(self):
         yield dict(do='publish', key='p', work=1, title='Add', text='words', issues=[self.issue], bundle=self.bundle, head=self.head, base=self.base)
+        yield dict(do='again', key='g', work=1, head=self.answers['p']['head'])
         yield dict(do='merge', key='m', work=1, head=self.answers['p']['head'], tip=self.base)
         yield dict(do='issue', key='i', title='Found', urgent=False, rest=[])
         yield dict(do='comment', key='c', number=self.issue, text='done')
@@ -513,7 +531,7 @@ class OnceTest(Case):
 
     def check(self):
         self.assertEqual([k for k, f in self.answers.items() if not f['ok']], [], self.answers)
-        self.assertEqual(sorted(x[0] for x in self.hub.log), ['closed', 'comment', 'delete', 'issue', 'merged', 'pull', 'push'], self.hub.log)
+        self.assertEqual(sorted(x[0] for x in self.hub.log), ['closed', 'closed', 'comment', 'delete', 'issue', 'merged', 'open', 'pull', 'push'], self.hub.log)
         self.assertEqual(git(self.hub.repo, 'show', 'main:new.txt'), 'a')
         self.assertEqual(self.answers['m']['tip'], self.hub.ref('main'))
 

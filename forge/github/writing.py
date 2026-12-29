@@ -204,6 +204,28 @@ class Writing:
             self.save_job(now, f'tidy:{b["work"]}', 'tidy', dict(work=b['work']))
             self.finish(job, True, **{**self.known_tip(), 'tip': commit}, on=on)
 
+    def do_again(self, now, job, d, plan):
+        """Have the same commit built once more. Forge may not restart a build, but opening the pull request again starts one."""
+        b = self.store.row('SELECT * FROM branch WHERE work = ?', d['work'])
+        if not b or not b['pull'] or b['head'] != d['head']:
+            raise Bad('This is not the commit of this work any more.')
+        at = f'/pulls/{b["pull"]}'
+        pull = self.api('GET', at)
+        if pull['merged'] or pull['head']['sha'] != d['head']:
+            raise Bad('The pull request changed meanwhile.')
+        if 'closing' not in plan:
+            if pull['state'] != 'open':
+                raise Bad('The pull request of this work was closed.')
+            plan = self.keep(job, plan, closing=True)
+        if 'opening' not in plan:
+            if self.api('PATCH', at, dict(state='closed'))['state'] != 'closed':
+                raise Later(5)
+            plan = self.keep(job, plan, opening=True)
+        if self.api('PATCH', at, dict(state='open'))['state'] != 'open':       # also when it is open: an old answer may say so
+            raise Later(5)
+        with self.store.together():
+            self.finish(job, True, work=b['work'])
+
     def do_tidy(self, now, job, d, plan):
         """Remove a branch that Forge made, that is merged and that nobody touched since."""
         b = self.store.row('SELECT * FROM branch WHERE work = ?', d['work'])

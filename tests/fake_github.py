@@ -220,7 +220,7 @@ class GitHub:
                 ('GET', '/issues', self.get_issues), ('POST', '/issues', self.post_issue), ('PATCH', r'/issues/(\d+)', self.patch_issue),
                 ('GET', '/issues/comments', self.get_comments), ('GET', r'/issues/(\d+)/comments', self.get_comments), ('POST', r'/issues/(\d+)/comments', self.post_comment),
                 ('GET', '/pulls', self.get_pulls), ('POST', '/pulls', self.post_pull), ('GET', r'/pulls/(\d+)', lambda q, n: self.show_pull(int(n))),
-                ('PUT', r'/pulls/(\d+)/merge', self.put_merge),
+                ('PUT', r'/pulls/(\d+)/merge', self.put_merge), ('PATCH', r'/pulls/(\d+)', self.patch_pull),
                 ('GET', r'/commits/(\w+)/check-runs', lambda q, c: dict(check_runs=self.runs.get(c, []))), ('GET', r'/commits/(\w+)/status', lambda q, c: dict(statuses=[]))]
 
     # ---- commits
@@ -320,6 +320,15 @@ class GitHub:
             fits = False
         return dict(number=number, state=p['state'], merged=p['merged'], merge_commit_sha=p['commit'], mergeable=None if p['merged'] else fits,
                     mergeable_state='blocked' if any(r['status'] != 'completed' for r in self.runs.get(head, [])) else 'clean', head=dict(sha=head, ref=p['branch']), base=dict(ref='main'))
+
+    def patch_pull(self, d, number):
+        p = self.pulls[int(number)]
+        if p['merged']:
+            raise Refuse(422, 'Cannot change the state of a merged pull request')
+        if p['state'] != d['state']:
+            p['state'] = d['state']
+            self.log.append((d['state'], p['branch']))
+        return self.show_pull(int(number))
 
     def put_merge(self, d, number):
         p = self.show_pull(int(number))
