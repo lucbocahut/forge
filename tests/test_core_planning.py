@@ -1,6 +1,7 @@
 """The planner inside the engine: a real store, runner and GitHub client over the stand-in."""
-from forge.core import planning, types as t
+from forge.core import planning, projects, types as t, work as works
 from forge.factory.github import GitHubUnavailable
+from tests.core_fixture import REPO, Hub
 from tests.test_core_engine import EngineCase
 
 TWO = dict(issues=[1, 2], goal='Alerts by mail', done_when=['An alert arrives.'], risk='normal', needs=[])
@@ -11,6 +12,7 @@ class PlanningTests(EngineCase):
         super().setUp()
         self.engine.plan, self.next = planning.step, t.WaitNext('')
         self.hub.made_at = self.clock
+        projects.set_plan(self.store, REPO, True)
         for number, title in ((1, 'Send alerts'), (2, 'Choose who gets them')):
             self.hub.issue_row(number, title, labels=())
 
@@ -120,6 +122,69 @@ class PlanningTests(EngineCase):
         before = self.titles()
         self.engine.tick()
         self.assertEqual(self.titles(), before)
+
+    def test_nothing_is_planned_until_a_person_turns_it_on_for_the_project(self):
+        projects.set_plan(self.store, REPO, False)
+        asked, real = [], self.hub.graphql
+        self.hub.graphql = lambda role, item, query, *args, **values: asked.append(query) or real(role, item, query, *args, **values)
+        self.tick(3)
+        self.assertEqual((asked, self.snapshot().runs, self.hub.writes), ([], (), []))
+
+    def test_two_projects_never_see_or_touch_each_other(self):
+        """One is public, the other is private. Each planner gets its own issues, and each parent lands beside its issues."""
+        other = Hub(self.hub.git, self.base, self.config)
+        other.made_at, self.hub.private = self.clock, False
+        for number, title in ((1, 'SECRET plan one'), (2, 'SECRET plan two')):
+            other.issue_row(number, title, 'SECRET text', labels=())
+        hubs, writes = {REPO: self.hub, 2: other}, []
+        real = {key: (hub.call, hub.graphql) for key, hub in hubs.items()}
+
+        def call(role, item, method, path, payload=None, **values):
+            self.assertEqual(item['repo'], {REPO: 'acme/project', 2: 'acme/secret'}[item['repo_id']])
+            if method != 'GET':
+                writes.append((item['repo_id'], path, str(payload)))
+            found = real[item['repo_id']][0](role, item, method, path, payload, **values)
+            return {**found, 'id': item['repo_id'], 'node_id': f"R_{item['repo_id']}"} if path == '' else found
+
+        def graphql(role, item, query, variables, **values):
+            found = real[item['repo_id']][1](role, item, query, variables, **values)
+            if 'OpenIssues' in query:
+                self.assertEqual(variables['id'], f"R_{item['repo_id']}")
+                found['node']['databaseId'] = item['repo_id']
+                for issue in found['node']['issues']['nodes']:
+                    if issue['parent']:
+                        issue['parent']['repository']['databaseId'] = item['repo_id']
+            return found
+        self.hub.call, self.hub.graphql = call, graphql
+        self.sql("INSERT INTO repositories VALUES(2,'acme/secret',1)")
+        projects.set_plan(self.store, 2, True)
+        begin, given, step = self.containers.captures.begin, {}, self.containers.step
+        self.containers.captures.begin = lambda run_id, template, launch: given.update({launch['repo_id']: launch}) or begin(run_id, template, launch)
+        self.containers.step = lambda run_id, stop=None: 'running'  # What a worker does is not the point here.
+        self.engine.tick()
+        self.assertEqual({key: launch['repo'] for key, launch in given.items()}, {REPO: 'acme/project', 2: 'acme/secret'})
+        self.assertNotIn('SECRET', str(given[REPO]))
+        self.assertNotIn('Send alerts', str(given[2]))
+        with self.store.write() as db:
+            for run in works.snapshot(db).runs:
+                plan = {**TWO, 'goal': 'SECRET goal' if run.repository_id == 2 else TWO['goal']}
+                fence = db.execute('SELECT fence FROM runs WHERE id=?', (run.id,)).fetchone()[0]
+                works.end_run(db, run.id, fence=fence, ending='done', now=self.now,
+                              result=t.Result('done', 'Planned.', works=(plan,)), minutes=1)
+        for _ in range(3):
+            self.engine.tick()
+        self.assertEqual((self.hub.groups[3]['below'], other.groups[3]['below']), ((1, 2), (1, 2)))
+        self.assertEqual({key for key, *_ in writes}, {REPO, 2})
+        self.assertFalse([entry for entry in writes if entry[0] == REPO and 'SECRET' in str(entry)])
+        self.assertNotIn('SECRET', str((self.hub.issue_rows, self.hub.comments)))
+
+    def test_a_planner_labels_nothing_and_leaves_what_is_on_hold(self):
+        self.hub.issue_row(3, 'Later', labels=('hold',))
+        self.plan(TWO)
+        self.tick(4)
+        self.assertEqual(self.titles(), [('Alerts by mail', [1, 2], False)])
+        self.assertEqual({(method, path) for method, path, _ in self.hub.writes}, {('POST', '/issues'), ('POST', '/issues/4/sub_issues')})
+        self.assertEqual([[label['name'] for label in self.hub.issue_rows[n]['labels']] for n in (1, 2, 3, 4)], [[], [], ['hold'], []])
 
     def test_nothing_is_planned_while_forge_is_off(self):
         self.engine.set_mode('draining')

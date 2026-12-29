@@ -9,7 +9,7 @@ import tomllib
 from . import forms
 from .forms import REQUIREMENT
 from .types import RETURNS, Missing, Template
-from .work import text_hash
+from .work import asks_own_tests, text_hash
 
 DIRECTORY = Path(__file__).resolve().parents[1] / 'templates'
 CHECKOUT = '/work/repository'
@@ -193,7 +193,7 @@ def launch(work, run, findings=(), test_results=(), templates=None, *, repositor
     template = _of(run, templates)
     given = assignment(work, run, findings, test_results, templates, repository=repository, issues=issues)
     job = DIFFERENCE_JOB if template.returns == 'plan' and work is not None else template.job
-    if work is not None and work.github_tests == 0 and template.returns in ('change', 'verdict'):
+    if work is not None and asks_own_tests(work) and template.returns in ('change', 'verdict'):
         job += ' ' + NO_TESTS
     number, name = repository if work is None else (work.repository_id, work.repository)
     return dict(id=run.id, repo=name, repo_id=number, publisher='forge-' + template.name,

@@ -494,9 +494,11 @@ class Settings:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['show', 'sync', 'validate', 'watch', 'mirror'])
+    parser.add_argument('command', choices=['show', 'sync', 'validate', 'watch', 'mirror', 'project'])
     parser.add_argument('--root', required=True, help='Directory containing factory.json and state/')
-    parser.add_argument('--repo-id', type=int, help='Numeric project repository ID for mirror policy')
+    parser.add_argument('--repo-id', type=int, help='Numeric project repository ID for mirror policy or project')
+    parser.add_argument('--mac-runner', help='project: the number of its Mac runner on GitHub, or none')
+    parser.add_argument('--plan', choices=['on', 'off'], help='project: group its open issues, with a parent issue on GitHub for each group')
     parser.add_argument('--revision', help='Current settings revision, required to change mirror policy')
     parser.add_argument('--denied-json', help='Replace mirror deny list with this JSON array; omit to read')
     args = parser.parse_args(argv)
@@ -514,6 +516,12 @@ def main(argv=None):
             else:
                 result = setup.view(args.repo_id)
             print(json.dumps(result, indent=2))
+            return 0
+        if args.command == 'project':
+            from .core.projects import command
+            if args.repo_id is None:
+                raise ValueError('--repo-id is required')
+            print(json.dumps(command(args.root, args.repo_id, args.mac_runner, args.plan), indent=2))
             return 0
         if args.command == 'watch':
             settings.watch()

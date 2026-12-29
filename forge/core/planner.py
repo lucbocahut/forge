@@ -19,7 +19,6 @@ MAX_ISSUES = 8               # In one Work.
 MAX_LOOKS = 2                # Planner runs that get an issue. After that it is a Work of one.
 SETTLED_SECONDS = 60         # GitHub's lists may be this far behind what Forge just did.
 UNSURE_SECONDS = 30 * 60     # How long a parent issue may stay unseen after it was asked for.
-CHECKS_MORE = {'mac'}        # The needs that a plan may name. Wider access is always a question.
 DONE_WHEN = '**Done when**'
 READY = 'ready'
 PLAN_AGAIN = 'To be planned again'
@@ -155,8 +154,9 @@ def apply(db, repository_id, run, waiting, *, public, base_branch, now):
         return ()
     return tuple(works.propose(
         db, repository_id=repository_id, issues=[(n, free[n].title, free[n].body) for n in item['issues']],
+        # What a plan says it needs only helps a person: a Mac build follows from the project, wider access is a question.
         **(_of_one(free[item['issues'][0]]) if len(item['issues']) == 1 else dict(goal=item['goal'], done_when=item['done_when'])),
-        risk=item['risk'], needs=CHECKS_MORE & set(item['needs']), base_branch=base_branch, now=now)
+        risk=item['risk'], needs=(), base_branch=base_branch, now=now)
         for item in plan if set(item['issues']) <= set(free))
 
 
