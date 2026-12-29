@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from forge.box.docker import Docker, Unclear
 from forge.box.package import read, scrub
+from forge.box.runner import NotYet
 from forge.box.source import Source, Unusable
 from forge.engine import Engine, Store
 from simulation.world import furnish
@@ -60,6 +61,7 @@ class Sessions(Case):
         head = done['result']['head']
         self.assertEqual(git(w.root / 'source/atlas.git', 'show', head + ':new.txt'), 'done')
         self.assertEqual(git(w.root / 'source/atlas.git', 'rev-parse', head + '^'), w.commits[1])
+        self.assertEqual(set(done['result']), {'head', 'checks'})
         self.assertEqual(w.place.look(), {})
         self.assertGreater(done['measured']['disk'], 0)
         self.assertNotIn(KEY.encode(), w.on_disk())
@@ -102,6 +104,19 @@ class Sessions(Case):
         done = w.finish('f1')
         self.assertIn('ran out of time', done['result']['failed'])
         self.assertLessEqual(sum('f1' in f['moved'] for f in w.heard if f['kind'] == 'machine'), 2)
+
+    def test_tests_that_run_out_of_time_run_once_more_and_a_failed_test_counts_at_once(self):
+        w = self.world
+        w.runner.load = lambda: 999                            # a busy machine excuses nothing
+        def test(fence, command, tip=w.commits[1]):
+            w.start(fence, task='check', about='test', head=w.commits[0], tip=tip, settings={'program': None, 'limits': {'minutes': .12}}, test=command)
+            return w.finish(fence)
+        self.assertEqual(test('f1', 'exit 1')['result'], {'result': 'failed'})
+        self.assertTrue(test('f2', 'sleep 60')['away'])
+        self.assertEqual(test('f3', 'echo waiting; sleep 60')['result'], {'result': 'failed'})
+        self.assertIn('waiting\n\nIt was still running', w.outcome('f3')['said'])
+        self.assertTrue(test('f4', 'sleep 60', tip=w.commits[0])['away'])      # another pair of commits
+        self.assertEqual(w.sessions['f1']['done']['measured']['load'], 999)
 
     def test_an_inspector_that_hangs_is_no_pass_for_the_engine(self):
         w = self.world
@@ -184,15 +199,14 @@ class Sessions(Case):
     def test_only_finished_work_is_cleaned(self):
         w = self.world
         w.start('f1', ['commit'], work=1); w.start('f2', ['hang'], work=2)
-        w.finish('f1'); w.runner.published('f1')
-        w.extra = [{'do': 'clean', 'key': 'c1', 'machine': 'server', 'works': [1]}, {'do': 'clean', 'key': 'c2', 'machine': 'server', 'works': [2]}]
+        w.finish('f1')
+        w.extra = [{'do': 'clean', 'key': 'c1', 'machine': 'server', 'works': [1], 'results': ['f1']}, {'do': 'clean', 'key': 'c2', 'machine': 'server', 'works': [2]}]
         w.step()
         self.assertFalse(w.runner.folder('f1').exists())
         self.assertTrue(w.runner.folder('f2').exists())
         self.assertEqual([c['key'] for c in w.extra], ['c2'])
         w.stop('f2'); w.finish('f2'); w.step()
         self.assertEqual(w.extra, [])
-
 
     def test_a_result_is_kept_until_it_is_on_github(self):
         w = self.world
@@ -207,10 +221,33 @@ class Sessions(Case):
         for _ in range(3):
             w.new_runner(); w.step()                                   # a crash and a new start change nothing
             self.assertEqual(file.read_bytes(), saved)
-        w.runner.published('f1'); w.new_runner(); w.step()
+        w.extra = [{'do': 'clean', 'key': 'c2', 'machine': 'server', 'works': [1], 'results': ['f1']}]
+        w.step()
         self.assertFalse(w.runner.folder('f1').exists())
-        w.runner.published('f1'); w.step()                             # heard twice: nothing happens
         self.assertEqual(w.runner.all(), [])
+
+    def test_what_is_not_there_yet_is_waited_for(self):
+        w = self.world
+        prepare, login, tries = w.runner.prepare, w.runner.login, []
+        def later(real):
+            def ask(*args):
+                tries.append(args)
+                if len(tries) % 3:
+                    raise NotYet('still being made')
+                return real(*args)
+            return ask
+        w.runner.prepare, w.runner.login = later(prepare), later(login)
+        w.start('f1', ['commit'])
+        self.assertIn('head', w.finish('f1')['result'])
+        self.assertEqual((len(tries), w.docker.starts if not LIVE else []), (6, [w.place.agent('f1')] if not LIVE else []))
+
+    def test_an_answer_the_engine_could_not_use_is_a_failure(self):
+        w = self.world
+        def refuse(command, answer):
+            raise ValueError('it says nothing')
+        w.runner.form = refuse
+        w.start('f1', ['commit'])
+        self.assertEqual(w.finish('f1')['result'], {'failed': 'it says nothing'})
 
     def test_a_result_the_engine_names_goes_with_its_work(self):
         w = self.world
@@ -223,8 +260,8 @@ class Sessions(Case):
 
     def test_killed_while_deleting_it_goes_on(self):
         w = self.world
-        w.start('f1', ['commit'], work=1); w.finish('f1'); w.runner.published('f1')
-        w.extra = [{'do': 'clean', 'key': 'c1', 'machine': 'server', 'works': [1]}]
+        w.start('f1', ['commit'], work=1); w.finish('f1')
+        w.extra = [{'do': 'clean', 'key': 'c1', 'machine': 'server', 'works': [1], 'results': ['f1']}]
         with patch('forge.box.runner.shutil.rmtree', side_effect=OSError('killed')), self.assertRaises(OSError):
             w.step()
         w.new_runner(); w.step()
@@ -347,19 +384,19 @@ class Packages(Case):
     def test_changes_must_be_whole_and_stand_on_the_commit(self):
         w = self.world
         shutil.copytree(self.root / 'source', self.root / 'before')
-        source = Source(self.root / 'before')
+        source = Source(lambda name: self.root / 'before' / (name + '.git'))
         w.start('f1', ['commit']); head = w.finish('f1')['result']['head']
         bundle = w.runner.folder('f1') / 'kept/changes'
         for change in ((head, w.commits[0][:-1] + ('e' if w.commits[0][-1] == 'f' else 'f')), (w.commits[0], w.commits[1]), (None, w.commits[1]), ('x', w.commits[1])):
             with self.assertRaises(Unusable):
-                source.accept('atlas', bundle, 'f9', *change, [])
+                source.accept('atlas', bundle, *change, [])
         bundle.write_bytes(bundle.read_bytes()[:-30])
         with self.assertRaises(Unusable):
-            source.accept('atlas', bundle, 'f9', head, w.commits[1], [])
+            source.accept('atlas', bundle, head, w.commits[1], [])
 
     def test_a_package_has_nothing_of_another_project_or_a_later_commit(self):
         project(self.root / 'source', 'other')
-        Source(self.root / 'source').pack('atlas', [self.world.commits[0]], self.root / 'p')
+        Source(lambda name: self.root / 'source' / (name + '.git')).pack('atlas', [self.world.commits[0]], self.root / 'p')
         git(self.root, 'init', '-q', 'look')
         git(self.root / 'look', 'fetch', '-q', str(self.root / 'p'), 'refs/forge/in/*:refs/in/*')
         self.assertEqual(git(self.root / 'look', 'rev-list', '--all').split(), [self.world.commits[0]])
