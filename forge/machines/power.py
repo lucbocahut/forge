@@ -59,6 +59,18 @@ def view(state, now):
             'theirs_until': state['theirs_since'] + THEIRS if state['theirs_since'] is not None and old <= STALE else None}
 
 
+def waits(state, now):
+    """Why less begins than usual and when that ends, in a few words, or None. An empty battery ends like one that is very little: then new work begins."""
+    has = view(state, now)
+    if has is None or has['level'] == 'enough':
+        return None
+    battery = '' if state['battery'] is None else f'battery {state["battery"]:.0%}'
+    if has['level'] != 'little':
+        return f'waits: {battery}, goes on at {CLEARLY[2]:.0%}'
+    why = 'the processors are held back' if has['held'] else 'nothing was heard about the battery lately' if state['level'] != 'little' else f'{battery}, until {CLEARLY[1]:.0%}'
+    return f'one heavy job at a time: {why}'
+
+
 def held_since(state, since):
     """Whether the processors were held back at some moment after `since`: what failed then says nothing about the work."""
     return state is not None and state.get('held_at') is not None and state['held_at'] >= since
