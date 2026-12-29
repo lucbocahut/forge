@@ -8,6 +8,7 @@ import threading
 import unittest
 
 from forge.engine import Store
+from forge.machines.allocate import CODES
 from forge.web.picture import Picture, take
 from forge.web.server import FILES, PAGE, Live, Server, fact
 from forge.web.simulate import OPENS, Shop, Simulation, essence
@@ -49,11 +50,20 @@ class Pictures(unittest.TestCase):
     def test_reasons_for_waiting_are_plain_words(self):
         view = object.__new__(Picture)
         view.agents, view.machines, view.shift = {7: {'name': 'Cleo'}}, {1: {'name': 'mac', 'xcode': True, 'inside': None}, 2: {'name': 'linux', 'xcode': False, 'inside': 1}}, 0
-        for why, until, words in (('xcode on mac is in use', None, 'Waits for Xcode'), ('7 needs 6 GB, and 3.5 GB is free on linux', None, 'Waits for memory'), ('7 is at work', None, ''), ('Cleo is at work', None, ''),
-                                  ('mac is off', None, 'Waits: the Mac is off'), ('claude needs a person to sign in', None, 'Waits: Claude needs you to sign in'), ('codex is used up for now', None, 'Waits: Codex is used up'),
-                                  ('the disk of linux is full', None, 'Waits: the disk of the Linux part of the Mac is full'), ('nobody can do this', None, 'Waits: nobody can do this')):
-            view.why = {1: {'why': why, 'until': until}}
+        view.sure = {'codex': 1, 'claude': 0}
+        said = set()
+        for code, about, until, words in (
+                ('in use', {'thing': 'xcode', 'machine': 'mac'}, None, 'Waits for Xcode'), ('in use', {'thing': 'browser', 'machine': 'linux'}, None, 'Waits for a browser'),
+                ('no room', {'agent': 7, 'machine': 'linux'}, None, 'Waits for memory'), ('room kept', {'machine': 'linux'}, None, 'Waits for memory'), ('at work', {'agent': 7}, None, ''),
+                ('machine off', {'machine': 'mac'}, None, 'Waits: the Mac is off'), ('signed out', {'model': 'claude'}, None, 'Waits: Claude needs you to sign in'),
+                ('used up', {'model': 'claude'}, 60, 'Waits: Claude is used up'), ('used up', {'model': 'codex'}, 60, f'Waits: Codex is used up until {view.at(60)}'),
+                ('disk full', {'machine': 'linux'}, None, 'Waits: the disk of the Linux part of the Mac is full'), ('too large', {'agent': 7, 'machine': 'linux'}, None, 'Waits: Cleo needs more memory than the Linux part of the Mac has'),
+                ('not connected', {'model': 'codex'}, None, 'Waits: Codex is not connected'), ('not offered', {'agent': 7}, None, 'Waits: no machine has what Cleo needs'), ('nobody', {}, None, 'Waits: nobody can do this'),
+                ('day used up', {}, None, 'Waits: the minutes of this day are used up; the rest is kept for repairs')):
+            view.why = {1: {'code': code, 'data': json.dumps(about), 'until': until}}
+            said.add(code)
             self.assertEqual(view.waits({'id': 1}), words)
+        self.assertEqual(said, {*CODES, 'day used up'})             # a new reason needs words too
         view.why = {}
         self.assertEqual(view.waits({'id': 1}), '')
 

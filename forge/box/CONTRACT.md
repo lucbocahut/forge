@@ -29,7 +29,7 @@ The image needs Python at `/usr/local/bin/python3`, Git, the files of `forge/box
 |---|---|
 | `machine` | each pass: version, boot, disk, `running` (whatever may still hold memory), `moved`, and what each one used |
 | `done` | once its package is on disk: `result`, or `away` when the model could not be used; `used`: the tokens the model program counted (`in` with the cached ones, `cached`, `out`), left out when it did not say; `measured`: memory, processor, disk |
-| `model` | when the model refused: `limit` or `signed out` |
+| `model` | when the model refused: `limit` or `signed out`; `seconds` until it works again, left out when it did not say. Whoever knows it may add `used`: the part of the limit that is used, 0 to 1 |
 | `gone` | when nothing of it is left: proven, not assumed |
 | `effect` | when finished work was cleaned |
 

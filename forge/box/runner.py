@@ -305,7 +305,7 @@ class Runner:
             return s.mark('told')
         if out['status'] == 'refused':
             report({'kind': 'model', 'name': program, 'version': self.count('model'), 'state': 'signed out' if out.get('why') == 'signed out' else 'limit',
-                    'seconds': out.get('seconds', 900)})
+                    'seconds': out.get('seconds')})
             fact['away'] = True
         elif not program and out['status'] in ('ok', 'red', 'conflict'):
             fact['result'] = {'result': {'ok': 'passed', 'red': 'failed', 'conflict': 'conflict'}[out['status']]}

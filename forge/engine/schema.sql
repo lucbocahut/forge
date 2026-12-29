@@ -12,7 +12,9 @@ CREATE TABLE machine (                                               -- what for
 
 CREATE TABLE model (                                                 -- a program with a sign-in, such as claude or codex
   name TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'ok' CHECK (state IN ('ok', 'limit', 'signed out')),
-  until REAL, since REAL NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+  until REAL, sure INTEGER NOT NULL DEFAULT 0,                       -- sure: somebody said when the limit ends; otherwise it is only when to try again
+  used REAL CHECK (used BETWEEN 0 AND 1),                            -- the part of the limit that is used; empty: unknown
+  since REAL NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
 
 CREATE TABLE project (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, rank INTEGER NOT NULL,          -- the person's order; the lowest goes first
@@ -85,7 +87,8 @@ CREATE INDEX event_open ON event (project, id) WHERE handled_at IS NULL;
 
 CREATE TABLE waiting (                                               -- every turn that could start but has nowhere to; written anew at each step
   turn TEXT PRIMARY KEY, project INTEGER NOT NULL REFERENCES project, work INTEGER REFERENCES work, task TEXT NOT NULL, about TEXT NOT NULL,
-  since REAL NOT NULL, no_room_since REAL, why TEXT NOT NULL, until REAL) WITHOUT ROWID;
+  since REAL NOT NULL, no_room_since REAL, until REAL,
+  code TEXT NOT NULL, data TEXT NOT NULL DEFAULT '{}') WITHOUT ROWID; -- code: 'day used up' or one of CODES in forge/machines/allocate.py; data: the agent (its id), machine, model or thing it is about
 
 CREATE TABLE trial (                                                 -- the tests, run on head and tip together. head '': the main branch alone
   session INTEGER PRIMARY KEY REFERENCES session, project INTEGER NOT NULL REFERENCES project, head TEXT NOT NULL, tip TEXT NOT NULL,

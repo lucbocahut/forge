@@ -647,6 +647,43 @@ def _(w):
     return lambda: say(not_two=count(w, "event WHERE kind = 'comment'") != 2)
 
 
+@scenario('A model is used up and does not say until when')
+def _(w):
+    w.vague = True
+    day(w, 8)
+    w.at(9 * H, w.model_away, 'claude', 180)
+    seen = []
+    w.at(10 * H, lambda: seen.append(w.db.value("SELECT sure FROM model WHERE name = 'claude'")))
+    return lambda: say(claims_to_know=seen != [0], asked_something=asked(w))
+
+
+@scenario('Work without Xcode comes first, then an iPhone job')
+def _(w):
+    for _ in range(16):
+        w.at(8 * H, lambda: w.issue('atlas', 60, fail=0))
+    w.at(9 * H, lambda: w.issue('pocket', 20, fail=0, needs=['ios']))
+    taken = '''session s JOIN agent a ON a.id = s.agent JOIN project p ON p.id = s.project, work w JOIN project q ON q.id = w.project WHERE a.name = 'Ember' AND s.task = 'build' AND p.name = 'atlas'
+        AND q.name = 'pocket' AND s.started_at > w.made_at AND s.started_at < (SELECT min(started_at) FROM session WHERE work = w.id AND task = 'build')'''
+    return lambda: say(xcode_was_taken=count(w, taken))
+
+
+@scenario('The person stops one job')
+def _(w):
+    w.at(8 * H, lambda: w.issue('atlas', 60))
+    w.at(8 * H, lambda: w.issue('atlas', 60))
+    stopped = []
+
+    def stop():
+        work = w.issues['atlas'][1]['works'][0]
+        w.issues['atlas'][1]['declined'] = True
+        stopped.append(work)
+        w.tell(kind='stop', work=work)
+        w.tell(.5, kind='stop', work=work)
+    w.at(8 * H + 30, stop)
+    return lambda: say(not_stopped=w.db.value('SELECT dropped FROM work WHERE id = ?', *stopped) != 'you stopped it', went_on=stopped[0] in w.merged, planned_again=len(w.issues['atlas'][1]['works']) > 1,
+                       issue_closed=not w.issues['atlas'][1]['open'], asked_something=asked(w))
+
+
 # ---- the person
 
 @scenario('Five product questions on one morning')
@@ -783,7 +820,14 @@ def chaos(seed, crash=True, without=(), layout='one mac'):
             if r.random() < .15:
                 spec['parts'] = [{'size': 15, 'after': r.choice((None, 1))}, {'size': 25, 'area': 'menu', 'after': r.choice((None, 0))}]
             w.at(d * DAY + r.randint(7 * H, 20 * H), lambda p=p, s=spec: w.issue(p, r.randint(8, 90), **s))
-    w.public_fails = r.choice((0, 0, .1))
+    w.public_fails, w.mac_silent, w.vague = r.choice((0, 0, .1)), r.choice((0, .1, .3)), r.random() < .3
+
+    def stop_one(p):
+        n, i = max(((n, i) for n, i in w.issues[p].items() if i['open'] and i['works']), key=lambda x: x[0], default=(0, None))
+        if i:
+            i['declined'] = True
+            for x in i['works']:
+                w.tell(kind='stop', work=x)
 
     def by_hand(what, p):
         open_ = [n for n, i in w.issues[p].items() if i['open'] and any(w.pulls.get(x, {}).get('state') == 'open' and 'head' in w.pulls[x] and not w.pulls[x]['strange'] for x in i['works'])]
@@ -791,7 +835,7 @@ def chaos(seed, crash=True, without=(), layout='one mac'):
             getattr(w, what)(p, n)
     used = []
     for _ in range(r.randint(5, 14)):
-        t, what, p = r.randint(8 * H, 6 * DAY), r.randrange(24), r.choice(projects)
+        t, what, p = r.randint(8 * H, 6 * DAY), r.randrange(26), r.choice(projects)
         used.append(what)
         long = r.randint(30, 900)
         w.at(t, [lambda: w.crash_some(.5), lambda: w.hang_some(2), lambda: w.machine_off(w.home, r.randint(2, 90)), lambda: w.model_away('claude'), lambda n=long: w.model_away('codex', n),
@@ -800,7 +844,8 @@ def chaos(seed, crash=True, without=(), layout='one mac'):
                  lambda: w.tell(kind='break_in', project='atlas', key=str(w.now), title='An unknown sign-in'), lambda p=p: w.push(p), lambda n=long: (w.model_away('claude', 4 * n), w.model_away('codex', 5 * n)),
                  lambda p=p: [w.change(p, n, open=False) for n in list(w.issues[p])[-2:]], lambda p=p: [w.change(p, n, text_hash=str(w.now)) for n in list(w.issues[p])[-2:]],
                  lambda n=long: setattr(w, 'off', (w.now, w.now + n)), lambda: (setattr(w, 'shift', w.shift + r.choice((-90000, -600, 4000, 1e7)))), lambda: (setattr(w, 'repair_fails', r.randint(1, 4)), w.issue('atlas', 10, breaks=True)),
-                 lambda p=p: by_hand('stranger', p), lambda p=p: by_hand('person_merges', p), lambda p=p: by_hand('person_closes', p), lambda p=p: w.tell(kind='trouble', project=p, why='The login ended.')][what])
+                 lambda p=p: by_hand('stranger', p), lambda p=p: by_hand('person_merges', p), lambda p=p: by_hand('person_closes', p), lambda p=p: w.tell(kind='trouble', project=p, why='The login ended.'),
+                 lambda p=p: stop_one(p), lambda: (setattr(w, 'mac_silent', 1), w.at(w.now + r.randint(60, 1200), setattr, w, 'mac_silent', 0))][what])
     w.run(7 * DAY)
     w.flaky, w.garbage, w.lost_hooks = min(w.flaky, .05), 0, 0
     bad = w.settle(14)

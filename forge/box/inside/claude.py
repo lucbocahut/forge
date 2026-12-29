@@ -63,7 +63,7 @@ def ending(code, last):
     if last.get('is_error') and type(status) is int:
         why = 'signed out' if status in (401, 403) else 'limit' if status == 429 else 'busy'
         after = last.get('retry_after')
-        return {'status': 'refused', 'why': why, 'seconds': min(18000, max(60, after)) if type(after) in (int, float) else 900}
+        return {'status': 'refused', 'why': why, **({'seconds': min(18000, max(60, after))} if type(after) in (int, float) else {})}
     return {'status': 'failed', 'why': 'Claude Code ended without a usable answer.'}
 
 

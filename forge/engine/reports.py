@@ -8,6 +8,7 @@ import sqlite3
 
 BAD = (KeyError, TypeError, ValueError, IndexError, AttributeError, sqlite3.IntegrityError)
 FLOOD = 5
+UNKNOWN = 900        # nobody said when a model can be used again: try after so long
 STOP = {'text': 'Stop this project', 'then': 'Nothing starts there until you switch it on.', 'do': 'stop'}
 TRY = {'text': 'Try again', 'then': 'It starts once more.', 'do': 'try'}
 DROP = {'text': 'Drop it', 'then': 'The work stops. The issue stays open.', 'do': 'drop'}
@@ -79,8 +80,10 @@ class Reports:
         m = self.db.row('SELECT * FROM model WHERE name = ?', f['name'])
         if f['version'] <= m['version']:
             return 'known'
-        self.db.write('UPDATE model SET version = ?, state = ?, until = ?, since = CASE WHEN state = ? THEN since ELSE ? END WHERE name = ?', f['version'], f['state'],
-                      self.t + max(60, f['seconds']) if f['state'] == 'limit' else None, f['state'], self.t, f['name'])
+        told = f.get('seconds') is not None
+        self.db.write('UPDATE model SET version = ?, state = ?, until = ?, sure = ?, used = ?, since = CASE WHEN state = ? THEN since ELSE ? END WHERE name = ?', f['version'], f['state'],
+                      self.t + max(60, f['seconds'] if told else UNKNOWN) if f['state'] == 'limit' else None, int(told and f['state'] == 'limit'),
+                      f.get('used'), f['state'], self.t, f['name'])
         return 'taken'
 
     # ---- results
@@ -314,6 +317,17 @@ class Reports:
             self.note('A person merged it on GitHub.', w['project'], w['id'])
         else:
             self.db.write('UPDATE work SET stop = ? WHERE id = ?', 'its pull request was closed on GitHub', w['id'])
+        return 'taken'
+
+    def on_stop(self, f):
+        """The person stops one job. Its issue stays open and nobody plans it again by itself. A repair is Forge's own: only its project can be stopped."""
+        w = self.db.row('SELECT * FROM work WHERE id = ? AND merged IS NULL AND dropped IS NULL', f['work'])
+        if not w or w['repairs'] or w['stop']:
+            return 'known' if w and w['stop'] else 'gone'
+        s = self.open_session(w['id'])
+        if s:
+            self.end(s, 'dropped')
+        self.db.write('UPDATE work SET stop = ? WHERE id = ?', 'you stopped it', w['id'])
         return 'taken'
 
     def on_strange(self, f):

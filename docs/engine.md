@@ -7,7 +7,7 @@
 - `engine.py`: `Engine.step(now)` decides, writes the decisions down and returns what should be happening outside. `RULES` lists the recovery rules.
 - `store.py`: SQLite; each report and each step is one transaction.
 
-Who starts where is the answer of `forge/machines` ([issue 57](https://github.com/lucbocahut/forge/issues/57)). The engine hands it all turns in order: urgent first, then work that has begun, then the rest; within each the person's order of projects, then the oldest. After a day a job counts as begun, so no job waits without limit. The booking is part of the session and counts until its container is proven gone. The table `waiting` says of every turn that cannot start why, since when, and until when if that is known.
+Who starts where is the answer of `forge/machines` ([issue 57](https://github.com/lucbocahut/forge/issues/57)). The engine hands it all turns in order: urgent first, then work that has begun, then the rest; within each the person's order of projects, then the oldest. After a day a job counts as begun, so no job waits without limit. The booking is part of the session and counts until its container is proven gone. The table `waiting` says of every turn that cannot start why (`code`, one of `CODES` in `forge/machines/allocate.py` or `day used up`, and in `data` which agent, machine, model or thing it is about), since when, and until when if that is known. An agent that holds something only one can use, such as Xcode, takes other work only when nobody waits for it.
 
 A result of a builder waits on its machine as a `publish` command. The work has a commit only when `forge/github` reports `published`, under the number GitHub gave it; that commit is checked and merged. When a person merges a pull request, it is done, and the main branch is tested by itself before the next release. When they close it, the work stops. When somebody else changes a branch of Forge, that work stops, is never merged by Forge, and one question asks whether to start it again.
 
@@ -20,6 +20,10 @@ One session for each machine and lock file installs the packages of the main ver
 A failure of the machine builds the same commit once more (`again`), then goes to the manager twice, then to the person. It never counts against the work.
 
 Such a build says something about one commit alone. So when the main branch moved, the next to merge gets a new commit on top of it (`update`, answered by `published`) and all its checks run again. Only one at a time, and for at most six hours the others wait for it; an urgent job may pass.
+
+The fact `stop` {work} is the person stopping one job. Its issue stays open, and nobody plans it again by itself. Repairs are Forge's own and cannot be stopped this way.
+
+Of a model at its limit the store keeps until when, and in `sure` whether somebody said so or it is only the time to try again; `used` is the part of the limit that is used, empty when unknown.
 
 The engine reads no clock, starts nothing and uses no network. Whoever carries out its commands must follow four rules:
 

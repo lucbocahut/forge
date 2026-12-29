@@ -42,7 +42,7 @@ def outcome(job, code, tail):
 
 def ending(job, code, kinds):
     if kinds and kinds[-1] == 'turn.failed':          # it does not say in a fixed form whether it was the login, a limit or the service
-        return {'status': 'refused', 'why': 'busy', 'seconds': 900}
+        return {'status': 'refused', 'why': 'busy'}
     try:
         answer = json.loads((job.home / 'answer.json').read_text())
     except (OSError, ValueError):

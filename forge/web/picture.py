@@ -79,6 +79,7 @@ class Picture:
                          for m in db.all('SELECT m.*, r.size_mb AS room, r.booked_mb FROM machine m JOIN room r ON r.machine = m.id ORDER BY m.id')}
         self.booked = {s['agent']: s['memory_mb'] for s in db.all('SELECT agent, memory_mb FROM session WHERE released_at IS NULL')}
         self.why = {r['work']: r for r in db.all('SELECT * FROM waiting WHERE work IS NOT NULL')}
+        self.sure = {r['name']: r['sure'] for r in db.all('SELECT name, sure FROM model')}
 
     def places(self, a):
         """The machines where this agent can work."""
@@ -139,7 +140,7 @@ class Picture:
         if a['model'] and a['state'] == 'signed out':
             return f'{called(a["model"])} needs you to sign in'
         if a['model'] and a['state'] == 'limit' and self.t < a['until']:
-            return f'{called(a["model"])} is used up until {self.at(a["until"])}'
+            return f'{called(a["model"])} is used up' + (f' until {self.at(a["until"])}' if self.sure[a['model']] else '')
         return ''
 
     def machine_name(self, m):
@@ -148,17 +149,19 @@ class Picture:
     def waits(self, w):
         """The engine's own reason why this turn has not started, in plain words. Nothing when it only waits for its agent."""
         r = self.why.get(w['id'])
-        if not r or re.fullmatch(r'\S+ is at work', r['why']):
+        if not r or r['code'] == 'at work':
             return ''
-        why, names = r['why'], {m['name']: self.machine_name(m) for m in self.machines.values()}
-        if m := re.fullmatch(r'(\w+) on (\S+) is in use', why):
-            return f'Waits for {called(m[1])}' if m[1] != 'browser' else 'Waits for a browser'
-        if re.fullmatch(r'\S+ needs [\d.]+ GB, and [\d.]+ GB is free on \S+', why) or 'keeps its free memory' in why:
+        x = json.loads(r['data'])
+        machine = next((self.machine_name(m) for m in self.machines.values() if m['name'] == x.get('machine')), 'its machine')
+        agent, model, thing = self.agents.get(x.get('agent'), {}).get('name', 'an agent'), called(x.get('model', '')), x.get('thing', '')
+        if r['code'] == 'in use':
+            return 'Waits for a browser' if thing == 'browser' else f'Waits for {called(thing)}'
+        if r['code'] in ('no room', 'room kept'):
             return 'Waits for memory'
-        if m := re.fullmatch(r'(\S+) is (off|used up for now)|(\S+) needs a person to sign in|the disk of (\S+) is full', why):
-            return 'Waits: ' + (f'{names.get(m[1], m[1])} is off' if m[2] == 'off' else f'{called(m[1])} is used up' + (f' until {self.at(r["until"])}' if r['until'] else '') if m[2]
-                                else f'{called(m[3])} needs you to sign in' if m[3] else f'the disk of {names.get(m[4], m[4])} is full')
-        return 'Waits: ' + re.sub(r'^(\d+)(?= )', lambda m: self.agents[int(m[1])]['name'] if int(m[1]) in self.agents else 'an agent', why)
+        return 'Waits: ' + {'machine off': f'{machine} is off', 'used up': f'{model} is used up' + (f' until {self.at(r["until"])}' if r['until'] and self.sure.get(x.get('model')) else ''),
+                            'signed out': f'{model} needs you to sign in', 'disk full': f'the disk of {machine} is full', 'too large': f'{agent} needs more memory than {machine} has',
+                            'not connected': f'{model} is not connected', 'not offered': f'no machine has what {agent} needs', 'nobody': 'nobody can do this',
+                            'day used up': 'the minutes of this day are used up; the rest is kept for repairs'}[r['code']]
 
     def nobody(self, w, turn):
         """Nobody can start this turn: say why."""
@@ -400,8 +403,8 @@ class Picture:
         for m in self.db.all('SELECT * FROM model ORDER BY name'):
             back = m['state'] == 'ok' or (m['state'] == 'limit' and self.t >= m['until'])
             tiles.append({'name': called(m['name']), 'state': 'Works' if back else 'Used up' if m['state'] == 'limit' else 'Signed out', 'full': 0 if back else 1,
-                          'note': some(sum(1 for a in self.on.values() if self.agents.get(a['agent']) and self.agents[a['agent']]['model'] == m['name']), 'agent uses', 'agents use') + ' it now.' if back
-                          else f'It works again at {self.at(m["until"])}.' if m['state'] == 'limit' else 'Its agents wait until you sign in.'})
+                          'note': some(sum(1 for a in self.on.values() if self.agents.get(a['agent']) and self.agents[a['agent']]['model'] == m['name']), 'agent uses', 'agents use') + ' it now.' + (f' {m["used"]:.0%} of its limit is used.' if m['used'] is not None else ' How much of its limit is left is unknown.') if back
+                          else (f'It works again at {self.at(m["until"])}.' if m['sure'] else f'It did not say until when. Forge tries again at {self.at(m["until"])}.') if m['state'] == 'limit' else 'Its agents wait until you sign in.'})
         for m in machines:
             if m['xcode']:
                 users, nexts = [a for a in agents if a['booked'] and a['xcode']], [a for a in agents if not a['booked'] and a['xcode'] and a['queue']]
