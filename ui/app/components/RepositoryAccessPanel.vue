@@ -17,7 +17,7 @@ defineProps<{ connections: AccessRowModel[]; accessDescription: string; accessNo
         </div>
         <span v-if="connection.ready" class="text-mint-200">Connected ✓</span>
         <NuxtLink
-          v-else
+          v-else-if="connection.action"
           :to="connection.action.href"
           :target="connection.action.external ? '_blank' : undefined"
           :rel="connection.action.external ? 'noopener noreferrer' : undefined"

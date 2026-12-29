@@ -6,7 +6,7 @@ These pages describe the old server. They stay only while its code is still on
 [`old-forge`](https://github.com/lucbocahut/forge/tree/old-forge) branch.
 Commands that start with `forge install` belong to the old client and exist only there.
 
-Shown as Help in the old web app:
+How the old server works:
 
 - [Getting set up](onboarding.md)
 - [How an issue moves](issue-state-machine.md)

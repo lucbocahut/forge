@@ -33,28 +33,6 @@ beforeEach(() => {
 })
 
 describe('useForgeApi', () => {
-  it('records real response timings only when the page opts in, without payloads or query values', async () => {
-    const previous = window.location.href
-    try {
-      fetchRaw.mockResolvedValue({ status: 200, headers: new Headers({ 'server-timing': 'cache_miss;dur=20, request;dur=22' }),
-        _data: { ok: true, controls_token: 'private-token' } })
-      window.history.replaceState(null, '', '/')
-      const api = useForgeApi()
-      await api.get('/api/board')
-      expect(store['forge-http-timings']!.value).toEqual([])
-      window.history.replaceState(null, '', '/?timings=1')
-      await api.get('/api/board?work=private-work')
-      expect(store['forge-http-timings']!.value).toHaveLength(1)
-      const sample = store['forge-http-timings']!.value[0]
-      expect(sample).toEqual({ view: 'board', source: 'browser', status: 200, fetchMs: expect.any(Number),
-        serverMs: { cache_miss: 20, request: 22 } })
-      expect(JSON.stringify(sample)).not.toContain('private')
-      expect(fetchRaw).toHaveBeenCalledTimes(2)
-    } finally {
-      window.history.replaceState(null, '', previous)
-    }
-  })
-
   it('get returns the payload and stores controls_token', async () => {
     fetchRaw.mockResolvedValue({ headers: new Headers(), status: 200, ok: true, _data: { ok: true, controls_token: 'tok-1', value: 42 } })
     const api = useForgeApi()

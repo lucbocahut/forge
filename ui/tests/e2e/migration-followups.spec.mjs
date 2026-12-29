@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 
 export default async function (page, { base, scenario }) {
   await scenario('default')
-  await page.goto(base + '/onboarding')
+  await page.goto(base + '/settings/repositories')
   await page.locator('main h1').waitFor()
   assert.equal(await page.locator('main').count(), 1, 'the layout owns the only main landmark')
 

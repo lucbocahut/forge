@@ -1,5 +1,4 @@
 import { ForgeApiError } from '~/composables/useForgeApi'
-import type { RuntimeView } from '~/utils/runtime'
 import {
   accessRows, actionMessage, deploymentCard, displayStatus, hintText,
   protectionReport,
@@ -196,7 +195,7 @@ export function useRepository(repoId: import('vue').Ref<number | null>, active: 
     if (loadingDeployments) return
     loadingDeployments = true
     try {
-      deployments.value = (await api.get<RuntimeView>('/api/runtime', { timeout: 15000 })).deployments ?? {}
+      deployments.value = (await api.get<{ deployments?: Record<string, FactoryDeployment> }>('/api/runtime', { timeout: 15000 })).deployments ?? {}
     } catch {
       // A paused or unreachable factory says nothing about the profile: the
       // card keeps the last observation it had rather than claiming a failure.

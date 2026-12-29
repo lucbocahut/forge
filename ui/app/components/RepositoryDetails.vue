@@ -39,7 +39,7 @@ async function closed() { wizard.value = false; await navigateTo(`/settings/repo
         </div>
         <RepositoryChoiceSetting v-if="live && row.configured && row.merge_policy && row.merge_check_revision" id="merge-policy" label="Merging" :value="row.merge_policy"
           :options="[{ value: 'human', label: 'Require human approval' }, { value: 'auto', label: 'Merge after checks' }]" :disabled="busy" :save="updateMergePolicy" v-slot="{ value }">
-          <p v-if="value === 'human'">An authorized reviewer must approve Forge’s pull requests. <NuxtLink to="/settings#approvers" class="text-sky-200 underline">Manage reviewers</NuxtLink></p>
+          <p v-if="value === 'human'">An authorized reviewer must approve Forge’s pull requests.</p>
           <p v-else>Forge merges its pull requests after required checks and approvals pass.</p>
         </RepositoryChoiceSetting>
       </section>
@@ -70,7 +70,6 @@ async function closed() { wizard.value = false; await navigateTo(`/settings/repo
             <p class="text-sm text-muted">GitHub access: {{ row.access_ready ? 'Connected' : 'Needs attention' }}</p>
             <div class="mt-3 flex flex-wrap items-center gap-3">
               <UButton color="neutral" variant="outline" :disabled="busy || !row.access_ready" :loading="checking" @click="check">Refresh repository</UButton>
-              <NuxtLink to="/settings/github" class="text-sm text-sky-200 underline">Manage GitHub access</NuxtLink>
               <span id="repo-checked-at" class="text-xs text-muted">{{ checkedAtText(report, localTime) }}</span>
             </div>
             <RepositoryRulesPanel id-prefix="repo-" :diagnostics-only="true" :row="row" :live="live" :report="report" :display-ready="displayReady" :hint="hint" />

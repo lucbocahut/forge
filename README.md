@@ -17,7 +17,7 @@ branch. It is no longer developed.
 | --- | --- |
 | `forge/` | The old server, which leaves piece by piece. New parts are packages of their own beside it |
 | `forge_client/` | One file of shared checks that the old server still uses |
-| `ui/` | The old web app (Nuxt) |
+| `ui/` | What is left of the old web app (Nuxt): sign-in and repository settings. The new screens will be built here |
 | `deploy/` | The old worker image and its isolation policies |
 | `docs/` | [Documentation](docs/README.md) of the old code that is still here |
 | `tests/` | Tests of everything above |

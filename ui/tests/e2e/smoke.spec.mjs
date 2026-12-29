@@ -7,15 +7,13 @@ import assert from 'node:assert/strict'
 // callback.
 export default async function (page, { base, scenario, requests }) {
   await page.goto(base + '/')
-  assert.equal(await page.title(), 'Board · Forge')
-  // Links on GitHub to the pages the board replaced still arrive somewhere.
-  for (const old of ['/issues', '/issues/1%3A610', '/pull-requests/1/2']) {
+  assert.equal(await page.title(), 'Repositories · Forge')
+  // Links to the screens that are gone still arrive somewhere.
+  for (const old of ['/', '/issues', '/issues/1%3A610', '/pull-requests/1/2', '/onboarding', '/settings', '/settings/github', '/setup-help']) {
     await page.goto(base + old)
-    assert.equal(page.url(), base + '/', old)
+    assert.equal(page.url(), base + '/settings/repositories', old)
   }
   await page.waitForFunction(() => document.querySelector('#__nuxt')?.__vue_app__?.config.globalProperties.$nuxt?.isHydrating === false)
-  await page.getByRole('link', { name: 'Settings', exact: true }).click()
-  await page.waitForURL(base + '/settings')
   const status = await page.evaluate(async () => (await fetch('/api/runtime')).status)
   assert.equal(status, 200)
 
