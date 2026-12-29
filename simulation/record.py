@@ -59,8 +59,8 @@ def picture(db, minute):
         'questions': {q['id']: {**dict(q), 'options': json.loads(q['options'])} for q in db.all('''SELECT q.id, p.name AS project, q.kind, q.text, q.why, q.options, q.advice, q.quiet, q.rings
             FROM question q LEFT JOIN project p ON p.id = q.project WHERE q.ended_at IS NULL''')},
         'queue': turns,
-        'away': sorted(a[0] for a in db.all('''SELECT a.id FROM agent a JOIN machine m ON m.id = a.machine LEFT JOIN model o ON o.name = a.model
-            WHERE NOT m.up OR (o.name IS NOT NULL AND o.state <> 'ok' AND (o.state <> 'limit' OR o.until > ?))''', db.setting('time', 0))),
+        'away': sorted(a[0] for a in db.all('''SELECT a.id FROM agent a LEFT JOIN machine m ON m.id = a.machine LEFT JOIN model o ON o.name = a.model
+            WHERE m.up = 0 OR (o.name IS NOT NULL AND o.state <> 'ok' AND (o.state <> 'limit' OR o.until > ?))''', db.setting('time', 0))),
     }
 
 
@@ -121,8 +121,8 @@ class Recorder:
             db.db.executescript(WATCH)
             self.now = picture(db, minute)
             self.start = json.loads(json.dumps({'at': at, 'projects': [dict(p) for p in db.all('SELECT id, name, rank, ship FROM project ORDER BY rank')],
-                                                'agents': [dict(a) for a in db.all('SELECT a.id, a.name, a.role, a.model, m.name AS machine, a.memory_mb AS memory FROM agent a JOIN machine m ON m.id = a.machine ORDER BY a.id')],
-                                                'machines': [dict(m) for m in db.all('SELECT id, name, memory_mb AS memory, at_once FROM machine')], **self.now}))
+                                                'agents': [dict(a) for a in db.all('SELECT a.id, a.name, a.role, a.model, m.name AS machine, a.memory_mb AS memory FROM agent a LEFT JOIN machine m ON m.id = a.machine ORDER BY a.id')],
+                                                'machines': [{**dict(m), 'offers': json.loads(m['offers'])} for m in db.all('SELECT m.id, m.name, r.size_mb AS memory, m.processors, m.offers FROM machine m JOIN room r ON r.machine = m.id')], **self.now}))
             return
         seen = db.all('SELECT kind, id FROM temp.seen ORDER BY n')
         self.calls += 1
