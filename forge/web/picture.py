@@ -169,6 +169,7 @@ class Picture:
         return 'Waits: ' + {'machine off': f'{machine} is off', 'used up': f'{model} is used up' + (f' until {self.at(r["until"])}' if r['until'] and self.sure.get(x.get('model')) else ''),
                             'signed out': f'{model} needs you to sign in', 'disk full': f'the disk of {machine} is full', 'too large': f'{agent} needs more memory than {machine} has',
                             'not connected': f'{model} is not connected', 'not offered': f'no machine has what {agent} needs', 'nobody': 'nobody can do this',
+                            'little power': f'{machine} has little power, so big jobs run one at a time', 'very little power': f'the battery of {machine} is nearly empty', 'their build': f'somebody else builds an app on {machine}',
                             'day used up': 'the minutes of this day are used up; the rest is kept for repairs'}[r['code']]
 
     def nobody(self, w, turn):
