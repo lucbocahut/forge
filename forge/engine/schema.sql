@@ -19,8 +19,10 @@ CREATE TABLE project (
   state TEXT NOT NULL DEFAULT 'off' CHECK (state IN ('off', 'on', 'stopped')),
   ship TEXT NOT NULL CHECK (ship IN ('merge', 'script', 'iphone')),
   checks TEXT NOT NULL DEFAULT '["test","code"]',                    -- always required, in this order
+  checks_when TEXT NOT NULL DEFAULT '{}',                            -- {"security": ["**/auth*"]}: one more when such a file changed
   scans TEXT NOT NULL DEFAULT '[]',                                  -- [{"name": "logs", "every": 86400}]
   tip TEXT NOT NULL, tip_version INTEGER NOT NULL DEFAULT 0,         -- the newest commit seen on the main branch
+  lock TEXT, lock_tip TEXT, lock_version INTEGER NOT NULL DEFAULT 0, -- what installed packages depend on, and the main version that is about
   live TEXT, synced_at REAL NOT NULL DEFAULT 0);                     -- live: the release that last worked
 
 CREATE TABLE agent (
@@ -44,7 +46,10 @@ CREATE TABLE work (
   checks TEXT NOT NULL, needs TEXT NOT NULL DEFAULT '[]', wish INTEGER REFERENCES agent, wish_by TEXT CHECK (wish_by IN ('manager', 'person')),
   minutes_limit REAL NOT NULL, fresh_from INTEGER NOT NULL DEFAULT 0, -- failures of sessions up to this one are forgiven
   final INTEGER NOT NULL DEFAULT 0, permit INTEGER REFERENCES question, -- a step that cannot be undone, and the option that allowed it
-  head TEXT UNIQUE, merged TEXT, dropped TEXT, made_at REAL NOT NULL, CHECK (merged IS NULL OR dropped IS NULL));
+  head TEXT UNIQUE, pull INTEGER, merged TEXT, dropped TEXT,         -- head: the commit on GitHub, as GitHub signed it
+  merged_on TEXT, merged_by TEXT CHECK (merged_by IN ('forge', 'person')), -- the main version it was merged onto
+  stop TEXT, strange TEXT,                                           -- why it must stop; what somebody else put on its branch
+  made_at REAL NOT NULL, CHECK (merged IS NULL OR dropped IS NULL));
 CREATE INDEX work_open ON work (project) WHERE merged IS NULL AND dropped IS NULL;
 CREATE INDEX work_merged ON work (project, merged) WHERE merged IS NOT NULL;
 CREATE TABLE work_issue (work INTEGER NOT NULL REFERENCES work, project INTEGER NOT NULL, number INTEGER NOT NULL,
@@ -54,7 +59,7 @@ CREATE INDEX issue_work ON work_issue (project, number);
 CREATE TABLE session (                                               -- one turn of one agent; it runs until it has ended
   id INTEGER PRIMARY KEY AUTOINCREMENT, agent INTEGER NOT NULL REFERENCES agent, machine INTEGER NOT NULL REFERENCES machine, memory_mb INTEGER NOT NULL, -- booked until released
   project INTEGER NOT NULL REFERENCES project, work INTEGER REFERENCES work,
-  task TEXT NOT NULL CHECK (task IN ('manage', 'scan', 'build', 'check')), about TEXT NOT NULL DEFAULT '',
+  task TEXT NOT NULL CHECK (task IN ('manage', 'scan', 'build', 'check', 'ready')), about TEXT NOT NULL DEFAULT '',
   head TEXT, tip TEXT, continues INTEGER REFERENCES session, reason TEXT NOT NULL, fence TEXT NOT NULL UNIQUE,
   started_at REAL NOT NULL, seen INTEGER,  -- seen: the machine's report that it runs
   progress_at REAL NOT NULL, deadline REAL NOT NULL,
@@ -68,6 +73,7 @@ CREATE UNIQUE INDEX one_agent ON session (work) WHERE ended_at IS NULL;
 CREATE INDEX session_work ON session (work, id);
 CREATE INDEX session_time ON session (started_at);
 CREATE INDEX session_scan ON session (project, about, id) WHERE task = 'scan';
+CREATE INDEX session_ready ON session (project, machine, id) WHERE task = 'ready';
 CREATE INDEX session_holds ON session (machine) WHERE released_at IS NULL;
 
 CREATE TABLE event (                                                 -- wakes a manager, once
@@ -83,6 +89,9 @@ CREATE TABLE trial (                                                 -- the test
   session INTEGER PRIMARY KEY REFERENCES session, project INTEGER NOT NULL REFERENCES project, head TEXT NOT NULL, tip TEXT NOT NULL,
   result TEXT NOT NULL CHECK (result IN ('passed', 'failed', 'conflict')));
 CREATE INDEX trial_on ON trial (project, head, tip);
+CREATE TABLE public (                                                -- what the public checks on GitHub say about a commit
+  work INTEGER NOT NULL REFERENCES work, head TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('running', 'passed', 'failed')),
+  failed TEXT NOT NULL DEFAULT '[]', after INTEGER NOT NULL, PRIMARY KEY (work, head)) WITHOUT ROWID;           -- after: the newest session then
 CREATE TABLE verdict (                                               -- what an inspector decided about one commit
   work INTEGER NOT NULL REFERENCES work, head TEXT NOT NULL, name TEXT NOT NULL, passed INTEGER NOT NULL CHECK (passed IN (0, 1)),
   counts INTEGER NOT NULL DEFAULT 1,                                 -- 0: only behind the main branch, nobody's mistake
@@ -98,9 +107,11 @@ CREATE TABLE shipped_in (work INTEGER NOT NULL REFERENCES work, release INTEGER 
 
 CREATE TABLE effect (                                                -- everything the engine wants done outside. Open until the world answers
   id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, project INTEGER REFERENCES project, work INTEGER REFERENCES work,
-  kind TEXT NOT NULL CHECK (kind IN ('merge', 'issue', 'close', 'sync', 'clean', 'lock', 'unlock')), data TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('publish', 'merge', 'issue', 'comment', 'close', 'sync', 'clean', 'lock', 'unlock')), data TEXT NOT NULL,
   state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'done', 'refused')), made_at REAL NOT NULL, ended_at REAL, CHECK ((state = 'open') = (ended_at IS NULL)));
+CREATE INDEX effect_work ON effect (work, kind) WHERE work IS NOT NULL;
 CREATE INDEX effect_open ON effect (kind, project) WHERE state = 'open';
+CREATE UNIQUE INDEX one_publish ON effect (work) WHERE kind = 'publish' AND state = 'open';
 CREATE UNIQUE INDEX one_merge ON effect (work) WHERE kind = 'merge' AND state <> 'refused';
 CREATE UNIQUE INDEX merge_in_turn ON effect (project) WHERE kind = 'merge' AND state = 'open';
 
@@ -129,6 +140,7 @@ CREATE VIEW stage AS SELECT w.id AS work, w.project, CASE
   WHEN EXISTS (SELECT 1 FROM session s WHERE s.work = w.id AND s.task = 'build' AND s.ended_at IS NULL) THEN 'workshop'
   WHEN w.head IS NULL THEN CASE WHEN EXISTS (SELECT 1 FROM session s WHERE s.work = w.id) THEN 'workshop' ELSE 'waiting' END
   WHEN EXISTS (SELECT 1 FROM verdict v WHERE v.work = w.id AND v.head = w.head AND NOT v.passed) THEN 'workshop'
+  WHEN EXISTS (SELECT 1 FROM public c WHERE c.work = w.id AND c.head = w.head AND c.state = 'failed') THEN 'workshop'
   WHEN EXISTS (SELECT 1 FROM json_each(w.checks) n WHERE n.value <> 'test' AND NOT EXISTS (SELECT 1 FROM verdict v WHERE v.work = w.id AND v.head = w.head AND v.name = n.value))
     OR NOT EXISTS (SELECT 1 FROM trial t WHERE t.project = w.project AND t.head = w.head AND t.tip = p.tip AND t.result = 'passed') THEN 'inspection'
   ELSE 'dock' END AS stage FROM work w JOIN project p ON p.id = w.project;
@@ -139,6 +151,8 @@ CREATE VIEW room AS SELECT m.id AS machine, m.size_mb - m.fixed_mb - (SELECT coa
 CREATE VIEW held AS                                                  -- waits for the person, or for the manager to look again
   SELECT qw.work FROM question_work qw JOIN question q ON q.id = qw.question WHERE q.ended_at IS NULL
   UNION SELECT work FROM event WHERE handled_at IS NULL AND work IS NOT NULL
+  UNION SELECT id FROM work WHERE strange IS NOT NULL OR stop IS NOT NULL
+  UNION SELECT work FROM effect WHERE kind = 'publish' AND state = 'open'
   UNION SELECT i.work FROM event e JOIN work_issue i ON i.project = e.project AND i.number = e.number WHERE e.handled_at IS NULL;
 CREATE VIEW outcome AS                                               -- what became of each finished session, to compare models later
   SELECT s.id AS session, s.agent, s.model, s.project, s.work, s.task, s.about, s.started_at, s.ended_at, s.minutes, s.tokens_in, s.tokens_cached, s.tokens_out, s.ending,
@@ -152,7 +166,8 @@ CREATE VIEW inbox AS SELECT q.* FROM question q LEFT JOIN project p ON p.id = q.
 CREATE TRIGGER session_begins BEFORE INSERT ON session WHEN
   coalesce((SELECT value FROM setting WHERE name = 'mode'), 'stopped') <> 'running' OR (SELECT state FROM project WHERE id = NEW.project) <> 'on' OR NEW.ended_at IS NOT NULL
   OR (NEW.work IS NOT NULL AND NEW.project <> (SELECT project FROM work WHERE id = NEW.work))
-  OR (SELECT role FROM agent WHERE id = NEW.agent) <> CASE NEW.task WHEN 'manage' THEN 'manager' WHEN 'scan' THEN 'watch' WHEN 'build' THEN 'builder' ELSE NEW.about END
+  OR (SELECT role FROM agent WHERE id = NEW.agent) <> CASE NEW.task WHEN 'manage' THEN 'manager' WHEN 'scan' THEN 'watch' WHEN 'build' THEN 'builder' WHEN 'ready' THEN 'test' ELSE NEW.about END
+  OR (NEW.task = 'ready' AND (NEW.work IS NOT NULL OR NEW.head IS NOT NULL OR NEW.tip IS NOT (SELECT tip FROM project WHERE id = NEW.project)))   -- packages come from the main branch alone
   OR (NEW.task = 'manage' AND NEW.project <> (SELECT manages FROM agent WHERE id = NEW.agent))
   OR (NEW.task <> 'manage' AND NOT EXISTS (SELECT 1 FROM allowed WHERE project = NEW.project AND agent = NEW.agent))
 BEGIN SELECT RAISE(ABORT, 'this agent may not do this here'); END;
@@ -187,10 +202,10 @@ BEGIN SELECT RAISE(ABORT, 'finished work never changes'); END;
 CREATE TRIGGER no_circle BEFORE UPDATE OF after ON work WHEN NEW.after IS NOT NULL AND EXISTS (
   WITH RECURSIVE up(id) AS (SELECT NEW.after UNION SELECT w.after FROM work w JOIN up ON w.id = up.id WHERE w.after IS NOT NULL) SELECT 1 FROM up WHERE id = NEW.id)
 BEGIN SELECT RAISE(ABORT, 'work cannot wait for itself'); END;
-CREATE TRIGGER merge_checked BEFORE INSERT ON effect WHEN NEW.kind = 'merge' AND ((SELECT stage FROM stage WHERE work = NEW.work) IS NOT 'dock'
+CREATE TRIGGER merge_checked BEFORE INSERT ON effect WHEN NEW.kind = 'merge' AND ((SELECT strange FROM work WHERE id = NEW.work) IS NOT NULL OR (SELECT stage FROM stage WHERE work = NEW.work) IS NOT 'dock'
   OR json_extract(NEW.data, '$.head') IS NOT (SELECT head FROM work WHERE id = NEW.work) OR json_extract(NEW.data, '$.tip') IS NOT (SELECT tip FROM project WHERE id = NEW.project))
 BEGIN SELECT RAISE(ABORT, 'only work that passed every check is merged'); END;
-CREATE TRIGGER merge_proven BEFORE UPDATE OF merged ON work WHEN NEW.merged IS NOT NULL AND NOT EXISTS (SELECT 1 FROM effect WHERE work = NEW.id AND kind = 'merge' AND state = 'done')
+CREATE TRIGGER merge_proven BEFORE UPDATE OF merged ON work WHEN NEW.merged IS NOT NULL AND NEW.merged_by IS NOT 'person' AND NOT EXISTS (SELECT 1 FROM effect WHERE work = NEW.id AND kind = 'merge' AND state = 'done')
 BEGIN SELECT RAISE(ABORT, 'merged is what was confirmed'); END;
 CREATE TRIGGER ship_merged BEFORE INSERT ON shipped_in WHEN (SELECT merged FROM work WHERE id = NEW.work) IS NULL
   OR (SELECT project FROM work WHERE id = NEW.work) <> (SELECT project FROM release WHERE id = NEW.release) BEGIN SELECT RAISE(ABORT, 'only merged work ships'); END;

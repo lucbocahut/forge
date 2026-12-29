@@ -66,7 +66,7 @@ class Sessions(Case):
 
     def test_an_inspector_gives_a_verdict_and_can_hand_in_no_code(self):
         w = self.world
-        w.start('f1', ['commit'], task='check', about='code', head=w.commits[0], result={'passed': True, 'finding': ''})
+        w.start('f1', ['commit'], task='check', about='code', head=w.commits[0], result={'passed': True, 'findings': [], 'looked_at': ['new.txt']})
         done = w.finish('f1')
         self.assertTrue(done['result']['passed'])
         self.assertNotIn('head', done['result'])
@@ -211,6 +211,15 @@ class Sessions(Case):
         self.assertFalse(w.runner.folder('f1').exists())
         w.runner.published('f1'); w.step()                             # heard twice: nothing happens
         self.assertEqual(w.runner.all(), [])
+
+    def test_a_result_the_engine_names_goes_with_its_work(self):
+        w = self.world
+        w.start('f1', ['commit'], work=1); w.start('f2', ['commit'], work=1)
+        w.finish('f1', 'f2')
+        w.extra = [{'do': 'clean', 'key': 'c1', 'machine': 'server', 'works': [1], 'results': ['f1']}]
+        w.step()
+        self.assertFalse(w.runner.folder('f1').exists())
+        self.assertTrue(w.runner.result('f2').exists())                # not named: this may be the only copy
 
     def test_killed_while_deleting_it_goes_on(self):
         w = self.world

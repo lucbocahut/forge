@@ -140,7 +140,7 @@ class Shop(World):
     def do_check(self, c):
         out = super().do_check(c)
         if out.get('passed') is False:
-            out['finding'] = self.rnd.choice(FINDINGS.get(c['about'], ['something is missing']))
+            out['findings'][0]['problem'] = self.rnd.choice(FINDINGS.get(c['about'], ['something is missing'])).capitalize() + '.'
         return out
 
     # ---- the real person

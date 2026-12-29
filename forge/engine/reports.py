@@ -2,11 +2,14 @@
 
 `report` answers 'taken', 'known' (nothing new) or 'gone' (too late to matter); the sender may forget it after any of these.
 """
+from fnmatch import fnmatch
 import json
 import sqlite3
 
 BAD = (KeyError, TypeError, ValueError, IndexError, AttributeError, sqlite3.IntegrityError)
 FLOOD = 5
+STOP = {'text': 'Stop this project', 'then': 'Nothing starts there until you switch it on.', 'do': 'stop'}
+DROP = {'text': 'Drop it', 'then': 'The work stops. The issue stays open.', 'do': 'drop'}
 
 
 def need(true, why='not a usable answer'):
@@ -92,6 +95,10 @@ class Reports:
         if f.get('away'):                  # the model refused: nobody's failure
             self.end(s, 'away')
             return 'taken'
+        if isinstance(f['result'], dict) and f['result'].get('failed'):
+            self.end(s, 'failed')
+            self.note(f'It failed: {str(f["result"]["failed"])[:600]}', s['project'], s['work'])
+            return 'taken'
         try:
             with self.db.attempt():
                 getattr(self, 'done_' + s['task'])(s, f['result'])
@@ -102,21 +109,23 @@ class Reports:
         return 'taken'
 
     def done_build(self, s, result):
-        head = words(result['head'], 100)
-        need(not self.db.value("SELECT 1 FROM trial WHERE head = ?", head), 'this commit was handed in before')
-        self.db.write('UPDATE work SET head = ? WHERE id = ?', head, s['work'])
-        self.db.write('UPDATE session SET made = ? WHERE id = ?', head, s['id'])
-        for name in result.get('checks', []):        # files that need one more check
-            checks = json.loads(self.db.value('SELECT checks FROM work WHERE id = ?', s['work']))
-            if name not in checks:
-                self.db.write('UPDATE work SET checks = ? WHERE id = ?', json.dumps(checks + [words(name, 40)]), s['work'])
+        """The commits wait on their machine. The work has them only once GitHub does, under the number GitHub gives."""
+        w = self.db.row('SELECT * FROM work WHERE id = ?', s['work'])
+        self.db.add('effect', key=f'publish:{s["id"]}', project=s['project'], work=s['work'], kind='publish', made_at=self.t, data={
+            'title': w['title'], 'text': '\n'.join([f'- {words(x, 4000)}' for x in result['changes']] + ['', 'Tested: ' + words(result['how_tested'], 4000)])[:20000], 'issues': self.numbers(w), 'session': s['fence'],
+            'machine': self.db.value('SELECT name FROM machine WHERE id = ?', s['machine']),
+            'head': words(result['head'], 100), 'base': s['head'] or s['tip'], 'with': [s['tip']] if s['head'] else []})
+
+    def done_ready(self, s, result):
+        need(result['result'] == 'passed', 'the packages could not be installed')
 
     def done_check(self, s, result):
         if s['about'] == 'test':
             self.db.add('trial', session=s['id'], project=s['project'], head=s['head'], tip=s['tip'], result=result['result'])
         else:
-            need(result['passed'] is True or result['passed'] is False, 'no clear verdict')
-            self.db.add('verdict', work=s['work'], head=s['head'], name=s['about'], passed=int(result['passed']), session=s['id'], finding=str(result.get('finding', ''))[:4000])
+            found = [f'{words(x["where"], 1000)}: {words(x["problem"], 4000)} Happens when: {words(x["happens_when"], 4000)}' for x in result['findings']]
+            need(result['passed'] is (not found), 'passed is true exactly when there are no findings')
+            self.db.add('verdict', work=s['work'], head=s['head'], name=s['about'], passed=int(result['passed']), session=s['id'], finding='\n'.join(found)[:12000])
 
     def done_scan(self, s, result):
         p = self.db.row('SELECT * FROM project WHERE id = ?', s['project'])
@@ -207,6 +216,95 @@ class Reports:
         n = self.db.write('UPDATE project SET tip = ?, tip_version = ? WHERE name = ? AND tip_version < ?', f['tip'], f['version'], f['project'], f['version']).rowcount
         return 'taken' if n else 'known'
 
+    def on_lock(self, f):
+        """What the installed packages of the main version depend on; empty when there are none."""
+        return 'taken' if self.db.write('UPDATE project SET lock = ?1, lock_tip = ?2, lock_version = ?3 WHERE name = ?4 AND lock_version <= ?3 AND (lock_tip IS NOT ?2 OR lock IS NOT ?1)',
+                                        f['lock'], f['tip'], f['version'], f['project']).rowcount else 'known'
+
+    def on_published(self, f):
+        db, e = self.db, self.db.row('SELECT * FROM effect WHERE key = ?', f['key'])
+        if not e or e['state'] != 'open':
+            return 'known'
+        db.write('UPDATE effect SET state = ?, ended_at = ? WHERE id = ?', 'done' if f['ok'] else 'refused', self.t, e['id'])
+        w = db.row('SELECT * FROM work WHERE id = ?', e['work'])
+        if not f['ok']:
+            self.note(f'GitHub did not take a result: {str(f.get("why", ""))[:300]}', e['project'], e['work'])
+        elif w['merged'] is None and w['dropped'] is None:
+            checks, rules = json.loads(w['checks']), json.loads(db.value('SELECT checks_when FROM project WHERE id = ?', e['project']))
+            more = [name for name, files in rules.items() if name not in checks and any(fnmatch('/' + x, files_) or fnmatch(x, files_) for x in f['files'] for files_ in files)]
+            db.write('UPDATE work SET head = ?, pull = ?, checks = ? WHERE id = ?', f['head'], f['pull'], json.dumps(checks + more), w['id'])
+            db.write('UPDATE session SET made = ? WHERE fence = ?', f['head'], json.loads(e['data'])['session'])
+        return 'taken'
+
+    def on_commented(self, f):
+        return self.on_effect(f)
+
+    def on_comment(self, f):
+        """Only words that count wake a manager. The text itself is read by the manager, not kept here."""
+        p = self.project(f['project'])
+        if not f['trusted'] or not self.db.value('SELECT 1 FROM issue WHERE project = ? AND number = ? AND open AND trusted', p['id'], f['number']):
+            return 'gone'
+        before = self.db.row("SELECT count(*) AS n, count(*) - count(handled_at) AS open FROM event WHERE project = ? AND kind = 'comment' AND number = ? AND json_extract(data, '$.comment') = ?", p['id'], f['number'], f['comment'])
+        if before['open']:
+            return 'known'                 # it will read the newest words anyway
+        self.wake(p['id'], 'comment', f'comment:{f["comment"]}:{before["n"]}', number=f['number'], data={'comment': f['comment'], 'author': f['author']})
+        return 'taken'
+
+    def unfinished(self, f):
+        """The work a fact is about, if it is this project's and not over."""
+        return self.db.row('SELECT w.* FROM work w JOIN project p ON p.id = w.project WHERE w.id = ? AND p.name = ? AND w.merged IS NULL AND w.dropped IS NULL', f['work'], f['project'])
+
+    def on_checks(self, f):
+        w = self.unfinished(f)
+        if not w or w['head'] != f['head']:
+            return 'gone'
+        self.db.write('''INSERT INTO public VALUES (?, ?, ?, ?, (SELECT coalesce(max(id), 0) FROM session)) ON CONFLICT DO UPDATE SET state = excluded.state, failed = excluded.failed''',
+                      w['id'], f['head'], f['state'], json.dumps(f['failed']))
+        return 'taken'
+
+    def on_pull(self, f):
+        """A person merged or closed the pull request. That is their decision: it is done, or it stops."""
+        w = self.unfinished(f)
+        if not w:
+            old = self.db.row('SELECT w.* FROM work w JOIN project p ON p.id = w.project WHERE w.id = ? AND p.name = ? AND w.dropped IS NOT NULL', f['work'], f['project'])
+            if old and f['state'] == 'merged':     # work that was given up is in the main version after all: its manager looks again at what replaced it
+                for n in self.numbers(old):
+                    self.wake(old['project'], 'merged by hand', f'by hand:{old["id"]}:{n}', number=n, data={'was': old['title']})
+                self.note(f'A person merged "{old["title"]}", which was dropped.', old['project'], old['id'])
+            return 'known'
+        s = self.open_session(w['id'])
+        if s:
+            self.end(s, 'dropped')
+        if f['state'] == 'merged':
+            self.db.write("UPDATE work SET merged = ?, merged_by = 'person' WHERE id = ?", f['commit'], w['id'])
+            self.note('A person merged it on GitHub.', w['project'], w['id'])
+        else:
+            self.db.write('UPDATE work SET stop = ? WHERE id = ?', 'its pull request was closed on GitHub', w['id'])
+        return 'taken'
+
+    def on_strange(self, f):
+        """Somebody else changed or deleted Forge's branch. Nothing of it may ever be merged by Forge."""
+        w = self.unfinished(f)
+        if not w or w['strange'] or w['head'] != f['head']:
+            return 'known'
+        s = self.open_session(w['id'])
+        if s:
+            self.end(s, 'dropped')
+        self.db.write('UPDATE work SET strange = ? WHERE id = ?', f['found'] or 'deleted', w['id'])
+        again = {'text': 'Start it again', 'then': 'The manager plans it again, on a new branch. The changed branch stays as it is.', 'do': 'again'}
+        self.ask(f'strange:{w["id"]}', 'strange', w['project'], f'Somebody else changed the branch of "{w["title"]}".', words(f['why'], 1000) + ' Forge stopped this job and will not merge it.',
+                 [again, STOP if w['repairs'] else DROP], 0, 'After a day it is started again on a new branch.', works=[w['id']])
+        return 'taken'
+
+    def on_trouble(self, f):
+        """Something at GitHub that only a person can repair."""
+        cause = f'github:{f["why"]}'
+        if self.asked_lately(cause):
+            return 'known'
+        self.ask(cause, 'github', None, 'GitHub does not let Forge work.', words(f['why'], 1000), [{'text': 'I repaired it', 'then': 'Forge tries again by itself.'}, {'text': 'Not now', 'then': 'Forge asks again in a day.'}],
+                 0, 'Nothing is merged or read there. Agents finish what they have.', waits=True, data={'project': self.project(f['project'])['id']})
+        return 'taken'
+
     def on_effect(self, f):
         """What became of something the engine wanted."""
         db, e = self.db, self.db.row('SELECT * FROM effect WHERE key = ?', f['key'])
@@ -215,14 +313,14 @@ class Reports:
         db.write('UPDATE effect SET state = ?, ended_at = ? WHERE id = ?', 'done' if f['ok'] else 'refused', self.t, e['id'])
         if e['kind'] == 'merge':
             if f['ok']:
-                db.write('UPDATE work SET merged = ? WHERE id = ?', f['tip'], e['work'])
+                db.write("UPDATE work SET merged = ?, merged_on = ?, merged_by = 'forge' WHERE id = ? AND merged IS NULL", f['tip'], f['on'], e['work'])
                 self.note('Merged.', e['project'], e['work'])
             db.write('UPDATE project SET tip = ?, tip_version = ? WHERE id = ? AND tip_version < ?', f['tip'], f['version'], e['project'], f['version'])
         if e['kind'] == 'sync' and f['ok']:
             db.write('UPDATE project SET synced_at = ? WHERE id = ?', self.t, e['project'])
             for x in f['issues']:
                 self.on_issue(x)
-            self.on_tip(f['tip'])
+            self.on_tip({'project': f['project'], **f['tip']})
         return 'taken'
 
     # ---- releases, break-ins
