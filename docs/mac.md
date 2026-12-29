@@ -25,15 +25,40 @@ A busy Mac makes tests fail that are fine. So a failure is only the builder's if
 
 | In the log | Answer | How sure |
 |---|---|---|
-| A compile error, a failed assertion, a crash message, Swift's `Fatal error` | `failed`. Anything that did not start next to it is left out | certain |
+| A compile error, a crash message, Swift's `Fatal error` | `failed`, also on a busy Mac. Anything that did not start next to it is left out | certain |
+| A failed test | `failed` | certain |
+| A failed test, no start or no answer while the Mac was starved: `usage.starved` in `forge/machines` | `machine`, once more. Again: `machine`, "the Mac is too busy" | likely |
 | The app or the tests did not start or answer, or time ran out | `machine`, once more. Again the same: `machine`, for the manager | likely, then unclear |
 | The app ran and then was gone, without a crash message | `machine`, once more. Again: `failed` | unclear, then likely |
 | No space, no simulator, the build was stopped | `machine`, once more, then for the manager | certain |
 | Nothing known | `failed`, with the end of the log | likely |
 
-A last build that passes always wins. An assertion that fails only because the Mac was slow cannot be told from a real one.
+A last build that passes always wins. Without the lines below, a test that fails only because the Mac was slow cannot be told from a real mistake.
 
-**An app that crashes while it starts** can look like one that never started, because the test only says that there is no process. A project can make the difference visible: let the workflow print one line `Forge crash report: <name> <reason>` for each crash report written during the build, in a step after `Build and test`. Forge then counts it as a crash. Without that line such an app reaches the manager after two builds, with both explanations. This has been tested with made-up logs only.
+**An app that crashes while it starts** can look like one that never started, because the test only says that there is no process. With the lines below Forge can see a crash. Without them such an app reaches the manager after two builds, with both explanations.
+
+## What the workflow has to say
+
+Two lines, printed after the build: how busy the Mac was, and which crash reports the app left.
+
+```yaml
+      - name: Build and test
+        run: |
+          touch "$RUNNER_TEMP/begun"
+          (while :; do sysctl -n vm.loadavg | cut -d ' ' -f 2; sleep 5; done) > "$RUNNER_TEMP/load" 2> /dev/null < /dev/null &
+          trap "kill $! || true" EXIT
+          # ... the project's own build and tests
+
+      - name: What the Mac saw
+        if: always()
+        run: |
+          awk -v n="$(sysctl -n hw.ncpu)" '$1 > most { most = $1 } END { if (NR) print "Forge load: " most " of " n }' "$RUNNER_TEMP/load" || true
+          find ~/Library/Logs/DiagnosticReports -name 'MyApp-*.ips' -newer "$RUNNER_TEMP/begun" 2> /dev/null | while read -r report; do
+            echo "Forge crash report: MyApp $(grep -o 'EXC_[A-Z_]*' "$report" | head -1)"
+          done || true
+```
+
+Put the name of the app's own program for `MyApp`: other programs in the simulator crash too, and those are not the builder's. The load line only counts after the build has ended, so the build's own output cannot excuse a failed test. The crash line has been tested with made-up logs only.
 
 ## Why building again goes through the pull request
 

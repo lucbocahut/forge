@@ -110,6 +110,32 @@ class FaultTest(unittest.TestCase):
         for nothing in (None, '', '\n \n', '##[error]Process completed with exit code 65.'):
             self.assertEqual((failed(nothing)['what'], failed(nothing)['sure']), ('setup', 'unclear'))
 
+    def test_a_failed_test_on_a_starved_mac_is_built_once_more(self):
+        busy, fine = '\nForge load: 391.98 of 10', '\nForge load: 12.5 of 10'
+        test = UI + 'XCTAssertEqual failed: ("0") is not equal to ("1")\n##[error]Process completed with exit code 65.'
+        swift = '✘ Test adds() recorded an issue at Count.swift:9:5: Expectation failed\n##[error]x'
+        named = "Test case 'TapTests.testTap()' failed on 'Clone 1' (3.2 seconds)\n##[error]x"
+        for text in (test, swift, named, SILENT, REAL, UI + 'Lost connection to the application (pid 12).\n##[error]x'):
+            with self.subTest(text[-90:]):
+                first, second = failed(text + busy), failed(text + busy, builds=2)
+                self.assertEqual((first['what'], first['again']), ('busy', True))
+                self.assertEqual((second['what'], second['again']), ('busy', False))
+                self.assertIn('too busy. Up to 392 programs wanted one of its 10 processors', second['why'])
+        self.assertEqual(failed('x\n##[error]has timed out after 30 minutes' + busy, 'timed_out')['what'], 'busy')
+        for text in (test, swift, named, REAL):
+            self.assertEqual(failed(text + fine)['state'], 'failed')
+
+    def test_a_starved_mac_excuses_no_compile_error_and_no_crash(self):
+        test, busy = UI + 'XCTAssertEqual failed: 0', '\n##[error]x\nForge load: 391.98 of 10'
+        for real in ("App/Main.swift:12:9: error: cannot find 'x' in scope", 'App/Main.swift:12: Fatal error: Index out of range', UI + 'com.example.App crashed in main', 'ld: symbol not found'):
+            answer = failed(real + ('' if real.startswith('ld') else '\n' + test) + busy)
+            self.assertEqual((answer['state'], len(answer['findings'])), ('failed', 1), real)
+
+    def test_only_the_workflow_says_how_busy_it_was(self):
+        for line in ('Forge load: 391.98 of 10\n##[error]x', '##[error]x\necho "Forge load: 391.98 of 10"', '##[error]x\nForge load: many of 10', '##[error]x\nForge load: 99 of 0x'):
+            self.assertEqual(failed(UI + 'XCTAssertEqual failed: 0\n' + line)['state'], 'failed', line)
+        self.assertEqual(log.read('##[error]x\nForge load: 3 of 10\nForge load: 40.5 of 10').load, (40.5, 10))
+
     def test_a_crash_is_the_codes_fault_also_when_nothing_answered_afterwards(self):
         for text in ('App/Main.swift:12: Fatal error: Index out of range\n' + SILENT, UI + 'com.example.App crashed in -[Main start]\n' + SILENT,
                      UI + 'Failed to launch com.example.App: The process did launch, but has since exited or crashed.',
@@ -133,13 +159,14 @@ class LogTest(unittest.TestCase):
     def test_errors_and_failing_tests_each_once(self):
         root = '/Library/Example/runners/app/_work/app/app/'
         line = f"{root}App/Main.swift:12:9: error: cannot find 'x' in scope"
-        found = log.read('\n'.join((
+        read = log.read('\n'.join((
             f'2026-12-28T10:00:00.1234567Z \x1b[31m{line}\x1b[0m', line, f'{root}AppTests/Count.swift:8: error: -[AppTests.Count testAdd] : XCTAssertEqual failed',
             "Test Case '-[AppTests.Count testAdd]' failed (0.1 seconds).", "Test case 'TapTests.testTap()' failed on 'Clone 1 of iPhone' (3.2 seconds)",
-            '✘ Test adds() recorded an issue at Count.swift:9:5: Expectation failed', '##[error]Process completed with exit code 65.', 'x.swift:1: error: cleanup'))).code
+            '✘ Test adds() recorded an issue at Count.swift:9:5: Expectation failed', '##[error]Process completed with exit code 65.', 'x.swift:1: error: cleanup')))
+        found = read.code + read.tests
         self.assertEqual([(f.file, f.line, f.problem) for f in found], [
             ('App/Main.swift', 12, "cannot find 'x' in scope"), ('AppTests/Count.swift', 8, '-[AppTests.Count testAdd] : XCTAssertEqual failed'),
-            ('Count.swift', 9, 'adds(): Expectation failed'), ('', None, 'Failing test: TapTests.testTap()')])
+            ('Count.swift', 9, 'adds() recorded an issue: Expectation failed'), ('', None, 'Failing test: TapTests.testTap()')])
 
     def test_an_unknown_failure_carries_the_end_of_the_log(self):
         self.assertIn('something odd', failed('something odd')['finding'])
