@@ -9,7 +9,6 @@ from urllib.parse import urlsplit
 from urllib.request import Request
 
 from ..github.wire import Away, No
-from ..machines.usage import starved
 from . import log as logs
 
 WORKFLOW = '.github/workflows/mac.yml'
@@ -29,10 +28,9 @@ WHY = {
     'not run': 'GitHub finished without running the Mac build.',
     'stopped': 'The Mac build was stopped before it finished.',
     'setup': 'The Mac could not prepare or run the build.',
-    'busy': 'The Mac was too busy while the tests ran, so a failed test says nothing.',
-    'silent': 'The app or its tests did not start or answer in time. The Mac may be too busy.',
+    'waited': 'Something did not start, answer or appear in time. The Mac may be too busy, or the app hangs.',
 }
-REPEAT = {'not run', 'stopped', 'setup', 'silent', 'busy'}        # the others do not get better by building again
+REPEAT = {'not run', 'stopped', 'setup', 'waited'}        # the others do not get better by building again
 
 
 def look(project, now, head, base, since, runner):
@@ -41,14 +39,15 @@ def look(project, now, head, base, since, runner):
     trusted, used = file(project, base), file(project, head)
     runs = [r for r in listed(project, f'/actions/runs?head_sha={head}&event=pull_request', 'workflow_runs') if ours(project, r, head)]
     run = max(runs, key=lambda r: (r['run_number'], r['run_attempt']), default=None)
-    jobs, log, artifacts = [], None, []
+    jobs, log, before, artifacts = [], None, None, []
     if run:
         jobs = listed(project, f'/actions/runs/{run["id"]}/attempts/{run["run_attempt"]}/jobs', 'jobs')
         job = only(run, jobs)
         if job and job['status'] == 'completed' and step(job).get('conclusion') not in (None, 'success', 'skipped'):
             log = text(project, f'/actions/jobs/{job["id"]}/logs')
             artifacts = listed(project, f'/actions/runs/{run["id"]}/artifacts', 'artifacts')
-    return judge(now, head, run, jobs, since=since, runner=runner, trusted=trusted, used=used, builds=sum(r['run_attempt'] for r in runs), log=log, artifacts=artifacts)
+            before = earlier(project, runs, run)
+    return judge(now, head, run, jobs, since=since, runner=runner, trusted=trusted, used=used, builds=sum(r['run_attempt'] for r in runs), log=log, before=before, artifacts=artifacts)
 
 
 def ours(project, run, head):
@@ -56,8 +55,8 @@ def ours(project, run, head):
             and all((run.get(k) or {}).get('full_name') == project.name for k in ('repository', 'head_repository')))
 
 
-def judge(now, head, run, jobs, *, since, runner, trusted, used, builds=1, log=None, artifacts=()):
-    """`trusted` and `used`: git's number of the workflow file at the base and at the head."""
+def judge(now, head, run, jobs, *, since, runner, trusted, used, builds=1, log=None, before=None, artifacts=()):
+    """`trusted` and `used`: git's number of the workflow file at the base and at the head. `before`: the log of the build of this commit before this one."""
     def answer(state, **more):
         return dict(kind='mac', head=head, state=state, url=run and run['html_url'], builds=builds, **more)
 
@@ -68,14 +67,13 @@ def judge(now, head, run, jobs, *, since, runner, trusted, used, builds=1, log=N
         words = '\n'.join(map(str, findings))[:WORDS - 200] + (f'\nScreenshot and test summary: {run["html_url"]}/artifacts/{shot}' if shot else '')
         return answer('failed', finding=words, findings=[dict(file=f.file, line=f.line, problem=f.problem) for f in findings], sure=sure)
 
-    def machine(what, sure='certain', seen=()):
+    def machine(what, sure='certain', found=()):
         again = what in REPEAT and builds < BUILDS
         why = WHY[what]
-        if what == 'silent' and not again:
-            why = f'The app or its tests did not start or answer, in {builds} builds. The Mac is too busy, or the app hangs or stops while it starts.'
-        if what == 'busy' and not again:
-            why = f'The Mac is too busy. Up to {seen_load[0]:.0f} programs wanted one of its {seen_load[1]} processors, and tests failed. This was build {builds} of the same commit.'
-        return answer('machine', what=what, why=why, again=again, sure=sure, seen=[str(f) for f in seen])
+        if what == 'waited' and not again:
+            why = (f'The Mac is too busy: others used {seen.others[0]:.0f} of its {seen.others[1]} processors, and something did not start, answer or appear in time.'
+                   if seen.busy() else 'Each build of this commit stopped at something else that did not start, answer or appear in time.') + f' This was build {builds}.'
+        return answer('machine', what=what, why=why, again=again, sure=sure, seen=[str(f) for f in found])
 
     # A pull request runs its own copy of the workflow. A changed copy proves nothing.
     if not trusted:
@@ -107,24 +105,33 @@ def judge(now, head, run, jobs, *, since, runner, trusted, used, builds=1, log=N
         return machine('stopped' if job['conclusion'] == 'cancelled' else 'setup')
 
     seen = logs.read(log)
-    seen_load = seen.load
-    busy = bool(seen_load and starved(*seen_load))
-    real = seen.code if busy else seen.code + seen.tests
-    if real:                                              # next to a real failure, what the machine did is only noise
-        return failed(real, 'certain')
+    if seen.code:                                         # whatever the Mac did, this is wrong. What only waited is left out
+        return failed(seen.code, 'certain')
     if seen.broken:
         return machine('setup')
-    if busy and (seen.tests or seen.gone or seen.silent or built == 'timed_out'):
-        return machine('busy', 'likely', seen.tests + seen.gone + seen.silent)
-    if seen.gone:
-        return failed(seen.gone, 'likely') if builds >= BUILDS else machine('silent', 'unclear', seen.gone)
-    if seen.silent or built == 'timed_out':
-        return machine('silent', 'likely' if builds < BUILDS else 'unclear', seen.silent)
+    waited = seen.waited or ((logs.Finding('', None, 'The build took too long and was stopped.'),) if built == 'timed_out' else ())
+    if waited:
+        known = {f.same() for f in logs.read(before).waited} if before else set()
+        again = [f for f in waited if f.same() in known]
+        if builds >= BUILDS and again and not seen.busy():     # twice the same, and nobody else took the Mac
+            return failed(again, 'likely')
+        return machine('waited', 'likely' if builds < BUILDS else 'unclear', waited)
     if built == 'cancelled' or job['conclusion'] == 'cancelled':
         return machine('stopped')
     if not seen.tail:
         return machine('setup', 'unclear')                # nobody can repair a failure without a reason
     return failed([logs.Finding('', None, 'The Mac build failed. The end of its log:\n' + seen.tail)], 'likely')
+
+
+def earlier(project, runs, run):
+    """The log of the build of this commit before this one, or None."""
+    past = [(r, n) for r in runs for n in range(1, r['run_attempt'] + 1) if (r['run_number'], n) < (run['run_number'], run['run_attempt'])]
+    if not past:
+        return None
+    r, n = max(past, key=lambda x: (x[0]['run_number'], x[1]))
+    then = {**r, 'run_attempt': n}
+    job = only(then, listed(project, f'/actions/runs/{r["id"]}/attempts/{n}/jobs', 'jobs'))
+    return text(project, f'/actions/jobs/{job["id"]}/logs') if job and job['conclusion'] != 'success' else None
 
 
 def only(run, jobs):

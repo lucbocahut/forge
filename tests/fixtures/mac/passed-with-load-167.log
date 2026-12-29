@@ -1,0 +1,14 @@
+2026-12-29T16:32:43.2774020Z 2026-12-29 17:32:43.276 xcodebuild[20441:24509017] [MT] IDELaunchParametersSnapshot: no debugger version
+2026-12-29T16:32:55.4540110Z Testing started
+2026-12-29T16:32:55.4611260Z App tests passed. Results: build/App.xcresult
+2026-12-29T16:32:55.4729100Z ##[group]Run awk -v n="$(sysctl -n hw.ncpu)" '$1 > most { most = $1 } END { if (NR) print "Forge load: " most " of " n }' "$RUNNER_TEMP/load" || true
+2026-12-29T16:32:55.4729820Z [36;1mawk -v n="$(sysctl -n hw.ncpu)" '$1 > most { most = $1 } END { if (NR) print "Forge load: " most " of " n }' "$RUNNER_TEMP/load" || true[0m
+2026-12-29T16:32:55.4730490Z [36;1mfind ~/Library/Logs/DiagnosticReports -name 'App-*.ips' -newer "$RUNNER_TEMP/begun" 2> /dev/null | while read -r report; do[0m
+2026-12-29T16:32:55.4731060Z [36;1m  echo "Forge crash report: App $(grep -o 'EXC_[A-Z_]*' "$report" | head -1)"[0m
+2026-12-29T16:32:55.4731380Z [36;1mdone || true[0m
+2026-12-29T16:32:55.4744300Z shell: /bin/bash -e {0}
+2026-12-29T16:32:55.4744460Z env:
+2026-12-29T16:32:55.4746320Z ##[endgroup]
+2026-12-29T16:32:55.5069420Z Forge load: 167.63 of 10
+2026-12-29T16:32:55.5203040Z ##[group]Run xcrun simctl launch "$UDID" com.example.app && sleep 5 || true   # The tests close it.
+2026-12-29T16:32:55.5203650Z [36;1mxcrun simctl launch "$UDID" com.example.app && sleep 5 || true   # The tests close it.[0m

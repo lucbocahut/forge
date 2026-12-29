@@ -1,6 +1,7 @@
 """forge/mac: what a Mac build says about one commit, and whose fault a failure is."""
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+import re
 import sys
 import threading
 import time
@@ -90,80 +91,71 @@ class FaultTest(unittest.TestCase):
         self.assertIn('("2") is not equal to ("1")', answer['finding'])
         self.assertNotIn('process ID', answer['finding'])
 
-    def test_the_real_log_without_its_mistake_is_the_machines_fault(self):
+    def test_only_waiting_is_built_once_more(self):
         silent = '\n'.join(x for x in REAL.splitlines() if 'testAddCountsUpByOne' not in x)
-        first, second = failed(silent), failed(silent, builds=BUILDS)
-        self.assertEqual((first['state'], first['again'], first['sure']), ('machine', True, 'likely'))
-        self.assertEqual((second['state'], second['again'], second['sure']), ('machine', False, 'unclear'))
-        self.assertIn('in 2 builds', second['why'])
-        self.assertIn('process ID', second['seen'][0])
-
-    def test_nothing_that_did_not_start_is_the_builders(self):
+        first = failed(silent)
+        self.assertEqual((first['what'], first['again'], first['sure']), ('waited', True, 'likely'))
+        self.assertIn('process ID', first['seen'][0])
         for text in (SILENT, UI + 'Failed to get matching snapshot: Timed out while evaluating UI query.', UI + 'Failed to launch com.example.App: Timed out waiting for it',
-                     '    xcodebuild: error: The test runner hung before establishing connection.', UI + 'Test exceeded execution time allowance of 10 minutes',
-                     "Compiling\n##[error]The action 'Build and test' has timed out after 30 minutes."):
+                     UI + 'Failed to tap "Add" Button: No matches found for Descendants matching type Button', UI + 'Asynchronous wait failed: Exceeded timeout of 5 seconds',
+                     UI + 'Lost connection to the application (pid 12).', UI + 'failed - timed out waiting for the list', UI + 'Test exceeded execution time allowance of 10 minutes',
+                     '    xcodebuild: error: The test runner hung before establishing connection.', "Compiling\n##[error]The action 'Build and test' has timed out after 30 minutes."):
             with self.subTest(text):
-                self.assertEqual(failed(text)['state'], 'machine')
-        self.assertEqual(failed('nothing', 'timed_out')['what'], 'silent')
+                self.assertEqual((failed(text)['state'], failed(text)['again']), ('machine', True))
+                again = failed(text.replace('pid 12', 'pid 977'), builds=2, before=text)
+                self.assertEqual((again['state'], again['sure']), ('failed', 'likely'))      # twice the same: the builder hears it
+
+    def test_the_second_time_it_always_reaches_somebody(self):
+        other = SILENT.replace('testAdd', 'testRemove')
+        for before, others in ((other, ''), (None, ''), ('', ''), (UI + 'XCTAssertEqual failed', ''), (SILENT, '\nForge others: 7.2 of 10')):
+            with self.subTest(before=before, others=others):
+                answer = failed(SILENT + others, builds=2, before=before)
+                self.assertEqual((answer['what'], answer['again'], answer['sure']), ('waited', False, 'unclear'))
+                self.assertIn('process ID', answer['seen'][0])                                  # the manager sees what failed
+                self.assertEqual('others used 7 of its 10' in answer['why'], bool(others))
+        self.assertEqual(failed(SILENT + '\nForge others: 5 of 10', builds=2, before=SILENT)['state'], 'failed')
+        self.assertFalse(failed('nothing', 'timed_out', builds=2)['again'])
+
+    def test_what_is_wrong_goes_back_at_once_whatever_the_mac_did(self):
+        passed = (Path(__file__).parent / 'fixtures/mac/passed-with-load-167.log').read_text()
+        self.assertIn('Forge load: 167.63 of 10', passed)                # a build alone does that: the load says nothing
+        self.assertEqual((log.read(passed).code, log.read(passed).waited), ((), ()))
+        for others in ('', '\nForge others: 9.8 of 10'):
+            for real in (UI + 'XCTAssertEqual failed: ("0") is not equal to ("1")', UI + 'XCTAssertTrue failed - app is not running', '✘ Test adds() recorded an issue at Count.swift:9:5: Expectation failed',
+                         "Test case 'TapTests.testTap()' failed on 'Clone 1' (3.2 seconds)", "App/Main.swift:12:9: error: cannot find 'x' in scope"):
+                for text in (real + '\n' + passed + others, real + '\n' + SILENT + others, REAL + others):
+                    answer = failed(text)
+                    self.assertEqual((answer['state'], answer['sure'], len(answer['findings'])), ('failed', 'certain', 1), text[:80])
+
+    def test_the_machine_itself(self):
         for text in ('xcodebuild: error: Unable to find a device matching', 'Unable to boot device', 'write: No space left on device'):
             self.assertEqual(failed(text)['what'], 'setup')
         for nothing in (None, '', '\n \n', '##[error]Process completed with exit code 65.'):
             self.assertEqual((failed(nothing)['what'], failed(nothing)['sure']), ('setup', 'unclear'))
 
-    def test_a_failed_test_on_a_starved_mac_is_built_once_more(self):
-        busy, fine = '\nForge load: 391.98 of 10', '\nForge load: 12.5 of 10'
-        test = UI + 'XCTAssertEqual failed: ("0") is not equal to ("1")\n##[error]Process completed with exit code 65.'
-        swift = '✘ Test adds() recorded an issue at Count.swift:9:5: Expectation failed\n##[error]x'
-        named = "Test case 'TapTests.testTap()' failed on 'Clone 1' (3.2 seconds)\n##[error]x"
-        for text in (test, swift, named, SILENT, REAL, UI + 'Lost connection to the application (pid 12).\n##[error]x'):
-            with self.subTest(text[-90:]):
-                first, second = failed(text + busy), failed(text + busy, builds=2)
-                self.assertEqual((first['what'], first['again']), ('busy', True))
-                self.assertEqual((second['what'], second['again']), ('busy', False))
-                self.assertIn('too busy. Up to 392 programs wanted one of its 10 processors', second['why'])
-        self.assertEqual(failed('x\n##[error]has timed out after 30 minutes' + busy, 'timed_out')['what'], 'busy')
-        for text in (test, swift, named, REAL):
-            self.assertEqual(failed(text + fine)['state'], 'failed')
-
-    def test_a_starved_mac_excuses_no_compile_error_and_no_crash(self):
-        test, busy = UI + 'XCTAssertEqual failed: 0', '\n##[error]x\nForge load: 391.98 of 10'
-        for real in ("App/Main.swift:12:9: error: cannot find 'x' in scope", 'App/Main.swift:12: Fatal error: Index out of range', UI + 'com.example.App crashed in main', 'ld: symbol not found'):
-            answer = failed(real + ('' if real.startswith('ld') else '\n' + test) + busy)
-            self.assertEqual((answer['state'], len(answer['findings'])), ('failed', 1), real)
-
-    def test_only_the_workflow_says_how_busy_it_was(self):
-        for line in ('Forge load: 391.98 of 10\n##[error]x', '##[error]x\necho "Forge load: 391.98 of 10"', '##[error]x\nForge load: many of 10', '##[error]x\nForge load: 99 of 0x'):
-            self.assertEqual(failed(UI + 'XCTAssertEqual failed: 0\n' + line)['state'], 'failed', line)
-        self.assertEqual(log.read('##[error]x\nForge load: 3 of 10\nForge load: 40.5 of 10').load, (40.5, 10))
+    def test_only_the_workflow_says_what_others_used(self):
+        for line in ('Forge others: 9 of 10\n##[error]x', '##[error]x\necho "Forge others: 9 of 10"', '##[error]x\nForge others: many of 10', '##[error]x\nForge others: 9 of 0'):
+            self.assertFalse(log.read(line).busy(), line)
+        self.assertEqual(log.read('##[error]x\nForge others: 3 of 10\nForge others: 6.5 of 10').others, (6.5, 10))
 
     def test_a_crash_is_the_codes_fault_also_when_nothing_answered_afterwards(self):
         for text in ('App/Main.swift:12: Fatal error: Index out of range\n' + SILENT, UI + 'com.example.App crashed in -[Main start]\n' + SILENT,
                      UI + 'Failed to launch com.example.App: The process did launch, but has since exited or crashed.',
-                     "*** Terminating app due to uncaught exception 'X'\n" + SILENT, SILENT + '\nForge crash report: App EXC_BREAKPOINT'):
+                     "*** Terminating app due to uncaught exception 'X'\n" + SILENT, SILENT + '\nForge crash report: App EXC_BREAKPOINT\nForge others: 9 of 10'):
             with self.subTest(text):
                 answer = failed(text)
                 self.assertEqual(answer['state'], 'failed')
                 self.assertNotIn('process ID', answer['finding'])
-
-    def test_an_app_that_disappears_is_built_twice_before_the_builder_hears_it(self):
-        text = UI + 'Lost connection to the application (pid 12).'
-        self.assertEqual((failed(text)['state'], failed(text)['again']), ('machine', True))
-        self.assertEqual((failed(text, builds=2)['state'], failed(text, builds=2)['sure']), ('failed', 'likely'))
-
-    def test_a_tests_own_words_about_time_are_the_tests(self):
-        for text in (UI + 'failed - timed out waiting for the list', UI + 'Asynchronous wait failed: Exceeded timeout of 5 seconds', UI + 'XCTAssertTrue failed - app is not running'):
-            self.assertEqual(failed(text)['state'], 'failed')
 
 
 class LogTest(unittest.TestCase):
     def test_errors_and_failing_tests_each_once(self):
         root = '/Library/Example/runners/app/_work/app/app/'
         line = f"{root}App/Main.swift:12:9: error: cannot find 'x' in scope"
-        read = log.read('\n'.join((
+        found = log.read('\n'.join((
             f'2026-12-28T10:00:00.1234567Z \x1b[31m{line}\x1b[0m', line, f'{root}AppTests/Count.swift:8: error: -[AppTests.Count testAdd] : XCTAssertEqual failed',
             "Test Case '-[AppTests.Count testAdd]' failed (0.1 seconds).", "Test case 'TapTests.testTap()' failed on 'Clone 1 of iPhone' (3.2 seconds)",
-            '✘ Test adds() recorded an issue at Count.swift:9:5: Expectation failed', '##[error]Process completed with exit code 65.', 'x.swift:1: error: cleanup')))
-        found = read.code + read.tests
+            '✘ Test adds() recorded an issue at Count.swift:9:5: Expectation failed', '##[error]Process completed with exit code 65.', 'x.swift:1: error: cleanup'))).code
         self.assertEqual([(f.file, f.line, f.problem) for f in found], [
             ('App/Main.swift', 12, "cannot find 'x' in scope"), ('AppTests/Count.swift', 8, '-[AppTests.Count testAdd] : XCTAssertEqual failed'),
             ('Count.swift', 9, 'adds() recorded an issue: Expectation failed'), ('', None, 'Failing test: TapTests.testTap()')])
@@ -234,18 +226,22 @@ class LookTest(unittest.TestCase):
             if sha is None:
                 raise No(404)
             return dict(sha=sha)
-        return dict(workflow_runs=self.runs, jobs=[{**self.job, 'run_attempt': self.runs[-1]['run_attempt'] if self.runs else 1, 'run_id': self.runs[-1]['id'] if self.runs else 0}], artifacts=[])
+        found = re.search(r'/runs/(\d+)/attempts/(\d+)/jobs', path)
+        return dict(workflow_runs=self.runs, artifacts=[], jobs=[{**self.job, 'run_id': int(found[1]), 'run_attempt': int(found[2])}] if found else [])
 
     def look(self):
         return look(self, NOW, HEAD, BASE, NOW - 700, 3)
 
     def test_the_log_is_fetched_without_the_login(self):
-        self.assertEqual((self.look()['what'], self.look()['again']), ('silent', True))
+        self.assertEqual((self.look()['what'], self.look()['again']), ('waited', True))
         self.assertEqual(self.asked[:2], [(f'/repos/{NAME}/actions/jobs/200/logs', 'Bearer token-one'), ('/kept', None)])
 
     def test_both_builds_of_the_commit_count_and_the_last_one_decides(self):
         self.runs = [run(conclusion='failure'), run(id=101, run_number=6, conclusion='failure')]
-        self.assertEqual((self.look()['builds'], self.look()['again']), (2, False))
+        self.assertEqual((self.look()['builds'], self.look()['state'], self.look()['sure']), (2, 'failed', 'likely'))      # both logs say the same
+        self.runs = [run(run_attempt=2, conclusion='failure')]                                                            # also when a person ran it again
+        self.assertEqual((self.look()['builds'], self.look()['state']), (2, 'failed'))
+        self.runs = [run(conclusion='failure'), run(id=101, run_number=6, conclusion='failure')]
         self.runs[1]['conclusion'], self.job = 'success', job()
         self.assertEqual(self.look()['state'], 'passed')
 
