@@ -107,8 +107,8 @@ def power(table, option, name):
         return blocked('power', 'very little power', f'the battery of {name} is nearly empty', [name], machine=name)
     if has['level'] == 'little' and heavy(option):
         others = [b['id'] for b in table.live if heavy(b) and host(table.machines, b['machine']) == name]
-        if others or not has['one_fits']:
-            return blocked('power', 'little power', f'{name} has little power' + (', so one heavy job at a time' if others else ''), others or [name], machine=name)
+        if others:
+            return blocked('power', 'little power', f'{name} has little power, so one heavy job at a time', others, machine=name)
     if 'xcode' in option['needs'] and has['theirs_until'] is not None and table.now < has['theirs_until']:
         return blocked('power', 'their build', f'somebody else builds an app on {name}', [name], has['theirs_until'], machine=name)
     return None

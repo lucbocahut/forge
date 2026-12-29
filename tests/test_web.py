@@ -64,7 +64,7 @@ class Pictures(unittest.TestCase):
                 ('used up', {'model': 'claude'}, 60, 'Waits: Claude is used up'), ('used up', {'model': 'codex'}, 60, f'Waits: Codex is used up until {view.at(60)}'),
                 ('disk full', {'machine': 'linux'}, None, 'Waits: the disk of the Linux part of the Mac is full'), ('too large', {'agent': 7, 'machine': 'linux'}, None, 'Waits: Cleo needs more memory than the Linux part of the Mac has'),
                 ('not connected', {'model': 'codex'}, None, 'Waits: Codex is not connected'), ('not offered', {'agent': 7}, None, 'Waits: no machine has what Cleo needs'), ('nobody', {}, None, 'Waits: nobody can do this'),
-                ('little power', {'machine': 'mac'}, None, 'Waits: the Mac has little power, so big jobs run one at a time or later'), ('very little power', {'machine': 'mac'}, None, 'Waits: the battery of the Mac is nearly empty'),
+                ('little power', {'machine': 'mac'}, None, 'Waits: the Mac has little power, so big jobs run one at a time'), ('very little power', {'machine': 'mac'}, None, 'Waits: the battery of the Mac is nearly empty'),
                 ('their build', {'machine': 'mac'}, 60, 'Waits: somebody else builds an app on the Mac'),
                 ('day used up', {}, None, 'Waits: the minutes of this day are used up; the rest is kept for repairs')):
             view.why = {1: {'code': code, 'data': json.dumps(about), 'until': until}}

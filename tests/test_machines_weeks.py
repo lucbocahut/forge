@@ -1,7 +1,7 @@
 """The resource engine through bad days and random weeks. The world checks its promises at every minute: see simulation/resources.py."""
 import unittest
 
-from simulation.resources import DAY, GB, KINDS, World, rough, stream
+from simulation.resources import DAY, GB, KINDS, World, evening, rough, stream, travel
 
 
 class Days(unittest.TestCase):
@@ -78,6 +78,21 @@ class Days(unittest.TestCase):
         result = World(1, again=True, **busy).run(7 * DAY).result()
         self.assertGreater(result['wrong'], 50)
         self.assertLess(result['mean'], World(1, **busy).run(7 * DAY).result()['mean'] / 2)
+
+    def test_an_evening_on_a_weak_charger(self):
+        w = evening()
+        self.assertLessEqual(w.warned[0][0], 30)               # the owner is told in the first half hour
+        r, without = w.result(), evening(guard=False).result()
+        self.assertEqual((r['lost'], r['blamed'], r['went out']), (0, 0, 0))
+        self.assertGreater(without['blamed'], 20)
+        self.assertGreaterEqual(r['shipped'], without['shipped'] - 2)
+
+    def test_weeks_with_a_laptop_that_is_carried_around(self):
+        for seed in range(2):
+            r = travel(seed, {'per_day': 35, 'iphone': .6}).result()
+            self.assertGreater(r['shipped'], 180)
+            self.assertEqual((r['blamed'], r['killed']), (0, 0))
+            self.assertLess(r['unfinished'], 20)
 
     def test_random_weeks(self):
         for seed in range(4):

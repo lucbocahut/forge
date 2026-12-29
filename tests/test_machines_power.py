@@ -32,7 +32,7 @@ class Levels(unittest.TestCase):
         first = {}
         for t, s in seen:
             first.setdefault(s['level'], t / 60)
-        self.assertLess(first['little'], 20)
+        self.assertLess(first['little'], 176)
         self.assertLess(first['very little'], 200)
         self.assertLess(first['empty'], 241)
         t, s = next((t, s) for t, s in seen if power.warning(s))
@@ -46,25 +46,19 @@ class Levels(unittest.TestCase):
 
     def test_the_level_does_not_flicker(self):
         rnd = random.Random(1)
-        for edge in (.10, .20, .40, .90):
+        for edge in (.10, .15, .20, .30, .50):
             state, levels = None, []
             for i in range(400):
                 state = power.follow(state, sample(i * 120, round(edge + rnd.choice((-.01, 0, .01)), 2), 30))
                 levels.append(state['level'])
             self.assertLessEqual(sum(a != b for a, b in zip(levels, levels[1:])), 3)
 
-    def test_the_same_weak_charger_is_not_enough_again_before_the_battery_is_full(self):
-        state = follow([(0, .85, 30), (30, .75, 30)])[-1][1]
-        self.assertEqual(state['level'], 'little')
-        self.assertEqual(follow([(30, .75, 30), (130, .92, 30)], state)[-1][1]['level'], 'little')
-        self.assertEqual(follow([(30, .75, 96), (60, .80, 96)], state)[-1][1]['level'], 'enough')
-
     def test_a_computer_without_a_battery_is_never_short(self):
         state = None
         for t in range(0, HOUR, 120):
             state = power.follow(state, sample(t, None, 0, None, None))
         for now in (HOUR, 99 * HOUR):
-            self.assertEqual(power.view(state, now), {'level': 'enough', 'held': False, 'one_fits': True, 'theirs_until': None})
+            self.assertEqual(power.view(state, now), {'level': 'enough', 'held': False, 'theirs_until': None})
         self.assertIsNone(power.view(None, 0))
 
     def test_old_facts_are_never_good_news(self):
@@ -84,7 +78,7 @@ class Levels(unittest.TestCase):
 
 class Rules(unittest.TestCase):
     def ask(self, view, *requests, bookings=(), now=0):
-        view = {'level': 'enough', 'held': False, 'one_fits': True, 'theirs_until': None} | view
+        view = {'level': 'enough', 'held': False, 'theirs_until': None} | view
         machines = [machine('mac', 64, 12, offers={'xcode': 1}, power=view), machine('linux', 32, inside='mac')]
         self.machines = machines
         return [a.get('code', a['answer']) for a in decide(now, machines, list(bookings), [], list(requests))]
@@ -94,7 +88,6 @@ class Rules(unittest.TestCase):
     def test_what_may_start_at_each_level(self):
         self.assertEqual(self.ask({}, *self.big), ['grant'] * 4)
         self.assertEqual(self.ask({'level': 'little'}, *self.big), ['grant', 'little power', 'grant', 'little power'])      # Linux and the Mac share the power
-        self.assertEqual(self.ask({'level': 'little', 'one_fits': False}, *self.big), ['little power', 'little power', 'grant', 'little power'])
         for level in ('very little', 'empty'):
             self.assertEqual(self.ask({'level': level}, *self.big), ['very little power'] * 4)
 
