@@ -1,0 +1,13 @@
+{
+ "outcome": "done",
+ "summary": "The export has every recipe.",
+ "missing": [],
+ "why": null,
+ "result": {
+  "title": "Export all recipes as a table",
+  "changes": [
+   "A file with every recipe"
+  ],
+  "how_tested": "Exported 1500 recipes and counted the lines."
+ }
+}

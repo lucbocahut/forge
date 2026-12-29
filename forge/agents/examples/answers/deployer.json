@@ -1,0 +1,11 @@
+{
+ "outcome": "done",
+ "summary": "The new version is live.",
+ "missing": [],
+ "why": null,
+ "result": {
+  "commit": "3f9c2a7be1d04586a9c7f21d5e8b60347ac91fd2",
+  "where": "https://recipes.example",
+  "how_checked": "The site answers with this commit."
+ }
+}

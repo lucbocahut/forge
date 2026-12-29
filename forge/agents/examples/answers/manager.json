@@ -1,0 +1,66 @@
+{
+ "outcome": "done",
+ "summary": "Two pieces of work, one after the other, and one question.",
+ "missing": [],
+ "why": null,
+ "result": {
+  "works": [
+   {
+    "title": "Export all recipes as a table",
+    "why": "Done when the file has every recipe, also with more than 1000.",
+    "issues": [
+     1,
+     2
+    ],
+    "checks": [],
+    "needs": [],
+    "wish": "bolt",
+    "urgent": false,
+    "after": null,
+    "final": false,
+    "permit": null
+   },
+   {
+    "title": "Link to the export on the start page",
+    "why": "Done when a visitor gets the file from the start page.",
+    "issues": [
+     3
+    ],
+    "checks": [
+     "tryout"
+    ],
+    "needs": [],
+    "wish": null,
+    "urgent": false,
+    "after": 0,
+    "final": false,
+    "permit": null
+   }
+  ],
+  "ask": [
+   {
+    "number": 4,
+    "text": "Should the old recipes be deleted?",
+    "why": "Deleted recipes cannot come back.",
+    "advice": 0,
+    "final": true,
+    "options": [
+     {
+      "text": "Keep them",
+      "then": "Nothing changes.",
+      "allows": false
+     },
+     {
+      "text": "Delete them",
+      "then": "They are gone for good.",
+      "allows": true
+     }
+    ]
+   }
+  ],
+  "drop": [],
+  "nothing": [
+   5
+  ]
+ }
+}

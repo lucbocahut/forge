@@ -11,13 +11,14 @@ KINDS = {
     'builder': ('write', 'packages', 6, 45),
     'deployer': ('read', 'packages', 4, 45),
     'manager': ('read', 'none', 2, 10),
+    'watch': ('none', 'none', 2, 10),
 }
-LOOKS_AT = {
+LOOKS_AT = {          # the engine's names for the checks
     'code': ('read', 'none', 2, 20),
-    'use': ('read', 'packages', 3, 20),
+    'tryout': ('read', 'packages', 3, 20),
     'privacy': ('read', 'none', 2, 20),
     'security': ('read', 'none', 2, 20),
-    'logs': ('none', 'none', 2, 10),
+    'simulator': ('read', 'none', 14, 20),
 }
 CODE = ('none', 'read', 'write')
 NETWORK = ('none', 'packages')
@@ -34,7 +35,7 @@ class Refused(ValueError):
 @dataclass(frozen=True)
 class Agent:
     name: str
-    kind: str      # builder, inspector, deployer or manager; it fixes the form of the result, see forms.py
+    kind: str      # builder, inspector, deployer, manager or watch; it fixes the form of the result, see forms.py
     looks_at: str  # only for an inspector
     program: str   # the first half of `model`: whose program runs it
     model: str     # the second half: which of its models; empty means the program's own choice

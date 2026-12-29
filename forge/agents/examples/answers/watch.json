@@ -1,0 +1,16 @@
+{
+ "outcome": "done",
+ "summary": "Search became slow.",
+ "missing": [],
+ "why": null,
+ "result": {
+  "found": [
+   {
+    "key": "slow-search",
+    "title": "Search takes 9 seconds since Tuesday, 40 times a day",
+    "urgent": true,
+    "break_in": false
+   }
+  ]
+ }
+}
