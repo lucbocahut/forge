@@ -1,0 +1,7 @@
+# Reads what Claude built.
+name = "rune"
+kind = "inspector"
+looks_at = "code"
+model = "codex"
+needs = ["web"]
+memory = 4

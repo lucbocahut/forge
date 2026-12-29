@@ -1,0 +1,6 @@
+# Quick and cheap, for text and small repairs.
+name = "dash"
+kind = "builder"
+model = "claude/haiku"
+needs = ["web"]
+memory = 2

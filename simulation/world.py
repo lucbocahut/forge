@@ -51,6 +51,8 @@ class World:
         self.without, self.path = without, path
         self.db = Store(path)
         furnish(self.db, day_minutes)
+        if 'circle' in without:
+            self.db.db.execute('DROP TRIGGER no_circle')     # this rule is a guard of the store
         self.engine = Engine(self.db, without)
         self.queue, self.order = [], itertools.count()
         self.shift = 0.0                      # what the clock on the wall is off by
@@ -103,6 +105,9 @@ class World:
 
     def run(self, until):
         while self.queue and self.queue[0][0] <= until:
+            if self.calls > self.most_calls:
+                self.wrong('it goes round in circles')
+                break
             self.now, _, do, args = heapq.heappop(self.queue)
             do(*args)
             while self.queue and self.queue[0][0] <= self.now:
@@ -258,7 +263,8 @@ class World:
         else:
             result = getattr(self, 'do_' + c['task'])(c)
         if result is not False:
-            self.tell(kind='done', fence=fence, result=result)
+            used = {'used': {'model': c['model'] + ' 5', 'in': 1000 * len(c['fence']), 'out': 100}} if c['model'] else {}
+            self.tell(kind='done', fence=fence, result=result, **used)
 
     def stop(self, fence, machine):
         m = self.machines[machine]
@@ -587,6 +593,7 @@ class World:
             self.shipped_at.setdefault(w[0], self.now)
 
     last_work = 0
+    most_calls = 150_000                      # far more than the worst week needs
 
     # ---- how it ended
 
