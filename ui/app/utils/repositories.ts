@@ -157,22 +157,6 @@ export const ROLE_LABELS_APP: Record<AppRole, string> = {
   build: 'Builder', review: 'Reviewer', audit: 'Auditor', controller: 'Controller',
 }
 
-export const ROLE_PURPOSES: Record<AppRole, string> = {
-  build: 'Writes code and opens pull requests.',
-  review: 'Reviews proposed changes.',
-  audit: 'Checks changes for security issues.',
-  controller: 'Coordinates issues and merges approved pull requests.',
-}
-
-// Badge text on GitHub access (§3.5). Keys cover both RoleAccess.status and
-// the per-repository access values, which share this vocabulary.
-export const ACCESS_STATUS_NAMES: Record<string, string> = {
-  ready: 'Access verified', ok: 'Connected', unknown: 'Access unknown', not_configured: 'Not connected',
-  stale: 'Refresh needed', missing_permissions: 'Permissions missing', missing_access: 'No access',
-  name_changed: 'Repository renamed', archived: 'Archived or disabled',
-}
-const UNVERIFIED_INSTALLATION = 'Installation unverified'
-
 // Per-role sentences in the repository setup App access panel (§3.6).
 export const ACCESS_LABELS: Record<string, string> = {
   missing_access: 'Needs repository access', not_configured: 'Not connected',
@@ -248,117 +232,22 @@ export function hintText(row: RepositoryRow): string {
   return ''
 }
 
-// Only server-generated, canonical GitHub links are actionable. `registration`
-// carries the App id Forge actually holds credentials for (factory.json
-// `connections`), not merely a registered App, plus the onboarding install URL.
-export function connectionAction(
-  role: AppRole,
-  roleAccess: RoleAccess,
-  registration: OnboardingRole | null | undefined,
-): ConnectionLink | null {
-  void role
-  const manage = roleAccess.installation_url ?? ''
-  if (INSTALLATION_URL.test(manage)) return { label: 'Manage access ↗', href: manage, external: true }
-  if (registration?.app_id) return null
-  const install = registration?.install_url ?? ''
-  if (INSTALL_URL.test(install)) return { label: 'Install App ↗', href: install, external: true }
-  return { label: 'Connect in setup →', href: '/onboarding', external: false }
-}
-
 // The repository setup panel offers the same three links with its own last
 // label (§3.6) and reads the install URL off the connection itself.
-function repoAccessAction(connection: RoleAccess | undefined): ConnectionLink {
+function repoAccessAction(connection: RoleAccess | undefined): ConnectionLink | null {
   const manage = connection?.installation_url ?? ''
   if (INSTALLATION_URL.test(manage)) return { label: 'Manage access ↗', href: manage, external: true }
   const install = connection?.install_url ?? ''
   if (INSTALL_URL.test(install)) return { label: 'Install App ↗', href: install, external: true }
-  return { label: 'Connect App →', href: '/onboarding', external: false }
+  return null
 }
 
 type DateFormatter = (at: number, timeOnly?: boolean) => string
 const utcTime: DateFormatter = at => new Date(at * 1000).toISOString()
 
-export function lastRefreshText(settings: SettingsView, format: DateFormatter = utcTime): string {
-  const sync = settings.sync
-  const finished = sync.status === 'complete' ? sync.finished_at : 0
-  const observed = Math.max(0, ...APP_ROLES.map(role => settings.roles[role]?.observed_at ?? 0))
-  const checked = finished || observed
-  const base = checked ? 'Last refresh ' + format(checked) : 'Access has not been refreshed yet.'
-  return base + (sync.status === 'interrupted' ? ' · Refresh interrupted; the previous data is shown.' : '')
-}
-
 export function checkedAtText(report: ProtectionReport | null | undefined, format: DateFormatter = utcTime): string {
   if (!report?.observed_at) return ''
   return 'Last checked ' + format(report.observed_at, true)
-}
-
-export interface ConnectionCardModel {
-  role: AppRole; label: string; purpose: string; identity: string
-  status: string; ready: boolean; observation: string
-  action: ConnectionLink | null; errors: string[]
-  // A grant Forge would use if it had it. It sits under the required list and
-  // never turns the row red, because nothing is blocked without it.
-  recommendation: string
-}
-
-// Roles remain independent, but several roles can share one GitHub App.
-export interface AppAccessSummary {
-  ok?: boolean
-  config?: { connections?: Partial<Record<AppRole, { app_id: number }>> }
-  roles?: Partial<Record<AppRole, { status: string; reason?: string | null }>>
-}
-
-export function appConnectionGroups(settings: AppAccessSummary, onboarding?: OnboardingSummary | null): AppRole[][] {
-  const groups = new Map<string, AppRole[]>()
-  for (const role of APP_ROLES) {
-    const id = settings.config?.connections?.[role]?.app_id ?? onboarding?.roles?.[role]?.app_id
-    const key = id ? String(id) : 'unconfigured'
-    groups.set(key, [...(groups.get(key) ?? []), role])
-  }
-  return [...groups.values()]
-}
-
-export function appAccessRole(settings: AppAccessSummary, roles: AppRole[]): AppRole {
-  // Keep every role's requirement: the shared App is ready only when all are.
-  return roles.find(role => settings.roles?.[role]?.status !== 'ok') ?? roles[0]!
-}
-
-export function connectionCards(settings: SettingsView, onboarding: OnboardingSummary | null | undefined, format: DateFormatter = utcTime): ConnectionCardModel[] {
-  return appConnectionGroups(settings, onboarding).map((roles) => {
-    const role = appAccessRole(settings, roles)
-    const roleAccess = settings.roles[role]
-    const connection = settings.config.connections?.[role]
-    const registered = onboarding?.roles?.[role]
-    const slug = roleAccess.app_slug || INSTALL_URL.exec(registered?.install_url ?? '')?.[1]
-    // Credentials, not registration: an App can exist on GitHub while
-    // factory.json holds no app_id for it, which is what "unverified" means.
-    const unverified = !connection?.app_id && !!registered?.registered
-    const count = settings.repositories.filter(repo => roles.every(role => repo.access?.[role] === 'ready')).length
-    const observation = roleAccess.status === 'ok'
-      ? `${count} ${count === 1 ? 'repository' : 'repositories'} with verified access`
-      : roleAccess.observed_at
-        ? 'Last checked ' + format(roleAccess.observed_at)
-        : 'Access has not been verified.'
-    return {
-      role,
-      label: roles.length > 1 ? 'Forge App' : ROLE_LABELS_APP[role],
-      purpose: roles.map(role => ROLE_PURPOSES[role]).join(' '),
-      identity: slug || (connection?.app_id ? `App ${connection.app_id}` : 'No App connected'),
-      status: unverified ? UNVERIFIED_INSTALLATION : (ACCESS_STATUS_NAMES[roleAccess.status] ?? roleAccess.status),
-      ready: !unverified && ['ok', 'ready'].includes(roleAccess.status),
-      observation,
-      action: connectionAction(role, roleAccess, { ...registered, app_id: connection?.app_id ?? null }),
-      errors: [...new Set(roles.flatMap(role => {
-        const access = settings.roles[role]
-        return [
-          ...(access.reason ? [access.reason] : []),
-          ...(access.missing_permissions?.length ? ['Missing ' + access.missing_permissions.join(', ')] : []),
-        ]
-      }))],
-      recommendation: [...new Set(roles.flatMap(role => settings.roles[role].missing_recommended ?? []))]
-        .map(permission => 'Recommended ' + permission).join(', '),
-    }
-  })
 }
 
 export interface RepositoryRowModel {
@@ -386,7 +275,7 @@ export function repositoryRows(rows: RepositoryRow[], settingUp: boolean): Repos
   })
 }
 
-export interface AccessRowModel { role: AppRole; label: string; ready: boolean; message: string; action: ConnectionLink }
+export interface AccessRowModel { role: AppRole; label: string; ready: boolean; message: string; action: ConnectionLink | null }
 
 export function accessRows(connections: Partial<Record<AppRole, RoleAccess>> | undefined, row: RepositoryRow | null): AccessRowModel[] {
   return APP_ROLES.map((role) => {

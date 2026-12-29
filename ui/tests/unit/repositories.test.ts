@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import {
-  ACCESS_LABELS, ACCESS_STATUS_NAMES, PROTECTION_LABELS, ROLE_LABELS_APP, ROLE_PURPOSES,
-  actionMessage, checkedAtText, connectionAction, connectionCards, hintText,
-  lastRefreshText, repoDescription, repositoryRows, rowState,
+  ACCESS_LABELS, PROTECTION_LABELS, ROLE_LABELS_APP,
+  actionMessage, checkedAtText, hintText,
+  repoDescription, repositoryRows, rowState,
   statusPillText, deploymentCard,
   type DeploymentProfile, type DeploymentProposal, type DeploymentRow, type FactoryDeployment,
   type ProtectionReport, type RepositoryRow, type RoleAccess, type SettingsView,
@@ -28,11 +28,8 @@ const access = (overrides: Partial<RoleAccess> = {}): RoleAccess => ({
 })
 
 describe('copy maps', () => {
-  it('names the four Apps, their purposes and their badges', () => {
+  it('names the four Apps and their badges', () => {
     expect(ROLE_LABELS_APP).toEqual({ build: 'Builder', review: 'Reviewer', audit: 'Auditor', controller: 'Controller' })
-    expect(ROLE_PURPOSES.controller).toBe('Coordinates issues and merges approved pull requests.')
-    expect(ACCESS_STATUS_NAMES.ready).toBe('Access verified')
-    expect(ACCESS_STATUS_NAMES.missing_permissions).toBe('Permissions missing')
     expect(ACCESS_LABELS.missing_access).toBe('Needs repository access')
     expect(ACCESS_LABELS.stale).toBe('Refresh to check access')
     expect(PROTECTION_LABELS.needs_setup).toBe('Setup needed')
@@ -99,120 +96,6 @@ describe('hintText', () => {
     expect(hintText(row({ protection_status: 'checking', protection_ready: false })))
       .toBe('This usually takes a few seconds. Automation stays unchanged.'))
   it('says nothing when the repository is ready', () => expect(hintText(row())).toBe(''))
-})
-
-describe('connectionAction', () => {
-  it('links to the canonical installation page', () => {
-    const url = 'https://github.com/organizations/XRPL-Commons/settings/installations/101'
-    expect(connectionAction('build', access({ installation_url: url }), { registered: true, app_id: 1, install_url: null }))
-      .toEqual({ label: 'Manage access ↗', href: url, external: true })
-  })
-  it('ignores an installation link that is not a GitHub installation page', () =>
-    expect(connectionAction('build', access({ installation_url: 'https://evil.example/installations/1' }), { registered: true, app_id: 1, install_url: null }))
-      .toBeNull())
-  it('offers the App installation when Forge has no credentials yet', () => {
-    const install = 'https://github.com/apps/forge-review-example/installations/new'
-    expect(connectionAction('review', access({ status: 'not_configured' }), { registered: true, app_id: null, install_url: install }))
-      .toEqual({ label: 'Install App ↗', href: install, external: true })
-  })
-  it('sends an unregistered role to setup', () =>
-    expect(connectionAction('audit', access({ status: 'not_configured' }), { registered: false, app_id: null, install_url: null }))
-      .toEqual({ label: 'Connect in setup →', href: '/onboarding', external: false }))
-  it('offers nothing for a configured App with no canonical link', () =>
-    expect(connectionAction('controller', access(), { registered: true, app_id: 4, install_url: null })).toBeNull())
-})
-
-describe('lastRefreshText', () => {
-  const settings = (sync: SettingsView['sync']): SettingsView => ({
-    ok: true, controls_token: 't', config: { version: 1, sync_interval_seconds: 300, access_max_age_seconds: 900, connections: {}, repositories: [] },
-    revision: 'r', configured: true, config_file: 'factory.json',
-    roles: { build: access(), review: access(), audit: access(), controller: access() },
-    repositories: [], sync,
-  })
-  it('reports the last finished refresh', () => {
-    const text = lastRefreshText(settings({ status: 'complete', finished_at: 1790000000 }))
-    expect(text.startsWith('Last refresh ')).toBe(true)
-    expect(text).not.toContain('Refresh interrupted')
-  })
-  it('appends the interrupted suffix', () =>
-    expect(lastRefreshText(settings({ status: 'interrupted', started_at: 1790000000 })))
-      .toBe('Last refresh ' + new Date(1790000000 * 1000).toISOString() + ' · Refresh interrupted; the previous data is shown.'))
-  it('says so when access was never refreshed', () => {
-    const never = settings({ status: 'never' })
-    never.roles = { build: access({ observed_at: null }), review: access({ observed_at: null }), audit: access({ observed_at: null }), controller: access({ observed_at: null }) }
-    expect(lastRefreshText(never)).toBe('Access has not been refreshed yet.')
-  })
-})
-
-describe('connectionCards', () => {
-  const settings: SettingsView = {
-    ok: true, controls_token: 't',
-    config: {
-      version: 1, sync_interval_seconds: 300, access_max_age_seconds: 900,
-      // `review` deliberately has no stored credentials: GitHub knows the App,
-      // factory.json does not.
-      connections: { build: { app_id: 1, private_key_env: 'K', installation_id: 101 }, audit: { app_id: 3, private_key_env: 'K', installation_id: 103 }, controller: { app_id: 4, private_key_env: 'K', installation_id: 104 } },
-      repositories: [],
-    },
-    revision: 'r', configured: true, config_file: 'factory.json',
-    roles: {
-      build: access({ installation_url: 'https://github.com/organizations/XRPL-Commons/settings/installations/101', app_slug: 'forge-build' }),
-      review: access({ status: 'not_configured', reason: 'Access sync failed; retry or inspect server configuration', observed_at: null }),
-      audit: access({ status: 'missing_permissions', missing_permissions: ['contents: write'] }),
-      controller: access({ status: 'ok' }),
-    },
-    repositories: [row({ id: 1, enabled: true }), row()],
-    sync: { status: 'complete', finished_at: 1790000000 },
-  }
-  const onboarding = { phase: 'setup' as const, roles: {
-    build: { status: 'ok', registered: true, app_id: 1, install_url: null },
-    review: { status: 'not_configured', registered: true, app_id: null, install_url: 'https://github.com/apps/forge-review/installations/new' },
-    audit: { status: 'missing_permissions', registered: true, app_id: 3, install_url: null },
-    controller: { status: 'ok', registered: true, app_id: 4, install_url: null },
-  } }
-
-  it('describes each App once, in role order', () => {
-    const cards = connectionCards(settings, onboarding)
-    expect(cards.map(card => card.role)).toEqual(['build', 'review', 'audit', 'controller'])
-    expect(cards[0]).toMatchObject({
-      label: 'Builder', identity: 'forge-build', status: 'Connected', ready: true,
-      observation: '2 repositories with verified access',
-      action: { label: 'Manage access ↗', external: true },
-      errors: [],
-    })
-  })
-  it('marks a registered App without stored credentials as unverified and offers the install link', () => {
-    const review = connectionCards(settings, onboarding)[1]
-    expect(review.status).toBe('Installation unverified')
-    expect(review.ready).toBe(false)
-    expect(review.identity).toBe('forge-review')
-    expect(review.observation).toBe('Access has not been verified.')
-    expect(review.action).toEqual({ label: 'Install App ↗', href: 'https://github.com/apps/forge-review/installations/new', external: true })
-    expect(review.errors).toEqual(['Access sync failed; retry or inspect server configuration'])
-  })
-  it('lists missing permissions as an error', () => {
-    const audit = connectionCards(settings, onboarding)[2]
-    expect(audit.status).toBe('Permissions missing')
-    expect(audit.identity).toBe('App 3')
-    expect(audit.errors).toEqual(['Missing contents: write'])
-  })
-  it('shows one shared App and retains every role permission failure', () => {
-    const shared = { ...settings, config: { ...settings.config, connections: Object.fromEntries(['build', 'review', 'audit', 'controller'].map(role => [role, { app_id: 42, private_key_env: 'K' }])) },
-      roles: { build: access(), review: access(), audit: access({ status: 'missing_permissions', missing_permissions: ['checks: write'] }), controller: access() } }
-    const cards = connectionCards(shared, null)
-    expect(cards).toHaveLength(1)
-    expect(cards[0]).toMatchObject({ label: 'Forge App', identity: 'App 42', ready: false, status: 'Permissions missing', errors: ['Missing checks: write'] })
-  })
-  it('counts verified repositories only when all shared roles have access', () => {
-    const shared = { ...settings, config: { ...settings.config, connections: Object.fromEntries(['build', 'review', 'audit', 'controller'].map(role => [role, { app_id: 42, private_key_env: 'K' }])) },
-      roles: { build: access(), review: access(), audit: access(), controller: access() },
-      repositories: [row(), row({ access: { build: 'ready', review: 'ready', audit: 'missing_access', controller: 'ready' } })] }
-    expect(connectionCards(shared, null)[0]).toMatchObject({ label: 'Forge App', ready: true, observation: '1 repository with verified access' })
-  })
-  it('counts a single repository in the singular', () => {
-    const one: SettingsView = { ...settings, repositories: [row({ id: 1, enabled: true })] }
-    expect(connectionCards(one, onboarding)[0]!.observation).toBe('1 repository with verified access')
-  })
 })
 
 describe('repositoryRows', () => {
@@ -386,25 +269,5 @@ describe('deploymentCard', () => {
 
     const queued = deploymentCard(row({ deployment: deployment({ status: 'confirmed', profile: profile(), reread_requested: true }) }), null, NOW)!
     expect(queued.note).toBe('A re-read is queued for the next cycle.')
-  })
-})
-
-describe('connectionCards recommendations', () => {
-  it('lists a recommended permission without changing the row status', () => {
-    const settings = {
-      ok: true, controls_token: 'x', revision: 'r', configured: true, config_file: 'factory.json',
-      config: { version: 1, sync_interval_seconds: 300, access_max_age_seconds: 900, connections: { controller: { app_id: 4, private_key_env: 'K' } }, repositories: [] },
-      roles: {
-        build: access(), review: access(), audit: access(),
-        controller: access({ missing_recommended: ['deployments: read'], recommended_permissions: { deployments: 'read' } }),
-      },
-      repositories: [], sync: { status: 'complete', finished_at: 1790000000 },
-    } as unknown as SettingsView
-    const cards = connectionCards(settings, null)
-    const controller = cards.find(card => card.role === 'controller')!
-    expect(controller.ready).toBe(true)
-    expect(controller.errors).toEqual([])
-    expect(controller.recommendation).toBe('Recommended deployments: read')
-    expect(cards.find(card => card.role === 'build')!.recommendation).toBe('')
   })
 })

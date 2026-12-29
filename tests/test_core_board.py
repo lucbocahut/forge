@@ -13,7 +13,7 @@ from forge.core.types import Answer, Approval, Check, Issue, Question, Run, Snap
 from tests.test_dashboard import dashboard, save_session
 from tests.test_settings_http import SettingsHTTPTests
 
-FIXTURE = Path(__file__).parents[1] / 'ui/tests/e2e/fixtures/default/board.json'
+SCREENS = Path(__file__).parents[1] / 'ui/app'
 
 
 def issue(number, title='A title', **changes):
@@ -101,9 +101,8 @@ class BoardTest(unittest.TestCase):
         self.assertEqual((view['goal'], view['problem'], view['issues'][0]['title']), ('A goal here', 'It[31m waits', 'Title'))
 
     def test_the_interface_shows_it_as_text_only(self):
-        for path in (FIXTURE.parents[4] / 'app').rglob('*.vue'):
-            if not path.name.startswith('Help'):  # Forge's own help pages, cleaned on the server.
-                self.assertNotRegex(path.read_text(), r'v-html|innerHTML', path.name)
+        for path in SCREENS.rglob('*.vue'):
+            self.assertNotRegex(path.read_text(), r'v-html|innerHTML', path.name)
 
     def test_the_needs_that_a_person_approves_are_shown(self):
         self.assertEqual((shown(work(needs=('mac',)))['needs'], shown(work())['needs']), (['mac'], []))
@@ -121,20 +120,6 @@ class BoardTest(unittest.TestCase):
         order = [row['id'] for row in board(Snapshot(1, works))['works']]
         self.assertLess(order.index('a'), order.index('b'))
         self.assertLess(order.index('new'), order.index('old'))
-
-    def test_the_sample_data_has_exactly_the_real_shape(self):
-        real = shown(work(ask=QUESTION), (run('builder'),))
-        for sample in json.loads(FIXTURE.read_text())['works']:
-            with self.subTest(work=sample['id']):
-                self.assertEqual(set(sample), set(real))
-                self.assertEqual(set(sample['checks']), set(real['checks']))
-                for key in ('issues', 'runs'):
-                    for row in sample[key]:
-                        self.assertEqual(set(row), set(real[key][0]))
-                for key in ('run', 'ask'):
-                    if sample[key]:
-                        self.assertEqual(set(sample[key]), set(real[key]))
-                self.assertEqual(sample['ask'] is not None, sample['state'] == 'waiting')
 
 
 class BoardHTTPTest(unittest.TestCase):

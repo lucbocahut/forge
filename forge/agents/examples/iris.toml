@@ -4,4 +4,4 @@ kind = "inspector"
 looks_at = "code"
 model = "claude"
 needs = ["web"]
-memory = 4
+memory = 2
