@@ -138,6 +138,14 @@ def _(w):
     w.at(8 * H + 41, lambda: w.change('atlas', 1, open=True))
 
 
+@scenario('Small jobs without end, and one that needs a lot of room', 2)
+def _(w):
+    for k in range(60):
+        w.at(8 * H + k * 8, lambda: w.issue('atlas', 35, checks=['tryout', 'security']))
+    w.at(9 * H, lambda: setattr(w, 'n', w.issue('atlas', 40, needs=['big'], fail=0)))
+    return lambda: say(large_job_waited_too_long=took(w, 'atlas', w.n) > 10 * H)
+
+
 @scenario('An unimportant project behind a busy one', 5)
 def _(w):
     for k in range(48):
@@ -177,7 +185,7 @@ def _(w):
 @scenario('The server restarts in the middle of everything')
 def _(w):
     day(w, 18, 8 * H, 10)
-    w.at(10 * H, w.machine_off, 'server', 6)
+    w.at(10 * H, w.machine_off, w.home, 6)
     return lambda: say(blamed_the_work=count(w, "session WHERE ending IN ('quiet', 'lost')"), asked_something=asked(w))
 
 
@@ -185,7 +193,7 @@ def _(w):
 def _(w):
     day(w, 12, 8 * H, 10)
     for k in range(5):
-        w.at(9 * H + 50 * k, w.machine_off, 'server', 4)
+        w.at(9 * H + 50 * k, w.machine_off, w.home, 4)
     return lambda: say(asked_something=asked(w))
 
 
@@ -248,12 +256,12 @@ def _(w):
     w.grows = .02
     for d in range(3):
         day(w, 18, 8 * H + DAY * d)
-    return lambda: say(disk_was_full=w.machines['server']['disk'] >= .97 or asked(w, 'machine'))
+    return lambda: say(disk_was_full=w.machines['linux']['disk'] >= .97 or asked(w, 'machine'))
 
 
 @scenario('The disk is full and nothing on it is finished')
 def _(w):
-    w.at(8 * H, lambda: w.machines['server'].update(disk=.99))
+    w.at(8 * H, lambda: w.machines['linux'].update(disk=.99))
     day(w, 6, 8 * H + 10)
     return lambda: say(nobody_was_told=not asked(w, 'machine'))
 
@@ -397,7 +405,7 @@ def _(w):
     day(w, 12)
 
 
-@scenario('The Mac is off for three days', 5)
+@scenario('The Mac is off for three days', 5, layout='two machines')
 def _(w):
     day(w, 6, 16 * H, 10)
     w.at(16 * H, lambda: w.issue('pocket', 30, needs=['ios']))
@@ -504,12 +512,12 @@ def _(w):
     day(w, 24, 7 * H, 12)
     w.at(9 * H, w.model_away, 'claude')
     w.at(8 * H, lambda: w.issue('atlas', 10, breaks=True, fail=0))
-    w.at(9 * H + 30, w.machine_off, 'mac', 6 * H)
+    w.at(9 * H + 30, w.machine_off, 'linux', 6 * H)
     w.at(8 * H + 20, lambda: w.hang_some(task='build'))
     w.at(9 * H, lambda: w.issue('atlas', 30, impossible=True))
     w.at(10 * H, setattr, w, 'github', False)
     w.at(11 * H, setattr, w, 'github', True)
-    w.at(11 * H + 30, w.machine_off, 'server', 12)
+    w.at(11 * H + 30, w.machine_off, w.home, 12)
     w.at(12 * H, lambda: w.push('letters', broken=True))
     for i, p in enumerate(['atlas', 'letters', 'pocket']):
         w.at(8 * H + i * 7, lambda p=p, i=i: w.issue(p, 25, ask={'text': f'Question {i + 1}'}))
@@ -550,7 +558,7 @@ def _(w):
     w.twice, w.slow = .5, 8
     day(w, 12)
     w.at(9 * H, lambda: w.crash_some(.5))
-    w.at(10 * H, w.machine_off, 'mac', 30)
+    w.at(10 * H, w.machine_off, 'linux', 30)
 
 
 @scenario('A stopped agent still hands in its work')
@@ -562,9 +570,9 @@ def _(w):
     w.at(9 * H, lambda: w.issue('atlas', 20, urgent=True))
 
 
-def chaos(seed, crash=True, without=()):
+def chaos(seed, crash=True, without=(), layout='one mac'):
     """A random week of disasters. The engine itself dies at random writes, all week."""
-    w = World(seed, without)
+    w = World(seed, without, layout=layout)
     r = w.rnd
     w.crash_rate, w.words = .03 if crash else 0, .3
     w.twice, w.slow, w.flaky, w.garbage, w.lost_hooks = r.choice((0, .1, .3)), r.choice((0, .5, 6)), r.choice((0, .05, .15)), r.choice((0, .02, .1)), r.choice((0, .05, .2))
@@ -586,9 +594,9 @@ def chaos(seed, crash=True, without=()):
         t, what, p = r.randint(8 * H, 6 * DAY), r.randrange(20), r.choice(projects)
         used.append(what)
         long = r.randint(30, 900)
-        w.at(t, [lambda: w.crash_some(.5), lambda: w.hang_some(2), lambda: w.machine_off('server', r.randint(2, 90)), lambda: w.model_away('claude'), lambda n=long: w.model_away('codex', n),
+        w.at(t, [lambda: w.crash_some(.5), lambda: w.hang_some(2), lambda: w.machine_off(w.home, r.randint(2, 90)), lambda: w.model_away('claude'), lambda n=long: w.model_away('codex', n),
                  lambda n=long: (setattr(w, 'github', False), w.at(w.now + n / 2, setattr, w, 'github', True)), lambda: w.issue('atlas', 10, breaks=True), lambda: (setattr(w, 'back_fails', r.randint(1, 3)), w.issue('atlas', 10, breaks=True)),
-                 lambda p=p: w.issue(p, 30, impossible=True, splits=r.choice((1, 1, 99))), lambda p=p: w.push(p, broken=True), lambda n=long: w.machine_off('mac', n * 4), lambda n=long: w.away.append((w.now, w.now + 5 * n)),
+                 lambda p=p: w.issue(p, 30, impossible=True, splits=r.choice((1, 1, 99))), lambda p=p: w.push(p, broken=True), lambda n=long: w.machine_off('linux' if w.home == 'mac' else 'mac', n * 4), lambda n=long: w.away.append((w.now, w.now + 5 * n)),
                  lambda: w.tell(kind='break_in', project='atlas', key=str(w.now), title='An unknown sign-in'), lambda p=p: w.push(p), lambda n=long: (w.model_away('claude', 4 * n), w.model_away('codex', 5 * n)),
                  lambda p=p: [w.change(p, n, open=False) for n in list(w.issues[p])[-2:]], lambda p=p: [w.change(p, n, text_hash=str(w.now)) for n in list(w.issues[p])[-2:]],
                  lambda n=long: setattr(w, 'off', (w.now, w.now + n)), lambda: (setattr(w, 'shift', w.shift + r.choice((-90000, -600, 4000, 1e7)))), lambda: (setattr(w, 'repair_fails', r.randint(1, 4)), w.issue('atlas', 10, breaks=True))][what])

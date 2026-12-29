@@ -27,9 +27,9 @@ def one(job):
     signal.alarm(90)
     try:
         w, bad = play(index, seed, without)
-        return index, seed, without, bad, len(w.asked), w.calls
+        return index, seed, without, bad, len(w.asked), w.calls, w.longest
     except Exception:
-        return index, seed, without, ['error: ' + traceback.format_exc(limit=-3)], 0, 0
+        return index, seed, without, ['error: ' + traceback.format_exc(limit=-3)], 0, 0, (0, '')
     finally:
         signal.alarm(0)
 
@@ -38,27 +38,27 @@ def week(seed):
     try:
         w, bad, used = chaos(seed)
         how = collections.Counter(q[0] for q in w.db.all('SELECT how FROM question'))
-        return seed, bad, used, w.jobs, len(w.shipped_at), w.crashes, w.calls, w.duplicates, how
+        return seed, bad, used, w.jobs, len(w.shipped_at), w.crashes, w.calls, w.duplicates, w.longest[0], how
     except Exception:
-        return seed, ['error: ' + traceback.format_exc(limit=-3)], [], 0, 0, 0, 0, 0, {}
+        return seed, ['error: ' + traceback.format_exc(limit=-3)], [], 0, 0, 0, 0, 0, 0, {}
 
 
-def scenarios(seeds=1, workers=4):
+def scenarios(seeds=1, workers=2):
     failed = 0
     with Pool(workers) as pool:
-        for index, seed, _, bad, asked, _ in pool.imap(one, [(i, s, ()) for i in range(len(ALL)) for s in range(seeds)]):
+        for index, seed, _, bad, asked, _, longest in pool.imap(one, [(i, s, ()) for i in range(len(ALL)) for s in range(seeds)]):
             failed += bool(bad)
-            print(f'{"FAIL" if bad else "ok  "} {ALL[index][0]:62} seed {seed}  questions {asked}  {"; ".join(bad[:4])}', flush=True)
+            print(f'{"FAIL" if bad else "ok  "} {ALL[index][0]:62} seed {seed}  questions {asked}  longest wait {longest[0]} h  {"; ".join(bad[:4])}', flush=True)
     print('failed:', failed)
     return failed
 
 
-def rules(seeds=1, workers=4):
+def rules(seeds=1, workers=2):
     missed = collections.defaultdict(set)
     with Pool(workers) as pool:
-        base = {(i, s) for i, s, _, bad, _, _ in pool.imap(one, [(i, s, ()) for i in range(len(ALL)) for s in range(seeds)]) if bad}
+        base = {(i, s) for i, s, _, bad, *_ in pool.imap(one, [(i, s, ()) for i in range(len(ALL)) for s in range(seeds)]) if bad}
         jobs = [(i, s, (r,)) for r in RULES for i in range(len(ALL)) for s in range(seeds)]
-        for i, s, without, bad, _, calls in pool.imap_unordered(one, jobs):
+        for i, s, without, bad, _, calls, _ in pool.imap_unordered(one, jobs):
             if calls > 40_000:
                 print(f'slow without {without[0]}: {ALL[i][0]}, {calls} calls', flush=True)
             if bad and (i, s) not in base:
@@ -71,16 +71,17 @@ def rules(seeds=1, workers=4):
 
 
 def weeks(first, last, workers=1):
-    total, bad_weeks, start = collections.Counter(), 0, time.time()
+    total, bad_weeks, waits, start = collections.Counter(), 0, [], time.time()
     with Pool(workers) as pool:
-        for seed, bad, used, *numbers, how in pool.imap_unordered(week, range(first, last)):
+        for seed, bad, used, *numbers, longest, how in pool.imap_unordered(week, range(first, last)):
             total.update(dict(zip(('jobs', 'shipped', 'crashes', 'calls', 'duplicates'), numbers)))
             total.update({'question ' + str(k): v for k, v in how.items()})
             total['weeks'] += 1
+            waits.append(longest)
             if bad:
                 bad_weeks += 1
                 print(f'week {seed}: {"; ".join(bad[:5])}  {used}', flush=True)
-    print(f'weeks {first}-{last}: bad {bad_weeks}, {dict(total)}, {time.time() - start:.0f} s', flush=True)
+    print(f'weeks {first}-{last}: bad {bad_weeks}, {dict(total)}, longest waits {sorted(waits)[-3:]} h, {time.time() - start:.0f} s', flush=True)
     return bad_weeks
 
 
@@ -92,7 +93,7 @@ def same(index, seed=0):
 
 
 def crashes():
-    with Pool(4) as pool:
+    with Pool(2) as pool:
         results = pool.map(same, range(len(ALL)), 1)
     for (name, *_), (n, equal) in zip(ALL, results):
         print(f'{"ok  " if equal else "FAIL"} {name:62} {n} crash points')
