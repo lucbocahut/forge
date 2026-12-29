@@ -1,6 +1,6 @@
 # The Mac check
 
-`forge/mac` says what a Mac made of one exact commit. It is new, stands beside the running code and is not used by it yet. It only reads: the building itself is done by GitHub's runner on the Mac, through the project's own `.github/workflows/mac.yml`.
+`forge/mac` says what a Mac made of one exact commit. It is tested on its own and with the simulation; no installed Forge uses it yet. It only reads: the building itself is done by GitHub's runner on the Mac, through the project's own `.github/workflows/mac.yml`.
 
 - `check.py`: `look` asks GitHub, `judge` decides. `log.py`: from a log to what is wrong.
 

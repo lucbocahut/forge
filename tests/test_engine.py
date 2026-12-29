@@ -206,6 +206,7 @@ class GitHub(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             p = Project(folder, 'someone/thing', lambda fresh=False: 'x', me='forge[bot]', people=['owner'])
             try:
+                wanted['publish']['bundle'] = '/kept/changes'          # the runner's file, added by who connects them
                 for command in wanted.values():
                     self.assertTrue(p.want(0, command), command['do'])
                     self.assertFalse(p.want(1, command), command['do'])

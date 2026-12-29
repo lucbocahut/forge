@@ -273,7 +273,7 @@ def _(w):
     w.at(15 * H, setattr, w, 'takes', True)
     w.at(16 * H, lambda: w.machines['linux'].update(disk=.93))
     return lambda: say(nothing_was_waiting=not all(seen[0]), never_answered=count(w, "effect WHERE kind = 'publish' AND state = 'open'"),
-                       dropped_ones_stay=len({f for f in w.kept if w.db.value('SELECT w.dropped FROM session s JOIN work w ON w.id = s.work WHERE s.fence = ?', f)}))
+                       dropped_ones_stay=len({f for f in w.kept if w.db.value('SELECT w.dropped FROM session s JOIN work w ON w.id = s.work JOIN machine m ON m.id = s.machine WHERE s.fence = ? AND m.name = ?', f, 'linux')}))
 
 
 @scenario('The packages of the main version change')
@@ -491,7 +491,7 @@ def _(w):
         w.at(8 * H + k, lambda: w.issue('atlas', 20, fail=0))
     for k in (1, 2):                             # once while it is checked, once right after it was sent to be merged
         w.at(8 * H + 26 + 8 * k, lambda k=k: w.stranger('atlas', k) if any(x in w.pulls and w.pulls[x]['state'] == 'open' for x in w.issues['atlas'][k]['works']) else None)
-    return lambda: say(never_told=not asked(w, 'strange'), merged_it=[x for x, p in w.pulls.items() if p['strange'] and x in w.merged], did_not_start_again=len(w.issues['atlas'][1]['works']) < 2)
+    return lambda: say(never_told=not asked(w, 'strange'), asked_twice=asked(w, 'stuck'), merged_it=[x for x, p in w.pulls.items() if p['strange'] and x in w.merged], did_not_start_again=len(w.issues['atlas'][1]['works']) < 2)
 
 
 @scenario('A person merges a pull request themselves', 3)

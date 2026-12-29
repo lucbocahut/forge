@@ -16,7 +16,7 @@ SYNC = 1800          # ask GitHub for everything this often, whatever it reporte
 JUMP = 600           # a longer gap between two calls means the engine was off or the clock moved
 RELEASE_TIME = 7200
 CLEAN, FULL = .85, allocate.FULL
-MINUTES = {'manage': 15, 'scan': 20, 'check': 60}
+MINUTES = {'manage': 15, 'scan': 20, 'check': 60, 'ready': 30}
 
 RULES = {
     'gone': 'a session whose container is gone ends, and the work goes on from its last saved point',
@@ -113,6 +113,8 @@ class Engine(Reports):
                 row = dict(r)
                 row['limits'] = allocate.limits(row.pop('memory_mb'), row.pop('processors'))
                 row['events'] = [dict(e) for e in db.all('SELECT id, kind, work, number, data FROM event WHERE session = ? ORDER BY id', row.pop('id'))]
+                row['findings'] = [dict(f) for f in db.all('SELECT v.head AS "commit", v.name AS "check", v.finding FROM verdict v WHERE v.work = ? AND NOT v.passed ORDER BY v.session', row['work'])] \
+                    + [{'commit': f['head'], 'check': 'public', 'finding': 'These checks on GitHub failed: ' + ', '.join(json.loads(f['failed']))} for f in db.all("SELECT * FROM public WHERE work = ? AND state = 'failed' ORDER BY after", row['work'])]
                 out.append(dict(do='start', **row))
         return out
 
@@ -290,7 +292,7 @@ class Engine(Reports):
         db, data = self.db, json.loads(q['data'])
         if q['kind'] in ('stuck', 'nobody', 'strange'):
             works = db.all('SELECT w.* FROM question_work x JOIN work w ON w.id = x.work WHERE x.question = ? AND w.merged IS NULL AND w.dropped IS NULL', q['id'])
-            return any(q['kind'] != 'nobody' or any(name == data['name'] for _, name, _ in self.lacks(w)) for w in works)
+            return any((q['kind'] != 'stuck' or w['strange'] is None) if q['kind'] != 'nobody' else any(name == data['name'] for _, name, _ in self.lacks(w)) for w in works)
         if q['kind'] == 'github':
             return db.value('SELECT synced_at FROM project WHERE id = ?', data['project']) <= q['asked_at']
         if q['kind'] == 'signed out':
@@ -405,10 +407,16 @@ class Engine(Reports):
         for p in self.projects():
             if self.db.value("SELECT 1 FROM effect WHERE project = ? AND kind = 'merge' AND state = 'open'", p['id']):
                 continue
-            w = min((w for w in self.works(p, 'dock') if not w['held']), key=lambda w: (-w['urgent'], w['rank'], w['id']), default=None)
+            w = min((w for w in self.works(p, 'dock') if not w['held'] and not self.refused_lately(w, p)), key=lambda w: (-w['urgent'], w['rank'], w['id']), default=None)
             if w:
                 n = self.db.value("SELECT count(*) FROM effect WHERE work = ? AND kind = 'merge'", w['id'])
                 self.db.add('effect', key=f'merge:{w["id"]}:{n}', project=p['id'], work=w['id'], kind='merge', data={'head': w['head'], 'tip': p['tip']}, made_at=self.t)
+
+    def refused_lately(self, w, p):
+        """Asking again at once gets the same answer; the reason is often on its way as a fact."""
+        no = self.db.row("SELECT count(*) AS n, max(ended_at) AS last FROM effect WHERE work = ? AND kind = 'merge' AND state = 'refused' AND json_extract(data, '$.head') = ? AND json_extract(data, '$.tip') = ?",
+                         w['id'], w['head'], p['tip'])
+        return no['n'] and self.t - no['last'] < 60 * 4 ** (no['n'] - 1)
 
     # ---- the rest of the outside world
 

@@ -1,6 +1,6 @@
 # The engine
 
-`forge/engine` decides what happens next in Forge. It is new, stands beside the running code, imports nothing from it and is not used by it yet.
+`forge/engine` decides what happens next in Forge. It is tested on its own and with the simulation; no installed Forge uses it yet.
 
 - `schema.sql`: the facts, the views that follow from them (stage of work, place of an agent, room on a machine, inbox), and guards that refuse what may never happen.
 - `reports.py`: `Engine.report(now, fact)` takes in one fact from the world. It may come late, twice or in the wrong order.
@@ -10,6 +10,10 @@
 Who starts where is the answer of `forge/machines` ([issue 57](https://github.com/lucbocahut/forge/issues/57)). The engine hands it all turns in order: urgent first, then work that has begun, then the rest; within each the person's order of projects, then the oldest. After a day a job counts as begun, so no job waits without limit. The booking is part of the session and counts until its container is proven gone. The table `waiting` says of every turn that cannot start why, since when, and until when if that is known.
 
 A result of a builder waits on its machine as a `publish` command. The work has a commit only when `forge/github` reports `published`, under the number GitHub gave it; that commit is checked and merged. When a person merges a pull request, it is done, and the main branch is tested by itself before the next release. When they close it, the work stops. When somebody else changes a branch of Forge, that work stops, is never merged by Forge, and one question asks whether to start it again.
+
+The result of a builder and of an inspector has the form in `forge/agents/forms.py`. Each start carries the `findings` so far: which commit, which check, and in words where, what and when. A builder that goes on begins at the commit GitHub published (`head`), a fresh one at the main version (`tip`).
+
+One session for each machine and lock file installs the packages of the main version (task `ready`), once the fact `lock` says what they depend on. A disk that fills up is cleaned of finished work, but not while a result of that work is on its way to GitHub; `results` names the sessions whose results may go too.
 
 The engine reads no clock, starts nothing and uses no network. Whoever carries out its commands must follow four rules:
 

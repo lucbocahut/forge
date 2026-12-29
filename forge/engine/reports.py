@@ -112,7 +112,7 @@ class Reports:
         """The commits wait on their machine. The work has them only once GitHub does, under the number GitHub gives."""
         w = self.db.row('SELECT * FROM work WHERE id = ?', s['work'])
         self.db.add('effect', key=f'publish:{s["id"]}', project=s['project'], work=s['work'], kind='publish', made_at=self.t, data={
-            'title': w['title'], 'text': str(result.get('text', ''))[:20000], 'issues': self.numbers(w), 'session': s['fence'],
+            'title': w['title'], 'text': '\n'.join([f'- {words(x, 4000)}' for x in result['changes']] + ['', 'Tested: ' + words(result['how_tested'], 4000)])[:20000], 'issues': self.numbers(w), 'session': s['fence'],
             'machine': self.db.value('SELECT name FROM machine WHERE id = ?', s['machine']),
             'head': words(result['head'], 100), 'base': s['head'] or s['tip'], 'with': [s['tip']] if s['head'] else []})
 
@@ -123,8 +123,9 @@ class Reports:
         if s['about'] == 'test':
             self.db.add('trial', session=s['id'], project=s['project'], head=s['head'], tip=s['tip'], result=result['result'])
         else:
-            need(result['passed'] is True or result['passed'] is False, 'no clear verdict')
-            self.db.add('verdict', work=s['work'], head=s['head'], name=s['about'], passed=int(result['passed']), session=s['id'], finding=str(result.get('finding', ''))[:4000])
+            found = [f'{words(x["where"], 1000)}: {words(x["problem"], 4000)} Happens when: {words(x["happens_when"], 4000)}' for x in result['findings']]
+            need(result['passed'] is (not found), 'passed is true exactly when there are no findings')
+            self.db.add('verdict', work=s['work'], head=s['head'], name=s['about'], passed=int(result['passed']), session=s['id'], finding='\n'.join(found)[:12000])
 
     def done_scan(self, s, result):
         p = self.db.row('SELECT * FROM project WHERE id = ?', s['project'])

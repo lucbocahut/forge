@@ -361,7 +361,7 @@ class World:
         self.kept[c['fence']] = made
         self.saved.pop(work, None)
         self.machines[c['machine']]['disk'] += self.grows
-        return {'head': made, 'text': 'What changed.'}
+        return {'head': made, 'title': c['title'], 'changes': ['What changed.'], 'how_tested': 'With the tests.'}
 
     def do_publish(self, c):
         """GitHub signs the commit, so it gets another number. A branch that is closed, merged or changed takes nothing."""
@@ -415,7 +415,7 @@ class World:
             by = {s['model'] for s in self.seen.values() if s['task'] == 'build' and s['work'] == c['work']}
             if c['about'] == 'code' and len(by) == 1 and c['model'] in by:
                 self.wrong('a model checked its own work')
-            return {'passed': ok, 'finding': '' if ok else 'something is missing'}
+            return {'passed': ok, 'findings': [] if ok else [{'where': 'a.py:1', 'problem': 'Something is missing.', 'happens_when': 'Always.'}], 'looked_at': ['a.py']}
         at = next(i for i, x in enumerate(self.main[p]) if x['tip'] == c['tip'])
         broken = self.main[p][at]['broken']
         if head:

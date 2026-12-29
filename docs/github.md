@@ -1,6 +1,6 @@
 # GitHub
 
-`forge/github` sees what happens on GitHub and does there what the engine decided. It is new, stands beside the running code, imports nothing from it and is not used by it yet.
+`forge/github` sees what happens on GitHub and does there what the engine decided. It is tested on its own and with the simulation; no installed Forge uses it yet.
 
 - `project.py`: `Project`, the only thing to use. One for each project, and the only writer there (a second one gets `Busy`).
 - `reading.py`: from what changed to facts. `writing.py`: the jobs. `source.py`: commits. `wire.py`: one request. `store.py`: what is remembered.
