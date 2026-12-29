@@ -138,7 +138,7 @@ class Boundary:
         return value
 
     def helper(self, name, *, networks, **spec):
-        value = self.container(name, networks=networks, processor=.25, user=self.user, **spec)
+        value = self.container(name, networks=networks, processor=1, user=self.user, **spec)
         for network in networks[1:]:
             if network not in value['NetworkSettings']['Networks']:
                 self.docker(['network', 'connect', network, name])
@@ -180,12 +180,6 @@ class Boundary:
             self.helper(base + '-gateway', networks=[net, self.uplink], labels=labels, image=image, command=command, memory_mb=GATEWAY_MB, processes=64,
                         mounts=[('bind', str(self.packages), '/packages', False)] if packages and self.packages else [],
                         aliases=['forge-egress', *(['forge-registry'] if packages else [])])
-            for _ in range(50):
-                if b'ready' in self.docker(['logs', '--tail', '1', base + '-gateway']):
-                    break
-                time.sleep(.1)
-            else:
-                raise Unclear('the gateway does not answer')
         extra = ['--dns', '127.0.0.1', '--tmpfs', '/tmp:rw,nosuid,nodev,size=256m', '--workdir', '/work', '--env', 'HOME=/work/home']
         if self.apparmor:
             extra += ['--security-opt', 'apparmor=' + self.apparmor, '--security-opt', 'systempaths=unconfined']
@@ -198,6 +192,13 @@ class Boundary:
                               processes=limits['processes'], processor=limits['processor'], extra=extra)
         if made['State']['Status'] != 'created':
             raise Unclear('it was started before')
+        if program or packages:                                # it starts while the rest is made
+            for _ in range(50):
+                if b'ready' in self.docker(['logs', '--tail', '1', base + '-gateway']):
+                    break
+                time.sleep(.1)
+            else:
+                raise Unclear('the gateway does not answer')
 
     @staticmethod
     def environment(settings):
