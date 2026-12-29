@@ -19,8 +19,7 @@ const posted = (path) => (entry) => entry.method === 'POST' && entry.path === pa
 
 // End-to-end behaviour of deployment tracking: the Deployment card on
 // Settings · Repository setup (the strategist's proposal, the decision it
-// posts, and a confirmed profile with its observation), and the recommended
-// permission on Settings · GitHub.
+// posts, and a confirmed profile with its observation).
 export default async function (page, { base, scenario, requests }) {
   await scenario('deployment')
 
@@ -81,10 +80,4 @@ export default async function (page, { base, scenario, requests }) {
     { timeout: 5000 },
   )
   await page.setViewportSize({ width: 1280, height: 800 })
-
-  // GitHub access lists the recommended permission without failing the row.
-  await page.goto(base + '/settings/github')
-  await waitForText(page, 'Recommended deployments: read')
-  const controller = page.locator('#connections [data-key="controller"]')
-  assert.equal((await controller.locator('[data-badge]').innerText()).trim(), 'Connected')
 }

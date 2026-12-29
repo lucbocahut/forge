@@ -49,12 +49,11 @@ class StoreCodesTests(unittest.TestCase):
         self.assertEqual(codes.ARTIFACT_KINDS['launch_input'], 'durable')
 
     def test_generated_gate_registry_outputs_are_current(self):
-        from forge.store.gate_registry import START, END, sql, typescript
+        from forge.store.gate_registry import START, END, sql
         root=Path(__file__).resolve().parents[1]
         migration=(root/'forge/store/schema/004_consolidation.sql').read_text()
         generated=START+migration.split(START,1)[1].split(END,1)[0]+END
         self.assertEqual(generated,sql())
-        self.assertEqual((root/'ui/app/utils/gates.ts').read_text(),typescript())
         self.assertEqual(set(self.db.execute('SELECT code,job_scope,owner,public_status FROM gate_codes')),
                          {(code,int('job' in fact.scopes),fact.owner,fact.public_status) for code,fact in codes.GATES.items()})
 

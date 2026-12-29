@@ -1,7 +1,6 @@
 """Who the operator is talking to: one stable persona per coding provider.
 
-ui/app/utils/personas.ts carries the same names (tests/test_personas.py keeps
-the two in step). A worker is a fresh container every turn, but the operator
+A worker is a fresh container every turn, but the operator
 always talks to the same named agent for a provider, and sees when it changes.
 """
 

@@ -52,7 +52,7 @@ async function next() {
           </ul>
         </fieldset>
         <p v-if="view && !pickerRows.length" id="no-repositories" class="mt-3 text-sm text-muted">No matching repositories yet.</p>
-        <p class="mt-4 text-xs text-muted">Repository missing? <NuxtLink to="/settings/github" class="text-sky-200 underline">Manage GitHub access</NuxtLink>, grant the Forge App access, then refresh.</p>
+        <p class="mt-4 text-xs text-muted">Repository missing? Grant the Forge App access on GitHub, then refresh.</p>
         <UButton class="mt-2" color="neutral" variant="outline" :disabled="!view || syncing" :loading="syncing" @click="refreshAccess">Refresh access</UButton>
         <p v-if="accessNote" role="status" class="mt-2 text-xs text-muted">{{ accessNote }}</p>
       </section>
@@ -74,7 +74,6 @@ async function next() {
         <div v-if="installationBlocked" class="mt-3 rounded-lg border border-line bg-panel p-4">
           <p class="text-sm">Finish installation before enabling automation.</p>
           <p class="mt-2 text-sm text-muted">{{ installation.headline.value }}</p>
-          <UButton class="mt-3" to="/installation" color="neutral" variant="outline" @click="close">View setup progress</UButton>
         </div>
       </section>
       <p v-else class="mt-4 text-sm text-muted">Loading repository…</p>
