@@ -8,6 +8,7 @@ import re
 import time
 
 from forge.engine import Engine
+from forge.machines import power
 
 ROOM = {'waiting': 0, 'workshop': 1, 'inspection': 2, 'dock': 3}
 TRADE = {'manager': 'Manager', 'builder': 'Builder', 'watch': 'Night and day watch', 'test': 'Test runner', 'code': 'Code inspector', 'tryout': 'Tester',
@@ -407,6 +408,32 @@ class Picture:
 
     # ---- the computer
 
+    def power(self):
+        """The battery and the charger, for a computer that says something about them."""
+        out = []
+        for (kept,) in self.db.all('SELECT power FROM machine WHERE power IS NOT NULL ORDER BY id'):
+            state = json.loads(kept)
+            if 'on' in state:
+                continue
+            has, end, gives, uses = power.view(state, self.t), power.warning(state), state['charger_w'], state['used_w']
+            if state['battery'] is None and not has['held']:
+                continue                                       # nothing that could run out
+            known = self.t - state['at'] <= power.STALE
+            note = [f'Last heard at {self.at(state["at"])}.'] if not known else []
+            if state['battery'] is not None:
+                note.append('No charger.' if gives == 0 else f'Charger: {gives:.0f} W.' if gives else 'A charger is connected.')
+            if uses and known:
+                note.append(f'In use: {uses:.0f} W.')
+            if end and known:
+                note.append(f'Empty at about {self.at(end["empty_at"])}.')
+            if has['held']:
+                note.append('The processors are held back. What fails now is done again later.')
+            if has['theirs_until'] and has['theirs_until'] > self.t:
+                note.append(f'Somebody else builds an app, so Forge waits with its own until {self.at(has["theirs_until"])} at most.')
+            note.append({'enough': '', 'little': 'One heavy job at a time.', 'very little': 'Nothing new begins.', 'empty': 'Everybody stopped, and their work is kept.'}[has['level']])
+            out.append({'name': 'Power', 'state': {'enough': 'Enough', 'little': 'Little', 'very little': 'Very little', 'empty': 'Nearly empty'}[has['level']], 'full': state['battery'], 'note': ' '.join(filter(None, note))})
+        return out
+
     def mac(self, agents):
         """What takes up room: memory by who holds it, the models, the disk, and what only one agent can use at a time."""
         machines = list(self.machines.values())
@@ -423,6 +450,7 @@ class Picture:
                 users, nexts = [a for a in agents if a['booked'] and a['xcode']], [a for a in agents if not a['booked'] and a['xcode'] and a['queue']]
                 tiles.append({'name': 'Xcode', 'state': 'Off' if not m['up'] else 'In use' if users else 'Free', 'full': int(bool(users)),
                               'note': (f'By {users[0]["name"]}. ' if users else 'Nobody builds for iPhone now. ') + (f'{nexts[0]["name"]} is next.' if nexts else 'One job at a time.')})
+        tiles += self.power()
         disk = max(m['disk'] for m in machines)
         tiles.append({'name': 'Disk', 'state': f'{round(disk * 100)}% used', 'full': disk, 'note': 'Copies of finished work are cleaned up by themselves.'})
         shared = max((m['free'] for m in machines if not m['xcode']), default=0)

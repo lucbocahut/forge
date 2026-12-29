@@ -4,7 +4,8 @@ decide(now, machines, bookings, models, requests) -> one answer for each request
 
 machine   name, size_mb (all its memory), fixed_mb (never given to agents), inside (the machine it is a part of, or None), up,
           processors, disk (0..1 in use), offers {capability: how many agents at a time, or None for any number},
-          power (what `view` in power.py returns, or None; a machine inside another one has the power of that one)
+          power (what `view` in power.py returns, or None; a machine inside another one has the power of that one),
+          on (may be missing: the machine whose power this one uses, when it is not counted as a part of it)
 booking   id, agent, machine, memory_mb, needs [capabilities], since. It counts in full until the work engine removes it, which
           it does only when the container is proven gone.
 model     name, state ('ok', 'limit', 'signed out'), until
@@ -92,8 +93,8 @@ def heavy(x):
 
 def host(machines, name):
     """The machine with the battery and the charger. `machines` by name."""
-    while machines[name]['inside'] in machines:
-        name = machines[name]['inside']
+    while (up := machines[name]['inside'] or machines[name].get('on')) in machines:
+        name = up
     return name
 
 

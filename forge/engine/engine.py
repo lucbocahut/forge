@@ -5,7 +5,7 @@ is asked, until a report says that it happened. So a crash, a lost message or a 
 """
 import json
 
-from forge.machines import allocate
+from forge.machines import allocate, power
 
 from .reports import DROP, STOP, TRY, Reports
 
@@ -92,6 +92,7 @@ class Engine(Reports):
                 self.read = None
                 self.sessions()
                 self.look()
+                self.empty()
                 self.unwanted()
                 self.judge()
                 self.trouble()
@@ -110,6 +111,8 @@ class Engine(Reports):
             WHERE s.released_at IS NULL AND s.ended_at IS NOT NULL AND NOT s.on_mac''')]
         for r in db.all('''SELECT e.key, e.kind, e.data, p.name AS project, e.work FROM effect e LEFT JOIN project p ON p.id = e.project
                 WHERE e.state = 'open' AND (e.kind IN ('lock', 'unlock') OR (? AND (p.id IS NULL OR p.state = 'on'))) ORDER BY e.id''', running):
+            if r['kind'] == 'again' and self.held():
+                continue                   # it would only fail the same way: later, when the processors are free again
             out.append({**json.loads(r['data']), 'do': r['kind'], 'key': r['key'], 'project': r['project'], 'work': r['work']})
         if running:
             out += [dict(do='release', **r) for r in db.all('''SELECT r.id AS release, r.kind, r.target, p.name AS project FROM release r JOIN project p ON p.id = r.project
@@ -134,7 +137,7 @@ class Engine(Reports):
         for p in self.projects() if running and self.rule('beside') else ():      # GitHub builds while the other checks run: a failure need not wait for its turn
             for w in self.works(p, 'inspection') if 'mac' in p['checks'] else ():
                 if not w['held'] and 'mac' in json.loads(w['checks']) and not db.value("SELECT 1 FROM verdict WHERE work = ? AND head = ? AND name = 'mac'", w['id'], w['head']) \
-                        and not db.value('SELECT 1 FROM session WHERE work = ? AND ended_at IS NULL AND on_mac', w['id']):
+                        and not db.value('SELECT 1 FROM session WHERE work = ? AND ended_at IS NULL AND on_mac', w['id']) and not self.builds_again(w):
                     since = db.value("SELECT max(ended_at) FROM effect WHERE work = ? AND kind IN ('publish', 'update', 'again')", w['id'])
                     out.append(dict(do='look', fence=f'mac:{w["id"]}:{w["head"]}', work=w['id'], head=w['head'], base=w['built_on'], since=since + behind, over=False, machine=None, project=p['name']))
         return out
@@ -161,12 +164,39 @@ class Engine(Reports):
 
     def end(self, s, ending):
         """A session ends once. Events its manager did not answer are read again."""
+        if ending in ('quiet', 'late') and self.held(s['started_at']):
+            ending = 'away'                # the computer was too slow, not the agent
         self.db.write('UPDATE session SET ended_at = ?, ending = ?, minutes = ? WHERE id = ? AND ended_at IS NULL',
                       self.t, ending, (self.t - s['started_at']) / 60, s['id'])
         if ending == 'done' and s['on_mac']:
             self.db.write('UPDATE session SET released_at = ? WHERE id = ?', self.t, s['id'])       # an answer means the build is over
         if s['task'] == 'manage' and ending != 'done':
             self.db.write('UPDATE event SET session = NULL, tries = tries + ? WHERE session = ? AND handled_at IS NULL', int(ending in ('lost', 'quiet', 'late', 'failed')), s['id'])
+
+    # ---- power: the rules are in forge/machines/power.py
+
+    def held(self, since=None):
+        """Whether a computer holds its processors back, now or at some moment after `since`."""
+        states = [json.loads(r[0]) for r in self.db.all('SELECT power FROM machine WHERE power IS NOT NULL')]
+        return any(power.held_since(s, since) if since is not None else power.view(s, self.t)['held'] for s in states if 'on' not in s)
+
+    def empty(self):
+        """Nearly empty: everything stops while its work can still be kept, and goes on by itself when there is power again."""
+        names = {m['id']: m['name'] for m in self.machines.values()}
+        live = {s['id']: s for s in self.db.all('SELECT * FROM session WHERE ended_at IS NULL AND NOT on_mac')}
+        stop = allocate.to_pause(self.facts, [{'id': i, 'machine': names[s['machine']]} for i, s in live.items()])
+        for i in stop:
+            self.end(live[i], 'paused')
+        if stop:
+            self.note('The battery is nearly empty, so everybody stopped. Their work is kept and goes on when there is power.')
+
+    def builds_again(self, w):
+        return self.db.value("SELECT 1 FROM effect WHERE work = ? AND kind = 'again' AND state = 'open'", w['id'])
+
+    def slowed(self, p, w):
+        """These tests failed because the computer was held back, and it still is: they wait."""
+        last = self.db.value("SELECT ending FROM session WHERE project = ? AND work IS ? AND task = 'check' AND about = 'test' ORDER BY id DESC LIMIT 1", p['id'], w and w['id'])
+        return last == 'away' and self.held()
 
     def open_session(self, work):
         return self.db.row('SELECT * FROM session WHERE work = ? AND ended_at IS NULL', work)
@@ -326,6 +356,9 @@ class Engine(Reports):
             return db.value('SELECT synced_at FROM project WHERE id = ?', data['project']) <= q['asked_at']
         if q['kind'] == 'signed out':
             return db.value('SELECT state FROM model WHERE name = ?', data['model']) == 'signed out'
+        if q['kind'] == 'machine' and 'charger_w' in data:
+            state = json.loads(db.value('SELECT power FROM machine WHERE id = ?', data['machine']) or 'null')
+            return bool(state) and state.get('charger_w') == data['charger_w'] and bool(state['sinks'] or state['level'] != 'enough')
         if q['kind'] == 'machine':
             return bool(db.value('SELECT 1 FROM machine WHERE id = ? AND (NOT up OR disk >= ?)', data['machine'], FULL))
         if q['kind'] == 'manager':
@@ -509,11 +542,29 @@ class Engine(Reports):
                 if not self.asked_lately(cause):
                     self.ask(cause, 'machine', None, f'The machine {m["name"]} {what}.', 'Work that needs it waits.' if not m['up'] else 'Only unfinished work is left on it, and that is never removed.',
                              [{'text': 'I will take care of it', 'then': 'Work goes on by itself afterwards.'}, {'text': 'Leave it', 'then': 'That work keeps waiting.'}], 0, 'That work waits. The rest goes on.', waits=True, data={'machine': m['id']})
+            self.weak(m)
         for m in db.all("SELECT * FROM model WHERE state = 'signed out'"):
             cause = f'signed out:{m["name"]}:{m["since"]}'
             if self.rule('signed out') and not self.asked_lately(cause):
                 self.ask(cause, 'signed out', None, f'{m["name"]} needs you to sign in again.', 'Its agents wait. The others go on.',
                          [{'text': 'I signed in', 'then': 'Its agents go on.', 'do': 'signed in'}, {'text': 'Not now', 'then': 'Its agents wait until you do.'}], 0, 'Its agents wait. The others go on.', waits=True, data={'model': m['name']})
+
+    def weak(self, m):
+        """The battery sinks although everything looks connected. Said once for each charger, a day long, also when the question went away in between."""
+        state = json.loads(m['power'] or 'null')
+        found = state and 'on' not in state and self.t - state['at'] <= power.STALE and power.warning(state)
+        if not found:
+            return
+        gives, uses, hours = found['charger_w'], found['used_w'], (found['empty_at'] - self.t) / 3600
+        cause = f'power:{m["id"]}:{gives}'
+        if self.db.value('SELECT 1 FROM question WHERE cause = ?1 AND coalesce(ended_at, ?2) > ?2 - 86400', cause, self.t):
+            return
+        text = 'The computer is not connected to power.' if gives == 0 else f'The charger gives {gives:.0f} W and the work needs about {uses:.0f}.' if gives and uses and uses > gives else 'The charger gives less than the work needs.'
+        lasts = 'less than an hour' if hours < 1 else f'about {hours:.0f} hour' + ('s' if round(hours) != 1 else '')
+        self.ask(cause, 'machine', None, f'{text} The battery lasts {lasts}. Please connect {"a charger" if gives == 0 else "a stronger one"}.',
+                 'From 30% on Forge does one heavy job at a time, and before the battery is empty everybody stops and keeps their work.',
+                 [{'text': 'I will take care of it', 'then': 'Work goes on by itself afterwards.'}, {'text': 'Leave it', 'then': 'Forge does less when the battery gets low.'}], 0, 'Forge does less when the battery gets low.',
+                 waits=True, data={'machine': m['id'], 'charger_w': gives})
 
     # ---- who does what next
 
@@ -588,6 +639,8 @@ class Engine(Reports):
                 left = self.left(p, w)
                 if not left or not set(left) - {'mac', 'simulator'} and w['built_on'] != p['tip'] and 'mac' in json.loads(w['checks']):
                     continue                       # `updates` brings it up to date when it is next
+                if left[0] == 'mac' and self.builds_again(w) or left[0] == 'test' and self.slowed(p, w):
+                    continue
                 if left[0] == 'test':
                     if self.trials(p['id'], w['head'], p['tip']) == 'failed':
                         ask_main = True            # the same tests on the main branch alone tell whose fault it is
@@ -598,7 +651,7 @@ class Engine(Reports):
                 turn = (order, 'check', p, w, left[0], w['head'], agents, False)
                 (retest if left == ['test'] and db.value('SELECT 1 FROM trial WHERE project = ? AND head = ? AND result = ?', p['id'], w['head'], 'passed') else out).append(turn)
             out += sorted(retest, key=lambda t: t[0])[:1]          # only the next to merge is tested again on the new main version
-            if main is None and (ask_main or db.value("SELECT 1 FROM work WHERE project = ? AND repairs = 'main' AND merged IS NULL AND dropped IS NULL", p['id'])) and self.again(p, 'check', asked):
+            if main is None and (ask_main or db.value("SELECT 1 FROM work WHERE project = ? AND repairs = 'main' AND merged IS NULL AND dropped IS NULL", p['id'])) and not self.slowed(p, None) and self.again(p, 'check', asked):
                 out.append(((0, p['rank'], 0, self.t), 'check', p, None, 'test', '', self.here(self.crew(p['id'], 'test')), False))
         return sorted(out, key=lambda t: t[0])
 
@@ -692,11 +745,15 @@ class Engine(Reports):
         self.may = {tuple(r) for r in db.all('SELECT project, agent FROM allowed')}
         self.machines = {m['id']: m for m in db.all('SELECT * FROM machine')}
         self.facts = [{'name': m['name'], 'size_mb': m['size_mb'], 'fixed_mb': m['fixed_mb'], 'inside': self.machines[m['inside']]['name'] if m['inside'] else None, 'up': bool(m['up']),
-                       'processors': m['processors'], 'disk': m['disk'], 'offers': json.loads(m['offers'])} for m in self.machines.values()]
+                       'processors': m['processors'], 'disk': m['disk'], 'offers': json.loads(m['offers']), **self.powers(m)} for m in self.machines.values()]
         offers = {i: json.loads(m['offers']) for i, m in self.machines.items()}
         room = {m['name']: allocate.capacity(m, self.facts) for m in self.facts}
         self.places = {a['id']: [i for i, m in self.machines.items() if a['machine'] in (None, i) and set(a['needs']) <= set(offers[i]) and a['memory_mb'] <= room[m['name']]]
                        for a in self.agents}
+
+    def powers(self, m):
+        state = json.loads(m['power'] or 'null')
+        return {'on': state['on']} if state and 'on' in state else {'power': power.view(state, self.t)}
 
     def begin(self, a, machine, task, p, w, about, head, goes_on):
         db = self.db

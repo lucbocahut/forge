@@ -6,6 +6,8 @@ from fnmatch import fnmatch
 import json
 import sqlite3
 
+from forge.machines import power
+
 BAD = (KeyError, TypeError, ValueError, IndexError, AttributeError, sqlite3.IntegrityError)
 FLOOD = 5
 EXTRA = ('tryout', 'privacy', 'security', 'simulator')      # the checks that a manager may add
@@ -55,6 +57,17 @@ class Reports:
                 db.write('UPDATE session SET seen = max(coalesce(seen, 0), ?), progress_at = ? WHERE id = ?', f['version'], self.t if s['fence'] in moved else s['progress_at'], s['id'])
             elif s['seen'] is not None and s['seen'] < f['version']:
                 self.gone(s, 'away' if f.get('boot', m['boot']) != m['boot'] else 'lost')
+        return 'taken'
+
+    def on_power(self, f):
+        """What the computer said about its power. `machines`: the one that has the battery, and those that run on it."""
+        first, *others = f['machines']
+        m = self.db.row('SELECT * FROM machine WHERE name = ?', first)
+        state = json.loads(m['power'] or 'null')
+        new = power.follow(None if state and 'on' in state else state, {'at': self.t, **{k: f[k] for k in ('battery', 'charger_w', 'used_w', 'speed', 'theirs')}})
+        self.db.write('UPDATE machine SET power = ? WHERE id = ?', json.dumps(new), m['id'])
+        for name in others:
+            self.db.write('UPDATE machine SET power = ? WHERE name = ?', json.dumps({'on': first}), name)
         return 'taken'
 
     def on_seen(self, f):
@@ -138,6 +151,8 @@ class Reports:
         if s['about'] == 'mac':
             self.done_mac(s, result)
         elif s['about'] == 'test':
+            if result['result'] == 'failed' and self.held(s['started_at']):
+                return self.end(s, 'away')     # too slow to say anything: again, when the processors are free
             self.db.add('trial', session=s['id'], project=s['project'], head=s['head'], tip=s['tip'], result=result['result'])
         else:
             found = [f'{words(x["where"], 1000)}: {words(x["problem"], 4000)} Happens when: {words(x["happens_when"], 4000)}' for x in result['findings']]
@@ -148,19 +163,25 @@ class Reports:
         """What `forge/mac` says about one commit. The machine's fault is never the builder's."""
         state = result['state']
         need(state in ('passed', 'failed', 'machine') and result['head'] == s['head'], 'no clear answer about this commit')
-        if state == 'machine' and result['again'] is True:
+        if state == 'machine' and result['again'] is True or state == 'failed' and self.slow_build(s['work'], s['head']):
             self.db.add('effect', key=f'again:{s["id"]}', project=s['project'], work=s['work'], kind='again', data={'head': s['head']}, made_at=self.t)
         elif state == 'machine':
             self.mac_trouble(s, words(result['why']))
         else:
             self.db.add('verdict', work=s['work'], head=s['head'], name='mac', passed=int(state == 'passed'), session=s['id'], finding=words(result['finding'], 12000) if state == 'failed' else '')
 
+    def slow_build(self, work, head):
+        """This build may have failed because the Mac was held back. Three times it is built again, then the answer counts."""
+        since = self.db.value("SELECT max(ended_at) FROM effect WHERE work = ? AND kind IN ('publish', 'update', 'again')", work)
+        before = self.db.value("SELECT count(*) FROM effect WHERE work = ? AND kind = 'again' AND json_extract(data, '$.head') = ?", work, head)
+        return since is not None and before < 3 and self.held(since)
+
     def mac_beside(self, result):
         """The answer came while other checks run on that commit. Only a failure counts now; the rest is asked again when it is the Mac's turn.
         It has no session, because a job has one at a time, so it stands with the other checks that GitHub runs."""
         db = self.db
         w = db.row("SELECT w.* FROM work w JOIN stage g ON g.work = w.id WHERE w.head = ? AND g.stage = 'inspection'", result['head'])
-        if not w or result['state'] != 'failed' or 'mac' not in json.loads(w['checks']):
+        if not w or result['state'] != 'failed' or 'mac' not in json.loads(w['checks']) or self.slow_build(w['id'], w['head']):
             return 'known'
         db.write('''INSERT INTO public VALUES (?, ?, 'failed', ?, (SELECT coalesce(max(id), 0) FROM session)) ON CONFLICT DO UPDATE SET state = 'failed', failed = excluded.failed, after = excluded.after''',
                  w['id'], w['head'], json.dumps({'mac': words(result['finding'], 12000)}))
