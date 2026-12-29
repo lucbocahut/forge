@@ -11,9 +11,15 @@ Who starts where is the answer of `forge/machines` ([issue 57](https://github.co
 
 A result of a builder waits on its machine as a `publish` command. The work has a commit only when `forge/github` reports `published`, under the number GitHub gave it; that commit is checked and merged. When a person merges a pull request, it is done, and the main branch is tested by itself before the next release. When they close it, the work stops. When somebody else changes a branch of Forge, that work stops, is never merged by Forge, and one question asks whether to start it again.
 
-The result of a builder and of an inspector has the form in `forge/agents/forms.py`. Each start carries the `findings` so far: which commit, which check, and in words where, what and when. A builder that goes on begins at the commit GitHub published (`head`), a fresh one at the main version (`tip`).
+The result of a builder and of an inspector has the form in `forge/agents/forms.py`. Each start carries what was asked (`title`, `why`, `issues`) and the `findings` so far: which commit, which check, and in words where, what and when. A builder that goes on begins at the commit GitHub published (`head`), a fresh one at the main version (`tip`).
 
 One session for each machine and lock file installs the packages of the main version (task `ready`), once the fact `lock` says what they depend on. A disk that fills up is cleaned of finished work, but not while a result of that work is on its way to GitHub; `results` names the sessions whose results may go too.
+
+**The Mac.** A project whose checks have `mac` is also built on a Mac, by GitHub. No container does that, so the command is `look` {fence, work, head, base, since, over}: whoever connects the parts calls `forge.mac.look` with it now and then, and reports `done` with that answer as `result` once its state is not `waiting`. With `over` nobody wants the answer any more: report `gone` when nothing of that commit is building. The session holds the machine's Xcode place for at most 160 minutes. GitHub starts the build itself, so the place only keeps Forge's own agents away.
+
+A failure of the machine builds the same commit once more (`again`), then goes to the manager twice, then to the person. It never counts against the work.
+
+Such a build says something about one commit alone. So when the main branch moved, the next to merge gets a new commit on top of it (`update`, answered by `published`) and all its checks run again. Only one at a time, and for at most six hours the others wait for it; an urgent job may pass.
 
 The engine reads no clock, starts nothing and uses no network. Whoever carries out its commands must follow four rules:
 

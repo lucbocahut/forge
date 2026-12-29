@@ -27,11 +27,11 @@ CREATE TABLE project (
 
 CREATE TABLE agent (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE,
-  role TEXT NOT NULL CHECK (role IN ('manager', 'builder', 'watch', 'test', 'code', 'tryout', 'privacy', 'security', 'simulator')),
+  role TEXT NOT NULL CHECK (role IN ('manager', 'builder', 'watch', 'test', 'code', 'tryout', 'privacy', 'security', 'simulator', 'mac')),
   model TEXT REFERENCES model, machine INTEGER REFERENCES machine, memory_mb INTEGER NOT NULL CHECK (memory_mb >= 0),
   needs TEXT NOT NULL DEFAULT '[]', can TEXT NOT NULL DEFAULT '[]',               -- needs: what its machine must offer (machine empty: any that does). can: what jobs may ask of it
   manages INTEGER UNIQUE REFERENCES project, active INTEGER NOT NULL DEFAULT 1,
-  CHECK ((role = 'manager') = (manages IS NOT NULL)), CHECK ((role = 'test') = (model IS NULL)));
+  CHECK ((role = 'manager') = (manages IS NOT NULL)), CHECK ((role IN ('test', 'mac')) = (model IS NULL)));
 CREATE TABLE allowed (project INTEGER NOT NULL REFERENCES project, agent INTEGER NOT NULL REFERENCES agent, PRIMARY KEY (project, agent)) WITHOUT ROWID;
 
 CREATE TABLE issue (
@@ -47,6 +47,7 @@ CREATE TABLE work (
   minutes_limit REAL NOT NULL, fresh_from INTEGER NOT NULL DEFAULT 0, -- failures of sessions up to this one are forgiven
   final INTEGER NOT NULL DEFAULT 0, permit INTEGER REFERENCES question, -- a step that cannot be undone, and the option that allowed it
   head TEXT UNIQUE, pull INTEGER, merged TEXT, dropped TEXT,         -- head: the commit on GitHub, as GitHub signed it
+  built_on TEXT,                                                     -- the newest main version that is in it; a Mac build is only about head with this one
   merged_on TEXT, merged_by TEXT CHECK (merged_by IN ('forge', 'person')), -- the main version it was merged onto
   stop TEXT, strange TEXT,                                           -- why it must stop; what somebody else put on its branch
   made_at REAL NOT NULL, CHECK (merged IS NULL OR dropped IS NULL));
@@ -60,6 +61,7 @@ CREATE TABLE session (                                               -- one turn
   id INTEGER PRIMARY KEY AUTOINCREMENT, agent INTEGER NOT NULL REFERENCES agent, machine INTEGER NOT NULL REFERENCES machine, memory_mb INTEGER NOT NULL, -- booked until released
   project INTEGER NOT NULL REFERENCES project, work INTEGER REFERENCES work,
   task TEXT NOT NULL CHECK (task IN ('manage', 'scan', 'build', 'check', 'ready')), about TEXT NOT NULL DEFAULT '',
+  on_mac INTEGER GENERATED ALWAYS AS (task = 'check' AND about = 'mac'),            -- GitHub builds it on the Mac: no container, so no machine reports it
   head TEXT, tip TEXT, continues INTEGER REFERENCES session, reason TEXT NOT NULL, fence TEXT NOT NULL UNIQUE,
   started_at REAL NOT NULL, seen INTEGER,  -- seen: the machine's report that it runs
   progress_at REAL NOT NULL, deadline REAL NOT NULL,
@@ -107,11 +109,12 @@ CREATE TABLE shipped_in (work INTEGER NOT NULL REFERENCES work, release INTEGER 
 
 CREATE TABLE effect (                                                -- everything the engine wants done outside. Open until the world answers
   id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, project INTEGER REFERENCES project, work INTEGER REFERENCES work,
-  kind TEXT NOT NULL CHECK (kind IN ('publish', 'merge', 'issue', 'comment', 'close', 'sync', 'clean', 'lock', 'unlock')), data TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('publish', 'update', 'again', 'merge', 'issue', 'comment', 'close', 'sync', 'clean', 'lock', 'unlock')), data TEXT NOT NULL,
   state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'done', 'refused')), made_at REAL NOT NULL, ended_at REAL, CHECK ((state = 'open') = (ended_at IS NULL)));
 CREATE INDEX effect_work ON effect (work, kind) WHERE work IS NOT NULL;
 CREATE INDEX effect_open ON effect (kind, project) WHERE state = 'open';
 CREATE UNIQUE INDEX one_publish ON effect (work) WHERE kind = 'publish' AND state = 'open';
+CREATE UNIQUE INDEX one_update ON effect (project) WHERE kind = 'update' AND state = 'open';
 CREATE UNIQUE INDEX one_merge ON effect (work) WHERE kind = 'merge' AND state <> 'refused';
 CREATE UNIQUE INDEX merge_in_turn ON effect (project) WHERE kind = 'merge' AND state = 'open';
 
@@ -142,7 +145,8 @@ CREATE VIEW stage AS SELECT w.id AS work, w.project, CASE
   WHEN EXISTS (SELECT 1 FROM verdict v WHERE v.work = w.id AND v.head = w.head AND NOT v.passed) THEN 'workshop'
   WHEN EXISTS (SELECT 1 FROM public c WHERE c.work = w.id AND c.head = w.head AND c.state = 'failed') THEN 'workshop'
   WHEN EXISTS (SELECT 1 FROM json_each(w.checks) n WHERE n.value <> 'test' AND NOT EXISTS (SELECT 1 FROM verdict v WHERE v.work = w.id AND v.head = w.head AND v.name = n.value))
-    OR NOT EXISTS (SELECT 1 FROM trial t WHERE t.project = w.project AND t.head = w.head AND t.tip = p.tip AND t.result = 'passed') THEN 'inspection'
+    OR NOT EXISTS (SELECT 1 FROM trial t WHERE t.project = w.project AND t.head = w.head AND t.tip = p.tip AND t.result = 'passed')
+    OR (w.built_on IS NOT p.tip AND EXISTS (SELECT 1 FROM json_each(w.checks) WHERE value = 'mac')) THEN 'inspection'
   ELSE 'dock' END AS stage FROM work w JOIN project p ON p.id = w.project;
 CREATE VIEW place AS SELECT a.id AS agent, a.name, s.project, s.work, CASE WHEN a.role = 'manager' THEN 'office' WHEN s.id IS NULL THEN 'break room'
   WHEN s.work IS NULL THEN 'watch' ELSE g.stage END AS place FROM agent a LEFT JOIN session s ON s.agent = a.id AND s.ended_at IS NULL LEFT JOIN stage g ON g.work = s.work;
@@ -152,7 +156,7 @@ CREATE VIEW held AS                                                  -- waits fo
   SELECT qw.work FROM question_work qw JOIN question q ON q.id = qw.question WHERE q.ended_at IS NULL
   UNION SELECT work FROM event WHERE handled_at IS NULL AND work IS NOT NULL
   UNION SELECT id FROM work WHERE strange IS NOT NULL OR stop IS NOT NULL
-  UNION SELECT work FROM effect WHERE kind = 'publish' AND state = 'open'
+  UNION SELECT work FROM effect WHERE kind IN ('publish', 'update', 'again') AND state = 'open'
   UNION SELECT i.work FROM event e JOIN work_issue i ON i.project = e.project AND i.number = e.number WHERE e.handled_at IS NULL;
 CREATE VIEW outcome AS                                               -- what became of each finished session, to compare models later
   SELECT s.id AS session, s.agent, s.model, s.project, s.work, s.task, s.about, s.started_at, s.ended_at, s.minutes, s.tokens_in, s.tokens_cached, s.tokens_out, s.ending,

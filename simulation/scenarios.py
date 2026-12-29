@@ -291,6 +291,69 @@ def _(w):
     return lambda: say(tried_for_ever=w.db.value("SELECT max(n) FROM (SELECT count(*) AS n FROM session WHERE task = 'ready' GROUP BY project, about, machine)") > 4, asked_something=asked(w))
 
 
+# ---- the Mac
+
+def kinds(w, kind):
+    return count(w, 'effect WHERE kind = ?', kind)
+
+
+def built(w):
+    return count(w, "session WHERE task = 'build'")
+
+
+@scenario('Two iPhone jobs wait to be merged', 3)
+def _(w):
+    for _ in range(2):
+        w.at(8 * H, lambda: w.issue('pocket', 20, fail=0))
+    return lambda: say(updates=kinds(w, 'update') != 1 and kinds(w, 'update'), builds=sum(map(len, w.builds.values())) != 3 and w.builds, sent_back=built(w) != 2, asked_something=asked(w))
+
+
+@scenario('Six iPhone jobs at once', 3)
+def _(w):
+    for _ in range(6):
+        w.at(8 * H, lambda: w.issue('pocket', 20, fail=0))
+    return lambda: say(updates=kinds(w, 'update') > 5 and kinds(w, 'update'), sent_back=built(w) != 6, asked_something=asked(w))
+
+
+@scenario('The main branch of the iPhone app keeps moving', 3)
+def _(w):
+    w.at(8 * H, lambda: w.issue('pocket', 20, fail=0))
+    for k in range(8):
+        w.at(8 * H + 25 + 25 * k, lambda: w.push('pocket'))
+    return lambda: say(sent_back=built(w) != 1, too_many=kinds(w, 'update') > 9, asked_something=asked(w))
+
+
+@scenario('The Mac build does not compile the first time')
+def _(w):
+    w.at(8 * H, lambda: w.issue('pocket', 20, fail=0, first='mac'))
+    return lambda: say(not_sent_back=built(w) != 2, no_reason=not count(w, "verdict WHERE name = 'mac' AND NOT passed AND finding <> ''"))
+
+
+@scenario('The Mac fails once, not the code')
+def _(w):
+    w.mac_silent = 1
+    w.at(8 * H, lambda: w.issue('pocket', 20, fail=0))
+    w.at(8 * H + 1, lambda: watch_first(w))
+    return lambda: say(not_once_more=kinds(w, 'again') != 1, told_manager=count(w, "event WHERE kind = 'machine'"), sent_back=built(w) != 1, asked_something=asked(w))
+
+
+def watch_first(w):
+    """From the second build on the Mac is well again."""
+    if w.builds:
+        w.mac_silent = 0
+    else:
+        w.at(w.now + .1, watch_first, w)
+
+
+@scenario('The Mac fails for a day', 4)
+def _(w):
+    w.mac_silent = 1
+    w.at(8 * H, lambda: w.issue('pocket', 20, fail=0))
+    w.at(9 * H, lambda: w.issue('atlas', 20, fail=0))
+    w.at(32 * H, setattr, w, 'mac_silent', 0)
+    return lambda: say(sent_back=built(w) != 2, not_told_twice=count(w, "event WHERE kind = 'machine'") < 2, not_one_question=not asked(w, 'mac') or asked(w, 'stuck'))
+
+
 @scenario('The disk is full and nothing on it is finished')
 def _(w):
     w.at(8 * H, lambda: w.machines['linux'].update(disk=.99))

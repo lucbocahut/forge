@@ -41,6 +41,7 @@ class Result:
     tree: str
     parents: tuple
     changes: tuple
+    holds: tuple = ()                        # which of `others` are in it
 
 
 class Source:
@@ -150,33 +151,43 @@ class Source:
                 raise Bad(f'The result changes more than {FILES} files.')
             if not fields and len(parents) == 1:
                 raise Bad('The result changes nothing.')
-            changes, size = [], 0
-            for about, name in zip(fields[::2], fields[1::2]):
-                _, mode, _, oid, _ = about.decode().split(' ')
-                try:
-                    name = name.decode()
-                except UnicodeDecodeError:
-                    raise Bad('A file name is not readable text.') from None
-                if any(part in ('', '.', '..') or part.lower() == '.git' for part in name.split('/')) or re.search(r'[\x00-\x1f\x7f\\]', name):
-                    raise Bad('A file has a name that is not allowed.')
-                if mode == '000000':
-                    changes.append(Change(name, None, None, None))
-                    continue
-                if mode not in ('100644', '100755', '120000', '160000'):
-                    raise Bad(f'This kind of file is not allowed: {name}')
-                content = None
-                if mode != '160000':
-                    length = int(git('cat-file', '-s', oid))
-                    size += length
-                    if length > FILE or size > SENT:
-                        raise Bad(f'This file is too large: {name}')
-                    content = git('cat-file', 'blob', oid)
-                    if content.startswith(b'version https://git-lfs.github.com/'):
-                        raise Bad(f'Large file storage is not supported: {name}')
-                if carries(name.encode() + b'\n' + (content or b''), secrets):
-                    raise Bad('The result holds a login or a key.')
-                changes.append(Change(name, mode, oid, content))
-            return Result(tree, tuple(parents), tuple(changes))
+            return Result(tree, tuple(parents), self.changes(git, fields, secrets), tuple(o for o in others if holds(o, head)))
+
+    def join(self, head, tip, secrets=()):
+        """This work together with a newer main version, as Git merges them. The changes are those of the work, compared with `tip`."""
+        out = self.git('merge-tree', '--write-tree', '--no-messages', head, tip, bad='It does not fit with the main version any more.')
+        tree = out.decode().split('\n')[0].strip()
+        fields = self.git('diff-tree', '-r', '-z', '--raw', '--no-renames', '--no-abbrev', tip, tree).split(b'\0')[:-1]
+        return Result(tree, (head, tip), self.changes(self.git, fields, secrets), (tip,))
+
+    def changes(self, git, fields, secrets):
+        changes, size = [], 0
+        for about, name in zip(fields[::2], fields[1::2]):
+            _, mode, _, oid, _ = about.decode().split(' ')
+            try:
+                name = name.decode()
+            except UnicodeDecodeError:
+                raise Bad('A file name is not readable text.') from None
+            if any(part in ('', '.', '..') or part.lower() == '.git' for part in name.split('/')) or re.search(r'[\x00-\x1f\x7f\\]', name):
+                raise Bad('A file has a name that is not allowed.')
+            if mode == '000000':
+                changes.append(Change(name, None, None, None))
+                continue
+            if mode not in ('100644', '100755', '120000', '160000'):
+                raise Bad(f'This kind of file is not allowed: {name}')
+            content = None
+            if mode != '160000':
+                length = int(git('cat-file', '-s', oid))
+                size += length
+                if length > FILE or size > SENT:
+                    raise Bad(f'This file is too large: {name}')
+                content = git('cat-file', 'blob', oid)
+                if content.startswith(b'version https://git-lfs.github.com/'):
+                    raise Bad(f'Large file storage is not supported: {name}')
+            if carries(name.encode() + b'\n' + (content or b''), secrets):
+                raise Bad('The result holds a login or a key.')
+            changes.append(Change(name, mode, oid, content))
+        return tuple(changes)
 
 
 def carries(data, secrets):

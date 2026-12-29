@@ -58,7 +58,24 @@ class Writing:
             self.source.need(self.main, d['base'], plan['parent'], *d['with'])
             result = self.source.take(d['bundle'], d['head'], d['base'], plan['parent'], d['with'], self.hidden())
             commit = self.commit(plan['parent'], result, self.say(d['title'], 200) + f'\n\nForge work {work}')
-            plan = self.keep(job, plan, commit=commit, files=[c.path for c in result.changes])
+            plan = self.keep(job, plan, commit=commit, files=[c.path for c in result.changes], holds=list(result.holds))
+        self.put(now, job, d, plan, b, name)
+
+    def do_update(self, now, job, d, plan):
+        """Bring the branch of a work up to date with the main version `tip`. It gets a new commit, which has to be checked again."""
+        b = self.store.row('SELECT * FROM branch WHERE work = ?', d['work'])
+        if not b or b['state'] != 'open' or b['head'] != d['head']:
+            raise Bad('This is not the commit of this work any more.')
+        if 'commit' not in plan:
+            self.source.need(self.main, d['head'], d['tip'])
+            result = self.source.join(d['head'], d['tip'], self.hidden())
+            commit = self.commit(d['tip'], result, f'Bring it up to date with the main version\n\nForge work {d["work"]}')
+            plan = self.keep(job, plan, parent=d['head'], fresh=False, commit=commit, files=[c.path for c in result.changes], holds=[d['tip']])
+        self.put(now, job, d, plan, b, b['name'])
+
+    def put(self, now, job, d, plan, b, name):
+        """The commit is made. Now its branch and its pull request."""
+        s, work = self.store, d['work']
         there, before = self.ref(name), None if plan['fresh'] else plan['parent']
         if there != plan['commit']:
             if there != before:
@@ -71,7 +88,7 @@ class Writing:
         pull = self.pull(now, job, d, name, b['pull'] if b else None)
         with s.together():
             s.write('UPDATE branch SET pull = ? WHERE work = ?', pull, work)
-            self.finish(job, True, kind='published', work=work, head=plan['commit'], pull=pull, files=plan['files'])
+            self.finish(job, True, kind='published', work=work, head=plan['commit'], pull=pull, files=plan['files'], **{'with': plan.get('holds', [])})
 
     def commit(self, parent, result, message):
         """Build the same tree on GitHub. It is right when GitHub names it with the same number. GitHub signs the commit."""

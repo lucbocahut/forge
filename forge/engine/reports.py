@@ -9,6 +9,7 @@ import sqlite3
 BAD = (KeyError, TypeError, ValueError, IndexError, AttributeError, sqlite3.IntegrityError)
 FLOOD = 5
 STOP = {'text': 'Stop this project', 'then': 'Nothing starts there until you switch it on.', 'do': 'stop'}
+TRY = {'text': 'Try again', 'then': 'It starts once more.', 'do': 'try'}
 DROP = {'text': 'Drop it', 'then': 'The work stops. The issue stays open.', 'do': 'drop'}
 
 
@@ -43,7 +44,7 @@ class Reports:
                  None if up else m['down_at'] if m['down_at'] is not None else self.t, f.get('disk', m['disk']), m['id'])
         if 'offers' in f:                  # what was proven to work there now
             db.write('UPDATE machine SET offers = ? WHERE id = ?', json.dumps(f['offers']), m['id'])
-        here = db.all('SELECT * FROM session WHERE machine = ? AND released_at IS NULL', m['id'])
+        here = db.all('SELECT * FROM session WHERE machine = ? AND released_at IS NULL AND NOT on_mac', m['id'])
         if not up:
             return 'taken'                 # the next step ends what ran there
         running, moved = set(f['running']), set(f['moved'])
@@ -120,12 +121,37 @@ class Reports:
         need(result['result'] == 'passed', 'the packages could not be installed')
 
     def done_check(self, s, result):
-        if s['about'] == 'test':
+        if s['about'] == 'mac':
+            self.done_mac(s, result)
+        elif s['about'] == 'test':
             self.db.add('trial', session=s['id'], project=s['project'], head=s['head'], tip=s['tip'], result=result['result'])
         else:
             found = [f'{words(x["where"], 1000)}: {words(x["problem"], 4000)} Happens when: {words(x["happens_when"], 4000)}' for x in result['findings']]
             need(result['passed'] is (not found), 'passed is true exactly when there are no findings')
             self.db.add('verdict', work=s['work'], head=s['head'], name=s['about'], passed=int(result['passed']), session=s['id'], finding='\n'.join(found)[:12000])
+
+    def done_mac(self, s, result):
+        """What `forge/mac` says about one commit. The machine's fault is never the builder's."""
+        state = result['state']
+        need(state in ('passed', 'failed', 'machine') and result['head'] == s['head'], 'no clear answer about this commit')
+        if state == 'machine' and result['again'] is True:
+            self.db.add('effect', key=f'again:{s["id"]}', project=s['project'], work=s['work'], kind='again', data={'head': s['head']}, made_at=self.t)
+        elif state == 'machine':
+            self.mac_trouble(s, words(result['why']))
+        else:
+            self.db.add('verdict', work=s['work'], head=s['head'], name='mac', passed=int(state == 'passed'), session=s['id'], finding=words(result['finding'], 12000) if state == 'failed' else '')
+
+    def mac_trouble(self, s, why):
+        """Twice the manager may say what to do. After that somebody has to look at the Mac."""
+        db, p, cause = self.db, s['project'], f'mac:{s["project"]}'
+        n = db.value('''SELECT count(*) FROM event WHERE work = ?1 AND kind = 'machine' AND json_extract(data, '$.head') = ?2
+            AND at > coalesce((SELECT max(ended_at) FROM question WHERE cause = ?3), -1)''', s['work'], s['head'], cause)
+        if n < 2 or not self.rule('mac'):
+            return self.wake(p, 'machine', f'machine:{s["id"]}', work=s['work'], data={'head': s['head'], 'why': why, 'otherwise': 'The same commit is built once more, unless you drop this work.'})
+        self.ask(cause, 'mac', p, 'The Mac cannot finish a build.', why, [{**TRY, 'then': 'The same commit is built once more.'}, DROP], 0, 'After a day it is built once more.', works=[s['work']])
+
+    def build_again(self, w, key):
+        self.db.write("INSERT OR IGNORE INTO effect (key, project, work, kind, data, made_at) VALUES (?, ?, ?, 'again', ?, ?)", key, w['project'], w['id'], json.dumps({'head': w['head']}), self.t)
 
     def done_scan(self, s, result):
         p = self.db.row('SELECT * FROM project WHERE id = ?', s['project'])
@@ -197,6 +223,8 @@ class Reports:
         said = {n for x in result.get('works', []) for n in x['issues']} | {x['number'] for x in result.get('ask', [])} | set(result.get('nothing', []))
         for e in db.all('''SELECT e.number FROM event e JOIN issue i ON i.project = e.project AND i.number = e.number WHERE e.session = ? AND i.open AND i.trusted''', s['id']):
             need(e['number'] in said, 'it says nothing about one of the issues')
+        for e in db.all("SELECT e.id AS event, w.* FROM event e JOIN work w ON w.id = e.work WHERE e.session = ? AND e.kind = 'machine' AND w.head = json_extract(e.data, '$.head') AND w.merged IS NULL AND w.dropped IS NULL", s['id']):
+            self.build_again(e, f'again:event:{e["event"]}')       # it did not drop the work, so the same commit is built once more
         db.write('UPDATE event SET handled_at = ? WHERE session = ? AND handled_at IS NULL', self.t, s['id'])
 
     # ---- GitHub
@@ -232,8 +260,11 @@ class Reports:
         elif w['merged'] is None and w['dropped'] is None:
             checks, rules = json.loads(w['checks']), json.loads(db.value('SELECT checks_when FROM project WHERE id = ?', e['project']))
             more = [name for name, files in rules.items() if name not in checks and any(fnmatch('/' + x, files_) or fnmatch(x, files_) for x in f['files'] for files_ in files)]
-            db.write('UPDATE work SET head = ?, pull = ?, checks = ? WHERE id = ?', f['head'], f['pull'], json.dumps(checks + more), w['id'])
-            db.write('UPDATE session SET made = ? WHERE fence = ?', f['head'], json.loads(e['data'])['session'])
+            data = json.loads(e['data'])
+            on = data['tip'] if e['kind'] == 'update' else next(iter(f.get('with', ())), w['built_on']) if data['with'] else data['base']
+            db.write('UPDATE work SET head = ?, pull = ?, checks = ?, built_on = ? WHERE id = ?', f['head'], f['pull'], json.dumps(checks + more), on, w['id'])
+            if e['kind'] == 'publish':
+                db.write('UPDATE session SET made = ? WHERE fence = ?', f['head'], data['session'])
         return 'taken'
 
     def on_commented(self, f):
@@ -258,8 +289,11 @@ class Reports:
         w = self.unfinished(f)
         if not w or w['head'] != f['head']:
             return 'gone'
+        failed, state = [n for n in f['failed'] if n != 'mac' or 'mac' not in json.loads(w['checks'])], f['state']
+        if state == 'failed' and f['failed'] and not failed:
+            state = 'running'              # only the Mac: its own check says whose fault that is
         self.db.write('''INSERT INTO public VALUES (?, ?, ?, ?, (SELECT coalesce(max(id), 0) FROM session)) ON CONFLICT DO UPDATE SET state = excluded.state, failed = excluded.failed''',
-                      w['id'], f['head'], f['state'], json.dumps(f['failed']))
+                      w['id'], f['head'], state, json.dumps(failed))
         return 'taken'
 
     def on_pull(self, f):

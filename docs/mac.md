@@ -70,11 +70,6 @@ Forge's app may read builds on GitHub, not start them. A pull request that is cl
 
 The path above, one job `mac` on `forge-mac`, and the step `Build and test`: only a failure of that step can be about the code. A pull request that changes the file does not pass. It builds its own commit, not a trial merge, so `passed` says nothing about a main branch that moved since.
 
-## What the engine does not have yet
+## In the engine
 
-1. A check that no agent and no container does: `mac` without a model, on a machine of kind `mac`, one at a time. Now only `test` may be without a model.
-2. A command to begin looking, and time: at least 160 minutes (an hour of waiting and 100 minutes of building). Its session must not count as quiet or lost because no container reports it.
-3. `failed` and `passed` as a verdict on `head`, with `finding`.
-4. `machine` with `again`: the command above, not a failure of the work. The builder does not hear it and nothing is counted against them.
-5. `machine` without `again`: one event for the manager with `why`, and no further tries until the manager says so. Not the usual four failures and a question to a person.
-6. When the main branch moves, a decision whether a Mac build of `head` alone is still enough to merge.
+The engine asks with `look`, decides what follows and keeps the line of those that want to merge: see [the engine](engine.md).
