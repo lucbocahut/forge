@@ -156,6 +156,28 @@ class SharedAuthTests(unittest.TestCase):
         self.assertEqual(runner.refresh_auth({'id': 'worker'}), 'access_only')
         self.assertEqual(self.current(), login())
 
+    def test_an_empty_claude_copy_never_replaces_the_login(self):
+        import hashlib
+        ref, good = 'FORGE_SETUP_CLAUDE_AUTH', {'claudeAiOauth': {'accessToken': 'synthetic-a', 'refreshToken': 'synthetic-r', 'expiresAt': 1000}}
+        self.credentials.put(ref, json.dumps(good), file=True)
+        path = lambda: Path(self.credentials.environment()[ref])
+        origin, copy = hashlib.sha256(path().read_bytes()).hexdigest(), {}
+        def call(argv, **kwargs):
+            content = io.BytesIO()
+            with tarfile.open(fileobj=content, mode='w') as archive:
+                raw = (origin if argv[1].endswith('.forge-auth-origin') else json.dumps(copy)).encode()
+                member = tarfile.TarInfo('f'); member.size = len(raw)
+                archive.addfile(member, io.BytesIO(raw))
+            return Mock(stdout=content.getvalue())
+        config = validate({'provider': 'claude', 'provider_auth_file_env': ref, 'provider_environment': []})
+        runner = ContainerRunner(config, environ=self.credentials.environment())
+        runner.call = Mock(side_effect=call)
+        copy['claudeAiOauth'] = {'accessToken': '', 'refreshToken': '', 'expiresAt': 0}
+        self.assertEqual((runner.refresh_auth({'id': 'refused'}), json.loads(path().read_text())), ('signed_out', good))
+        # The worker that did renew it ends later, and its login is kept.
+        copy['claudeAiOauth'] = {'accessToken': 'synthetic-b', 'refreshToken': 'synthetic-s', 'expiresAt': 2000}
+        self.assertEqual((runner.refresh_auth({'id': 'renewed'}), json.loads(path().read_text())), ('saved', copy))
+
     def test_renewable_logins(self):
         self.assertIsNone(renewable(login()))
         self.assertEqual(renewable({'auth_mode': 'chatgptAuthTokens', 'tokens': login()['tokens']}), 'access_only')

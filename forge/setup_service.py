@@ -221,6 +221,10 @@ class Service:
             ready = identifiers if config['provider_ready'] is None else [i for i in config['provider_ready'] if i in identifiers]
             passed = [i for i in ready if i not in scope] + [i for i in identifiers if i in scope and checks.get(i) == 'passed']
             verified = any(checks.get(i) == 'passed' for i in scope)
+        worked = {entry['provider'] for entry in config['provider_pool']
+                  if checks.get(entry['id']) == 'passed' and (not scope or entry['id'] in scope)}
+        with self.database.write() as db:
+            db.executemany('DELETE FROM provider_cooldowns WHERE provider=?', [(provider,) for provider in worked])
         if config['provider_pool']:
             config['provider_ready'] = passed
             self.setup.save_runtime(config, active=data['phase'] == 'active')

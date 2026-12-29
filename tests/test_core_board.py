@@ -246,6 +246,10 @@ class BoardHTTPTest(unittest.TestCase):
             self.assertTrue(saved['ok'], saved)
             self.assertEqual(self.result(self.get('/api/runtime'))['runtime']['human_reviewers'], ['octo'])
             self.assertEqual([(row['name'], row['status'], row['since']) for row in saved['coding_accounts']], [('Codex', 'sign_in_expired', 5)])
+            with self.store.write() as db:  # Its rest is over, and nothing worked since.
+                db.execute("UPDATE provider_cooldowns SET retry_at=6,reason_code='provider_error'")
+            self.assertEqual([(row['ready'], row['reason_code'], row['since'], row['until']) for row in self.result(self.get('/api/runtime'))['coding_accounts']],
+                             [(False, 'provider_error', 5, None)])
             self.assertFalse(self.result(self.post(change, '/api/runtime'))['ok'])  # An outdated page.
         with self.store.read_snapshot() as db:
             details = json.loads(db.execute('SELECT details_json FROM operator_audit').fetchone()[0])

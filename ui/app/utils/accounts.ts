@@ -23,6 +23,7 @@ export interface AccountAlert {
   provider: string
   status: Exclude<AccountStatus, 'ok'>
   color: 'error' | 'warning'
+  badge: string
   title: string
   description: string
   actionLabel: string
@@ -68,11 +69,15 @@ export function accountAlert(account: CodingAccount, all: CodingAccount[], clock
   let title: string
   let lead = ''
   let actionLabel = `Reconnect ${name}`
+  let badge = 'Signed out'
   let color: AccountAlert['color'] = 'warning'
   if (account.status === 'sign_in_expired') {
     color = 'error'
     if (account.detail === 'login_access_only') {
       title = `${name} is signed out: its saved login can no longer renew.`
+      lead = `Reconnect ${name} to resume.`
+    } else if (account.detail === 'login_signed_out') {
+      title = `${name} is signed out.`
       lead = `Reconnect ${name} to resume.`
     } else {
       title = at ? `${name} can't sign in: its login expired at ${at}.` : `${name} can't sign in: its login has expired.`
@@ -81,12 +86,19 @@ export function accountAlert(account: CodingAccount, all: CodingAccount[], clock
     title = at ? `${name} has reached its usage limit (since ${at}).` : `${name} has reached its usage limit.`
     lead = account.until ? `Forge retries it at ${clock(account.until)}.` : 'Forge retries it automatically.'
     actionLabel = `Review ${name}`
+    badge = 'Usage limit reached'
+  } else if (account.reason_code && account.reason_code !== 'verification_required') {
+    title = at ? `${name} failed at ${at} and has not worked since.` : `${name} failed and has not worked since.`
+    lead = account.until ? `Forge tries it again at ${clock(account.until)}.` : 'Forge tries it again with the next job.'
+    actionLabel = `Check ${name}`
+    badge = 'Not working'
   } else {
     title = `${name} isn't verified, so Forge can't use it.`
     actionLabel = `Verify ${name}`
+    badge = 'Not verified'
   }
   const description = [lead, waitingSentence(account.waiting_issues), coverSentence(account, all)].filter(Boolean).join(' ')
-  return { provider: account.provider, status: account.status, color, title, description, actionLabel, to: accountHref(account.provider) }
+  return { provider: account.provider, status: account.status, color, badge, title, description, actionLabel, to: accountHref(account.provider) }
 }
 
 export function accountAlerts(accounts: CodingAccount[] | null | undefined, clock: ClockFormat): AccountAlert[] {

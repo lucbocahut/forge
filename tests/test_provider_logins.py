@@ -53,6 +53,23 @@ class ProviderLoginTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT retry_at FROM provider_cooldowns').fetchone()[0], 410)
             self.assertEqual(db.execute('SELECT count(*) FROM provider_observations').fetchone()[0], 1)
 
+    def test_an_empty_claude_login_is_signed_out_from_when_it_was_first_seen(self):
+        claude = 'FORGE_SETUP_CLAUDE_AUTH'
+        self.config = validate({'provider_pool': [dict(id='claude', provider='claude', model=None, provider_environment=[], provider_auth_file_env=claude)]})
+        login = lambda **keys: json.dumps({'claudeAiOauth': {'accessToken': '', 'refreshToken': '', 'expiresAt': 0, **keys}})
+        rows = lambda: [tuple(row) for row in self.store_rows('SELECT provider,reason_code,observed_at,retry_at FROM provider_cooldowns')]
+        self.credentials.put(claude, login(), file=True)
+        for self.now in (100, 5000):
+            self.assertEqual(self.check(), [{'account_ref': claude, 'reason': 'login_signed_out'}])
+            self.assertEqual(rows(), [('claude', 'blocked_auth', 100, self.now + 300)])
+        for keys in (dict(refreshToken='synthetic'), dict(accessToken='synthetic')):
+            self.credentials.put(claude, login(**keys), file=True)
+            self.assertEqual((self.check(), rows()), ([], []))
+
+    def store_rows(self, query):
+        with self.store.read_snapshot() as db:
+            return db.execute(query).fetchall()
+
     def test_reconnect_clears_only_our_auth_condition_immediately(self):
         self.check()
         self.assertFalse(self.available(BAD))

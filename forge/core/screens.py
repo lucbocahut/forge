@@ -58,15 +58,20 @@ def save_runtime(root, config, revision, *, actor):
 
 
 def coding_accounts(db, config, now, waiting=lambda: 0):
-    """One row per provider in the pool. `waiting` counts the issues held up by a missing account."""
+    """One row per provider in the pool. `waiting` counts the issues held up by a missing account.
+
+    A failure stands until the account works again. That its rest is over says only that Forge tries it again.
+    """
     accounts, pool, ready = [], config.get('provider_pool', []), config.get('provider_ready')
     for provider in dict.fromkeys(entry['provider'] for entry in pool):
-        cooldown = db.execute('SELECT * FROM provider_cooldowns WHERE provider=? AND retry_at>? '
-                              'ORDER BY observed_at DESC LIMIT 1', (provider, now)).fetchone()
+        cooldown = db.execute('SELECT * FROM provider_cooldowns WHERE provider=? '
+                              'ORDER BY observed_at DESC LIMIT 1', (provider,)).fetchone()
+        login = db.execute("SELECT json_extract(details_json,'$.problem') FROM provider_observations WHERE provider=? AND id LIKE 'login-check:%' "
+                           'ORDER BY observed_at DESC LIMIT 1', (provider,)).fetchone()
         verified = ready is None or any(entry['id'] in ready for entry in pool if entry['provider'] == provider)
         code = cooldown['reason_code'] if cooldown else None if verified else 'verification_required'
         status = {'blocked_auth': 'sign_in_expired', 'blocked_quota': 'quota'}.get(code, 'unavailable' if code else 'ok')
         accounts.append(dict(provider=provider, name=provider.capitalize(), ready=status == 'ok', status=status, reason_code=code,
-                             since=cooldown['observed_at'] if cooldown else None, until=cooldown['retry_at'] if cooldown else None,
-                             detail=None, waiting_issues=waiting() if code else 0))
+                             since=cooldown['observed_at'] if cooldown else None, until=cooldown['retry_at'] if cooldown and cooldown['retry_at'] > now else None,
+                             detail=login[0] if login else None, waiting_issues=waiting() if code else 0))
     return accounts
