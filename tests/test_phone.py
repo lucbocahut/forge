@@ -182,7 +182,7 @@ class Bridge(Case):
         self.assertIsNone(self.hello(run=5))
         self.assertIsNone(self.hello(run=4))
         self.assertTrue(self.hello(run=6))
-        self.until(lambda: first.ended == 410)
+        self.until(lambda: first.ended in (403, 410))                  # its key is unknown now, or it was just asking
 
     def test_time_and_silence_end_it(self):
         for wait, ready in ((21 * 60, True), (100, False)):
