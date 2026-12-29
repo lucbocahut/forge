@@ -1,0 +1,5 @@
+name = "ember"
+kind = "builder"
+model = "claude"
+needs = ["iphone"]
+alone = true
