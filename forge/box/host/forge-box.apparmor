@@ -2,7 +2,7 @@
 # Container UID, dropped capabilities, read-only root, private PID namespace and
 # internal network remain mandatory. Native Codex adds its filesystem policy.
 #include <tunables/global>
-profile forge-runner-private-proc flags=(attach_disconnected,mediate_deleted) {
+profile forge-box flags=(attach_disconnected,mediate_deleted) {
   #include <abstractions/base>
   network,
   capability,
@@ -12,8 +12,12 @@ profile forge-runner-private-proc flags=(attach_disconnected,mediate_deleted) {
   umount,
   pivot_root,
   signal (receive) peer=unconfined,
-  signal (send,receive) peer=forge-runner-private-proc,
-  ptrace (read,trace,readby,tracedby) peer=forge-runner-private-proc,
+  # The container program itself: Ubuntu runs it under a profile of its own. Without
+  # these two lines it cannot ask a container to stop, only tear it down.
+  signal (receive) peer=runc,
+  signal (receive) peer=crun,
+  signal (send,receive) peer=forge-box,
+  ptrace (read,trace,readby,tracedby) peer=forge-box,
   # Replace Docker's masked/readonly proc mounts with path mediation so a
   # nested private PID namespace can mount its own procfs. Never use host PID.
   deny /proc/{acpi,asound,scsi}/** rwklx,

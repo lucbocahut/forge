@@ -133,6 +133,19 @@ class Sessions(Case):
         w.start('f2', ['read draft', 'commit'], continues='f1')
         self.assertIsNone(w.finish('f2')['result']['draft'])
 
+    def test_unfinished_files_alone_are_kept_too(self):
+        w = self.world
+        w.start('f1', ['draft', 'hang'])
+        w.until(lambda: w.runner.folder('f1').joinpath('pulse').exists()); time.sleep(1)
+        w.stop('f1'); w.finish('f1')
+        w.start('f2', ['read draft', 'commit'], continues='f1')
+        self.assertEqual(w.finish('f2')['result']['draft'], 'half done\n')
+
+    def test_no_change_is_no_result(self):
+        w = self.world
+        w.start('f1', [])
+        self.assertIn('changed nothing', w.finish('f1')['result']['failed'])
+
     def test_only_finished_work_is_cleaned(self):
         w = self.world
         w.start('f1', ['commit'], work=1); w.start('f2', ['hang'], work=2)

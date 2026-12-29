@@ -53,6 +53,8 @@ class Source:
 
     def accept(self, project, bundle, fence, head, base, secrets):
         """Checks the work in a copy apart, and only then adds it to the project. An agent's word is never taken for it."""
+        if head == base:
+            raise Unusable('it changed nothing')
         if not OID.fullmatch(head or '') or not Path(bundle).exists() or not 0 < Path(bundle).stat().st_size <= MAX_BUNDLE:
             raise Unusable('its work is missing or too big')
         with tempfile.TemporaryDirectory(dir=Path(bundle).parent, prefix='.look-') as folder:
@@ -61,8 +63,8 @@ class Source:
                      'fetch', '-q', '--no-tags', str(bundle), 'refs/forge/kept/head:refs/forge/kept/head')
             if self.git(folder, 'rev-parse', 'refs/forge/kept/head').decode().strip() != head:
                 raise Unusable('its work is another commit than it said')
-            if head == base or self.git(folder, 'merge-base', '--is-ancestor', base, head, check=False).returncode:
-                raise Unusable('its work adds nothing to where it started')
+            if self.git(folder, 'merge-base', '--is-ancestor', base, head, check=False).returncode:
+                raise Unusable('its work does not stand on the commit it started from')
             self.search(folder, head, base, secrets)
             self.git(self.path(project), '-c', 'protocol.file.allow=always', 'fetch', '-q', '--no-tags', folder,
                      'refs/forge/kept/head:refs/forge/out/' + re.sub('[^A-Za-z0-9]', '-', fence))

@@ -341,7 +341,7 @@ if __name__=='__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--registry-socket')
     parser.add_argument('--provider-socket')
-    parser.add_argument('--provider', choices=sorted(PROVIDERS))  # Only the hosts of this session's own model.
+    parser.add_argument('--provider')  # Only the hosts of this session's own model.
     # Without a cache socket the registry goes to the public hosts itself, so
     # a worker that may not use packages needs it off, not only unmounted.
     parser.add_argument('--no-registry', action='store_true')
@@ -354,9 +354,11 @@ if __name__=='__main__':
             inference_server = stack.enter_context(Server(('0.0.0.0',8082),'inference'))
             inference_server.provider_socket = args.provider_socket
             threading.Thread(target=inference_server.serve_forever, daemon=True).start()
+        if not args.no_registry:
+            registry_server = stack.enter_context(Server(('0.0.0.0',8081),'registry'))
+            registry_server.cache_socket = args.registry_socket
+        print('ready', flush=True)
         if args.no_registry:
             thread.join()
         else:
-            registry_server = stack.enter_context(Server(('0.0.0.0',8081),'registry'))
-            registry_server.cache_socket = args.registry_socket
             registry_server.serve_forever()

@@ -162,6 +162,8 @@ def main(home):
                         stream.write(b'x' * 1024**2)
             except OSError as error:
                 result['disk'] = error.errno
+        elif act == 'free disk':
+            os.unlink('big')
         elif act == 'fill memory':
             hold = []
             while True:

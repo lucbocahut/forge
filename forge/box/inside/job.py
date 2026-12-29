@@ -52,9 +52,9 @@ class Job:
         if kept.exists():                                    # a shortcut only: without it the work starts from the commit again
             try:
                 self.git('-c', 'protocol.file.allow=always', 'fetch', '-q', str(kept), 'refs/forge/kept/*:refs/forge/kept/*')
-                self.git('checkout', '-q', '--detach', 'refs/forge/kept/head')
+                self.git('checkout', '-q', '--detach', 'refs/forge/kept/files~1')
                 self.git('read-tree', '-u', '--reset', 'refs/forge/kept/files')
-                self.git('reset', '-q', '--mixed', 'refs/forge/kept/head')
+                self.git('reset', '-q', '--mixed', 'refs/forge/kept/files~1')
             except Trouble:
                 self.git('checkout', '-q', '-f', '--detach', task['base'])
                 self.git('clean', '-qfd')
@@ -171,7 +171,10 @@ class Job:
         argv, text, env, cwd = program['command'](self, secret, kept)
         code, tail = self.run(argv, text, env, cwd)
         out = {'status': code} if code in ('late', 'stopped') else program['outcome'](self, code, tail)
-        out['conversation'] = program['conversation'](self)
+        try:
+            out['conversation'] = program['conversation'](self)
+        except OSError:                                        # no room for it: that costs the conversation, not the report
+            out['conversation'] = None
         out['continued'] = bool(kept)
         return out
 

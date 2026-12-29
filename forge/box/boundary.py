@@ -11,6 +11,7 @@ import io
 import json
 import re
 import tarfile
+import time
 
 from .docker import Unclear
 
@@ -179,6 +180,12 @@ class Boundary:
             self.helper(base + '-gateway', networks=[net, self.uplink], labels=labels, image=image, command=command, memory_mb=GATEWAY_MB, processes=64,
                         mounts=[('bind', str(self.packages), '/packages', False)] if packages and self.packages else [],
                         aliases=['forge-egress', *(['forge-registry'] if packages else [])])
+            for _ in range(50):
+                if b'ready' in self.docker(['logs', '--tail', '1', base + '-gateway']):
+                    break
+                time.sleep(.1)
+            else:
+                raise Unclear('the gateway does not answer')
         extra = ['--dns', '127.0.0.1', '--tmpfs', '/tmp:rw,nosuid,nodev,size=256m', '--workdir', '/work', '--env', 'HOME=/work/home']
         if self.apparmor:
             extra += ['--security-opt', 'apparmor=' + self.apparmor, '--security-opt', 'systempaths=unconfined']

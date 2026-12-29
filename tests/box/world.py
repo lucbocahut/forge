@@ -31,7 +31,7 @@ def project(root, name='atlas'):
 
 
 class World:
-    def __init__(self, root, docker, *, name='box-test', image='sha256:' + 'a' * 64, apparmor='forge-runner-private-proc', seccomp=None, boot=lambda: 'boot-1', user='1000:1000', commits=None):
+    def __init__(self, root, docker, *, name='box-test', image='sha256:' + 'a' * 64, apparmor='forge-box', seccomp=None, boot=lambda: 'boot-1', user='1000:1000', commits=None):
         self.root, self.docker, self.image, self.boot = Path(root), docker, image, boot
         self.commits = commits or project(self.root / 'source')
         self.place = Boundary(docker, name=name, apparmor=apparmor, seccomp=seccomp, user=user)

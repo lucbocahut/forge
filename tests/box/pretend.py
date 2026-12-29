@@ -124,6 +124,8 @@ class Pretend:
             return b''
         if do == 'logs':
             log = self.folder / (name + '.log')
+            if name.endswith('-gateway'):
+                return b'ready'
             return b'\n'.join(log.read_bytes().splitlines()[-int(given('--tail')[0]):]) if log.exists() else b''
         if do == 'cp':
             if args[1] == '-a':
