@@ -16,16 +16,14 @@ FAILED = re.compile(r"Test [Cc]ase '(?P<test>[^']+)' failed")
 GENERAL = re.compile(r'^(?:ld|clang|xcodebuild|error): (?:error: )?(?P<problem>.+)$')
 CRASH = re.compile(r"(?P<problem>.*(?:\bcrashed\b|has since exited|Terminating app due to uncaught exception|^Forge crash report: ).*)")
 
-# A test that failed: `-[Suite test] : words`, or one that only gave its name.
-TEST = re.compile(r'^-\[|^Failing test: |recorded an issue')
-LOAD = re.compile(r'^Forge load: (\d{1,6}(?:\.\d+)?) of (\d{1,4})$')
+# What the workflow measured: how many processors other accounts used, on average over their busiest minute.
+OTHERS = re.compile(r'^Forge others: (\d{1,4}(?:\.\d+)?) of ([1-9]\d{0,3})$')
 
-# The app was asked to start, or to answer, and nothing came. A busy Mac does this. So can an app that hangs.
-SILENT = re.compile(r'does not have a process ID|Failed to launch|[Tt]imed out (?:while|waiting)|failed to initialize for UI testing'
-                    r'|test runner (?:hung|timed out)|exceeded execution time allowance|has timed out after', re.I)
-# The app ran and then was gone. Usually it crashed.
-GONE = re.compile(r'Lost connection to|is not running|unexpected exit')
-ASSERTED = re.compile(r'XCT(?:Assert|Unwrap|Fail)|: failed - |Expectation failed|Asynchronous wait failed')   # a test's own words
+# Somebody waited, and nothing came. A busy Mac does this. So does an app that hangs, crashed or lacks a button.
+WAITED = re.compile(r'does not have a process ID|Failed to launch|timed out (?:while|waiting)|failed to initialize for UI testing'
+                    r'|test runner (?:hung|timed out)|exceeded execution time allowance|has timed out after'
+                    r'|Asynchronous wait failed|No matches found for|Lost connection to|is not running|unexpected exit', re.I)
+COMPARED = re.compile(r'XCT(?:Assert|Unwrap)|Expectation failed')     # a test that looked and saw something else
 # The machine itself.
 BROKEN = re.compile(r'No space left on device|(?:Unable|Failed) to boot|CoreSimulatorService'
                     r'|Unable to find a (?:device|destination) matching|Invalid (?:device type|runtime)', re.I)
@@ -46,19 +44,25 @@ class Finding:
     line: int | None
     problem: str
 
+    def same(self):
+        """What stays equal when the same thing happens again: no times, sizes or process numbers."""
+        return self.file, self.line, re.sub(r'\d+(?:\.\d+)?', '#', self.problem)
+
     def __str__(self):
         return (f'{self.file}:{self.line}: ' if self.line else f'{self.file}: ' if self.file else '') + self.problem
 
 
 @dataclass(frozen=True)
 class Read:
-    code: tuple = ()      # wrong in the code: it does not build, or it crashed
-    tests: tuple = ()     # a test that says no
-    gone: tuple = ()      # the app ran and disappeared
-    silent: tuple = ()    # the app or the tests did not start or answer
+    code: tuple = ()      # it does not build, it crashed, or a test saw something wrong
+    waited: tuple = ()    # something did not start, answer or appear in time
     broken: bool = False  # the machine says itself that it could not
     tail: str = ''
-    load: tuple | None = None   # the most programs that wanted a processor, and how many processors there are
+    others: tuple | None = None   # processors used by other accounts, and how many there are
+
+    def busy(self):
+        """Others took more than half of the Mac for a minute."""
+        return bool(self.others and self.others[0] > self.others[1] / 2)
 
 
 def clean(log):
@@ -74,18 +78,21 @@ def read(log):
     lines = [line.strip() for line in text.split('\n')]
     # After the first of GitHub's own marks the build is over. There the workflow says what the Mac saw meanwhile.
     end = next((i for i, line in enumerate(lines) if line.startswith('##[error]')), len(lines))
-    found, general, failed, load = {}, {}, {}, None
+    # Before it, only the failed step itself: what came earlier, such as the title of a commit, is no result.
+    # Without a mark nobody knows which step failed, so then everything counts.
+    start = max((i for i, line in enumerate(lines[:end]) if line.startswith('##[group]Run ')), default=-1) + 1 if end < len(lines) else 0
+    found, general, failed, others = {}, {}, {}, None
 
     def add(to, file, line, problem):
         one = Finding(file[:300], int(line[:9]) if line else None, problem.strip()[:PROBLEM])
         to.setdefault(one, one)
 
-    for i, line in enumerate(lines):
+    for i, line in enumerate(lines[start:], start):
         if i > end:
             if line.startswith('Forge crash report: '):
                 add(found, '', None, line)
-            elif match := LOAD.match(line):
-                load = max(load or (0, 0), (float(match[1]), int(match[2])))
+            elif match := OTHERS.match(line):
+                others = max(others or (0, 0), (float(match[1]), int(match[2])))
         elif match := SWIFT_TEST.search(line):
             add(found, match['file'], match['line'], match['test'] + ' recorded an issue: ' + match['problem'])
         elif match := ERROR.match(line):
@@ -94,7 +101,7 @@ def read(log):
             failed.setdefault(match['test'])
         elif match := CRASH.match(line):
             add(found, '', None, match['problem'])
-        elif SILENT.search(line) and not line.startswith('t ='):
+        elif WAITED.search(line) and not line.startswith('t ='):
             add(found, '', None, line.removeprefix('##[error]'))
         elif match := GENERAL.match(line):
             add(general, '', None, match['problem'])
@@ -102,13 +109,12 @@ def read(log):
     for test in failed:
         if test not in said:
             add(found, '', None, 'Failing test: ' + test)
-    code, tests, gone, silent = [], [], [], []
+    code, waited = [], []
     for one in found.values():
-        says = one.problem
-        kind = code if CRASH.match(says) else tests if ASSERTED.search(says) else gone if GONE.search(says) else silent if SILENT.search(says) else tests if TEST.search(says) else code
-        kind.append(one)
-    broken = bool(BROKEN.search(text))
-    if not (code or tests or gone or silent or broken):
+        code_says = CRASH.match(one.problem) or COMPARED.search(one.problem) or not WAITED.search(one.problem)
+        (code if code_says else waited).append(one)
+    broken = bool(BROKEN.search('\n'.join(lines[start:end])))
+    if not (code or waited or broken):
         code = list(general.values())
-    tail = '\n'.join([line for line in text.split('\n')[:end] if line.strip()][-TAIL_LINES:])[-TAIL:]
-    return Read(tuple(code), tuple(tests), tuple(gone), tuple(silent), broken, tail, load)
+    tail = '\n'.join([line for line in text.split('\n')[start:end] if line.strip()][-TAIL_LINES:])[-TAIL:]
+    return Read(tuple(code), tuple(waited), broken, tail, others)

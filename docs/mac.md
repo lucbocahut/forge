@@ -21,44 +21,46 @@ With `again`, the same commit deserves one more build: give the project `dict(do
 
 ## Whose fault
 
-A busy Mac makes tests fail that are fine. So a failure is only the builder's if something points at the code.
+A busy Mac makes tests fail that are fine. But a real mistake may never get lost, so only a failure that looks like waiting too long gets a second chance.
 
 | In the log | Answer | How sure |
 |---|---|---|
-| A compile error, a crash message, Swift's `Fatal error` | `failed`, also on a busy Mac. Anything that did not start next to it is left out | certain |
-| A failed test | `failed` | certain |
-| A failed test, no start or no answer while the Mac was starved: `usage.starved` in `forge/machines` | `machine`, once more. Again: `machine`, "the Mac is too busy" | likely |
-| The app or the tests did not start or answer, or time ran out | `machine`, once more. Again the same: `machine`, for the manager | likely, then unclear |
-| The app ran and then was gone, without a crash message | `machine`, once more. Again: `failed` | unclear, then likely |
+| A compile error, a crash, a test that saw something else than it should | `failed`, at once, however busy the Mac was. What only waited next to it is left out | certain |
+| Something did not start, answer or appear in time | `machine`, once more | likely |
+| The same again, in the same test | `failed` | likely |
+| The same again, while others took more than half of the Mac for a minute; or something else this time | `machine`, for the manager, with what failed | unclear |
 | No space, no simulator, the build was stopped | `machine`, once more, then for the manager | certain |
 | Nothing known | `failed`, with the end of the log | likely |
 
-A last build that passes always wins. Without the lines below, a test that fails only because the Mac was slow cannot be told from a real mistake.
+A last build that passes always wins. A test that asks "is it there?" after waiting itself (`XCTAssertTrue`) looks like any other failed test, so that goes back at once.
 
-**An app that crashes while it starts** can look like one that never started, because the test only says that there is no process. With the lines below Forge can see a crash. Without them such an app reaches the manager after two builds, with both explanations.
+The load of the Mac says nothing: one iPhone build with its simulator brought it to 167 on ten processors, and passed. What counts is how much of the processors *other* accounts use. A Mac without enough memory is not seen by this.
+
+**An app that crashes while it starts** can look like one that never started, because the test only says that there is no process. With the lines below Forge can see a crash. Without them such an app is built twice before the builder hears of it.
 
 ## What the workflow has to say
 
-Two lines, printed after the build: how busy the Mac was, and which crash reports the app left.
+Two lines, printed after the build: what other accounts used of the Mac, and which crash reports the app left.
 
 ```yaml
       - name: Build and test
         run: |
           touch "$RUNNER_TEMP/begun"
-          (while :; do sysctl -n vm.loadavg | cut -d ' ' -f 2; sleep 5; done) > "$RUNNER_TEMP/load" 2> /dev/null < /dev/null &
+          (while :; do LC_ALL=C ps -axo uid=,%cpu= | awk -v me="$(id -u)" '$1 != me { s += $2 } END { print s / 100 }'; sleep 5; done) > "$RUNNER_TEMP/others" 2> /dev/null < /dev/null &
           trap "kill $! || true" EXIT
           # ... the project's own build and tests
 
       - name: What the Mac saw
         if: always()
         run: |
-          awk -v n="$(sysctl -n hw.ncpu)" '$1 > most { most = $1 } END { if (NR) print "Forge load: " most " of " n }' "$RUNNER_TEMP/load" || true
+          awk -v n="$(sysctl -n hw.ncpu)" '{ s += $1 - a[NR % 12]; a[NR % 12] = $1 } NR > 11 && s / 12 > most { most = s / 12 }
+            END { if (NR > 11) print "Forge others: " most " of " n }' "$RUNNER_TEMP/others" || true     # the busiest minute
           find ~/Library/Logs/DiagnosticReports -name 'MyApp-*.ips' -newer "$RUNNER_TEMP/begun" 2> /dev/null | while read -r report; do
             echo "Forge crash report: MyApp $(grep -o 'EXC_[A-Z_]*' "$report" | head -1)"
           done || true
 ```
 
-Put the name of the app's own program for `MyApp`: other programs in the simulator crash too, and those are not the builder's. The load line only counts after the build has ended, so the build's own output cannot excuse a failed test. The crash line has been tested with made-up logs only.
+Put the name of the app's own program for `MyApp`: other programs in the simulator crash too, and those are not the builder's. The first line only counts after the build has ended, so the build's own output cannot make it. The crash line has been tested with made-up logs only.
 
 ## Why building again goes through the pull request
 
