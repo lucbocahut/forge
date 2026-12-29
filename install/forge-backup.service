@@ -1,0 +1,10 @@
+[Unit]
+Description=A copy of what Forge (@NAME@) knows
+
+[Service]
+Type=oneshot
+User=forge
+WorkingDirectory=/opt/forge/current
+Environment=HOME=/var/lib/forge FORGE_SETTINGS=/etc/forge/forge.toml PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -m forge.service backup --note daily
+UMask=0077

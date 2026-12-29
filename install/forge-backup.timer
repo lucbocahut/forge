@@ -1,0 +1,7 @@
+[Unit]
+Description=A daily copy of what Forge (@NAME@) knows
+
+[Timer]
+OnCalendar=*-*-* 03:40
+RandomizedDelaySec=10min
+Persistent=true

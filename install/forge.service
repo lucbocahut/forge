@@ -1,0 +1,26 @@
+[Unit]
+Description=Forge (@NAME@)
+Documentation=file:/opt/forge/current/install
+After=docker.service network-online.target
+Wants=network-online.target forge-backup.timer
+Requires=docker.service
+StartLimitIntervalSec=600
+StartLimitBurst=20
+
+[Service]
+User=forge
+WorkingDirectory=/opt/forge/current
+Environment=HOME=/var/lib/forge FORGE_SETTINGS=/etc/forge/forge.toml PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -m forge.service run
+Restart=always
+RestartSec=5
+TimeoutStopSec=60
+UMask=0077
+# It may use Docker, so these guard against mistakes, not against someone who took it over. Nothing that forbids sudo: releases need it.
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+
+[Install]
+WantedBy=multi-user.target
