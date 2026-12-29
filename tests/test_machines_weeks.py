@@ -73,6 +73,12 @@ class Days(unittest.TestCase):
             w.new(kind)
         self.finish(w, 4)
 
+    def test_a_busy_mac_costs_repeated_tests_but_no_repairs(self):
+        busy = {'per_day': 35, 'iphone': .6, 'others': 12}
+        result = World(1, again=True, **busy).run(7 * DAY).result()
+        self.assertGreater(result['wrong'], 50)
+        self.assertLess(result['mean'], World(1, **busy).run(7 * DAY).result()['mean'] / 2)
+
     def test_random_weeks(self):
         for seed in range(4):
             for w in (World(seed, per_day=50).run(7 * DAY), rough(World(seed, per_day=40))):
