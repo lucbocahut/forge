@@ -1,0 +1,6 @@
+# For large builds.
+name = "juno"
+kind = "builder"
+model = "claude"
+needs = ["web", "database", "browser"]
+memory = 12
