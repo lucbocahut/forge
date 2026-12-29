@@ -1,6 +1,6 @@
 name = "kit"
 kind = "inspector"
-looks_at = "use"
+looks_at = "tryout"
 model = "claude"
 needs = ["web", "database", "browser", "images"]
 memory = 3

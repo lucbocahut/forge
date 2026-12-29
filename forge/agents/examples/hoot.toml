@@ -1,5 +1,4 @@
 name = "hoot"
-kind = "inspector"
-looks_at = "logs"
+kind = "watch"
 model = "claude/haiku"
 memory = 2
