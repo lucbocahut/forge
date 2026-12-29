@@ -323,6 +323,16 @@ def _(w):
     return lambda: say(nobody_was_told=not asked(w, 'releases'))
 
 
+@scenario('A project is switched off while it waits for an answer', 6)
+def _(w):
+    w.repair_fails, w.person = 3, False
+    w.at(8 * H, lambda: w.issue('atlas', 10, breaks=True, fail=0))
+    w.at(20 * H, lambda: w.tell(kind='switch', project='atlas', state='stopped'))
+    w.at(22 * H, lambda: w.tell(kind='switch', project='atlas', state='on'))
+    w.at(23 * H, setattr, w, 'person', True)
+    return lambda: say(did_not_ask_again=len(asked(w, 'releases')) < 2)
+
+
 @scenario('A change deletes data for good', 3)
 def _(w):
     w.at(8 * H, lambda: setattr(w, 'n', w.issue('atlas', 20, ask={'text': 'This removes the old reports for good. A backup is ready.', 'final': True})))

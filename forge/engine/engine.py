@@ -265,7 +265,7 @@ class Engine(Reports):
 
     def asked_lately(self, cause):
         """'Not now' holds for a day."""
-        return self.db.value('SELECT 1 FROM question WHERE cause = ? AND coalesce(ended_at, ?2) > ?2 - 86400', cause, self.t)
+        return self.db.value('SELECT 1 FROM question WHERE cause = ?1 AND how IS NOT \'withdrawn\' AND coalesce(ended_at, ?2) > ?2 - 86400', cause, self.t)
 
     def questions(self):
         for q in self.db.all('SELECT * FROM question WHERE ended_at IS NULL'):
@@ -372,10 +372,9 @@ class Engine(Reports):
             return False
         if len(failed) % 3 == 0 and self.rule('thrice'):
             cause = f'releases:{p["id"]}:{last}'
-            if not self.db.value('SELECT 1 FROM question WHERE cause = ?', cause):
+            if not self.db.value("SELECT 1 FROM question WHERE cause = ? AND how IN ('answered', 'default')", cause):      # a withdrawn one is asked again
                 self.ask(cause, 'releases', p['id'], f'{len(failed)} releases of {p["name"]} failed in a row.', 'The repairs so far did not help.',
                          [{**TRY, 'text': 'Try one more repair'}, STOP], 0, 'After a day Forge tries one more repair.')
-            if not self.db.value("SELECT 1 FROM question WHERE cause = ? AND how IN ('answered', 'default')", cause):
                 return False
         self.repair(p, 'release', f'release:{last}', 'Repair the failed release', 'The newest version did not start.', last)
         return False
