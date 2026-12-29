@@ -1,5 +1,5 @@
 name = "builder"
-job = "Do this work in the checkout, fix any findings, and commit it with tests that prove it."
+job = "Do the assigned work in your copy of the repository. If the assignment lists problems from an earlier attempt, fix those too. Commit the result with tests that prove it works."
 gets = ["work", "findings", "test_results", "answers"]
 code = "write"
 network = "packages"
