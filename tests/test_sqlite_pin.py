@@ -4,16 +4,11 @@ import importlib.util
 import io
 import json
 from pathlib import Path
-import subprocess
-import sys
 import tarfile
-import tempfile
 import unittest
 from unittest.mock import Mock
-import zipfile
 
 from forge import host_update
-from forge_client import migration
 from forge.store.db import qualified_sqlite
 from forge.store.migration import runtime
 
@@ -35,17 +30,6 @@ class SqlitePinTests(unittest.TestCase):
         # Changing the pin must rebuild and requalify the worker image.
         for name in ('forge/store/sqlite.json', 'deploy/runner/build_sqlite.py'):
             self.assertIn(name, host_update.RUNNER_INPUTS)
-
-    def test_standalone_upgrade_bundle_carries_the_pin(self):
-        # An upgrade runs from this bundle alone, before the new source is on the host.
-        with tempfile.TemporaryDirectory() as temporary:
-            with zipfile.ZipFile(io.BytesIO(migration.bundle())) as archive:
-                archive.extractall(temporary)
-            shown = subprocess.run([sys.executable, '-I', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); '
-                                    'from forge.store.migration import runtime; print(runtime.__file__, runtime.VERSION)', temporary],
-                                   cwd=temporary, capture_output=True, text=True, check=True).stdout
-        self.assertIn(Path(temporary).name, shown)
-        self.assertTrue(shown.strip().endswith(PIN['version']))
 
     def test_wrong_source_never_reaches_a_build_command(self):
         run = Mock()

@@ -2,7 +2,6 @@ import json
 import hashlib
 from pathlib import Path
 import tempfile
-from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -14,7 +13,6 @@ from forge.mirror.policy import Repository, MirrorError
 from forge.role_qualification import ROLES, schema_check, QualificationError
 from forge.role_qualification_fixtures import Fixtures
 from forge.store.mirror import MirrorStore
-from forge_client.role_qualification import execute, HOST
 
 
 class QualificationPolicyTests(unittest.TestCase):
@@ -333,43 +331,3 @@ class RoleFixturesTests(unittest.TestCase):
         for value in ({'role':'build','flag':None},{'role':'review','flag':1},
                       {'role':'review'},{'role':'review','flag':False,'extra':1}):
             with self.assertRaises(QualificationError):schema_check(value,spec)
-
-    def test_cli_plan_uses_qualified_runtime_and_never_silently_applies(self):
-        installation=Mock()
-        installation.journal.read.return_value={'host_key':'pinned'}
-        installation.host.rpc.return_value={'result':{'status':'planned','roles':list(ROLES)}}
-        args=SimpleNamespace(ssh='anvil',repo='acme/project',issue=10,apply=False)
-        result=execute(args,installation=installation)
-        script,payload=installation.host.rpc.call_args.args
-        self.assertFalse(payload['apply'])
-        self.assertIn("'forge.launch','forge.role_qualification'",script)
-        self.assertEqual(installation.host.fingerprint,'pinned')
-        self.assertIn('8 bounded',result['next_action'])
-
-    def test_cli_selects_only_requested_role_and_rejects_duplicates_before_contact(self):
-        installation=Mock()
-        installation.journal.read.return_value={}
-        installation.host.rpc.return_value={'result':{'status':'planned','roles':['steward']}}
-        args=SimpleNamespace(ssh='anvil',repo='acme/project',issue=10,apply=False,role=['steward'])
-        self.assertIn('1 bounded',execute(args,installation=installation)['next_action'])
-        self.assertEqual(installation.host.rpc.call_args.args[1]['roles'],['steward'])
-        args.role=['steward','steward']
-        installation.host.rpc.reset_mock()
-        with self.assertRaises(Exception):execute(args,installation=installation)
-        installation.host.rpc.assert_not_called()
-
-    def test_cli_rejects_receipt_for_different_roles(self):
-        installation=Mock()
-        installation.journal.read.return_value={}
-        installation.host.rpc.return_value={'result':{'status':'qualified','roles':['build'],
-            'cleanup':'confirmed','automation_after':'disabled'}}
-        with self.assertRaises(Exception):
-            execute(SimpleNamespace(ssh='anvil',repo='acme/project',issue=10,apply=True,role=['steward']),
-                    installation=installation)
-
-    def test_cli_refuses_qualified_without_cleanup(self):
-        installation=Mock()
-        installation.journal.read.return_value={}
-        installation.host.rpc.return_value={'result':{'status':'qualified','cleanup':'unconfirmed'}}
-        with self.assertRaises(Exception):
-            execute(SimpleNamespace(ssh='anvil',repo='acme/project',issue=10,apply=True),installation=installation)

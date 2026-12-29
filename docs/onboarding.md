@@ -11,7 +11,7 @@ uv tool install 'git+https://github.com/lucbocahut/forge.git'
 forge install --ssh anvil
 ```
 
-`anvil` is an example SSH alias. See the [complete installation guide](cli-fresh-host.md)
+`anvil` is an example SSH alias. See the complete installation guide
 for prerequisites, CLI installation, intent files and agent operations.
 
 ```mermaid
@@ -72,7 +72,7 @@ default in the installation interview.
 The CLI checks App access, branch rules, coding accounts, worker isolation and
 signed publication. It qualifies the full database environment when repository
 requirements need it. Provider verification makes real model calls and can consume
-provider usage. See [GitHub setup](github-settings.md) for permissions and rules.
+provider usage. See GitHub setup for permissions and rules.
 
 When memory is unavailable, verification shows a waiting state and resumes
 automatically. Before starting a delayed check, Forge cleans up its unstarted
@@ -133,7 +133,7 @@ does not enable it. Refresh expired checks when prompted.
 
 Older factories may retain four role Apps and a separate sign-in App. Their
 existing setup commands remain available; creating a new installation uses the
-single-App flow above. See the [GitHub reference](github-settings.md) and
+single-App flow above. See the GitHub reference and
 [host operations reference](installation.md) for existing installations.
 
 **Reset Forge** in Settings fences work and returns the existing installation to
@@ -147,6 +147,6 @@ forge install --ssh anvil --reset --apply --reset-revision PLAN_DIGEST --json
 
 The CLI archives the owned Forge installation after cleanup. It preserves SSH,
 Tailscale, the operating system and GitHub objects. Read the
-[reset procedure](cli-fresh-host.md#clean-reinstall-on-a-test-vm) before applying.
+reset procedure before applying.
 
 Continue with [How an issue moves](issue-state-machine.md).
