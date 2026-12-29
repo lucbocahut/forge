@@ -220,7 +220,8 @@ def measure(pack):
             while not opened.eof:
                 block = pack[at:at + 65536]
                 out = opened.decompress(block, min(65536, max(1, size - real + 1)))
-                used = len(block) - len(opened.unconsumed_tail) - len(opened.unused_data)
+                # At the end, Python may name the same rest in both.
+                used = len(block) - len(opened.unused_data if opened.eof else opened.unconsumed_tail)
                 if not used and not out:
                     raise ValueError
                 at += used; real += len(out); start = (start + out)[:32]
