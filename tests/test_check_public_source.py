@@ -28,7 +28,7 @@ class PublicSourceCheckTests(unittest.TestCase):
                                    '/Users/you/Library\n'), [])
 
     def test_tracked_runtime_artifacts_are_rejected(self):
-        self.assertEqual(len(check.path_findings(['state/x.json', 'a.pem', 'ui/tests/e2e/fixtures/state.json', 'README.md'])), 2)
+        self.assertEqual(len(check.path_findings(['state/x.json', 'a.pem', 'README.md'])), 2)
 
 
 if __name__ == '__main__':

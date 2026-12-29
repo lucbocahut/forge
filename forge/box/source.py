@@ -1,4 +1,5 @@
 """Code in, work out. Both are Git bundles, so an agent never sees another project and never speaks to a Git server."""
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -50,6 +51,13 @@ class Source:
             for commit in commits:
                 self.git(folder, 'update-ref', 'refs/forge/in/' + commit, commit)
             self.git(folder, 'bundle', 'create', '-q', str(target), *('refs/forge/in/' + c for c in commits))
+
+    def number(self, project, commit, name):
+        """Of one file at one commit; None when it is not there."""
+        if not OID.fullmatch(commit or ''):
+            raise Unusable('not a commit')
+        done = self.git(self.path(project), 'cat-file', 'blob', f'{commit}:{name}', check=False)
+        return None if done.returncode else hashlib.sha256(done.stdout).hexdigest()
 
     def accept(self, project, bundle, fence, head, base, secrets):
         """Checks the work in a copy apart, and only then adds it to the project. An agent's word is never taken for it."""

@@ -1,0 +1,46 @@
+2026-12-29T15:46:48.5611590Z Test Suite 'All tests' started at 2026-12-29 16:46:48.546.
+2026-12-29T15:46:48.5612060Z Test Suite 'CounterTests.xctest' started at 2026-12-29 16:46:48.546.
+2026-12-29T15:46:48.5716650Z Test Suite 'CounterTests' started at 2026-12-29 16:46:48.546.
+2026-12-29T15:46:48.5916510Z Test Case '-[CounterTests.CounterTests testAddCountsUpByOne]' started.
+2026-12-29T15:46:48.8149570Z /Library/ForgeMac/runners/example.app/_work/app/app/CounterTests/CounterTests.swift:8: error: -[CounterTests.CounterTests testAddCountsUpByOne] : XCTAssertEqual failed: ("2") is not equal to ("1")
+2026-12-29T15:46:48.8257840Z Test Case '-[CounterTests.CounterTests testAddCountsUpByOne]' failed (0.250 seconds).
+2026-12-29T15:46:48.8364820Z Test Suite 'CounterTests' failed at 2026-12-29 16:46:48.798.
+2026-12-29T15:46:48.8365820Z 	 Executed 1 test, with 1 failure (0 unexpected) in 0.250 (0.252) seconds
+2026-12-29T15:46:48.8472410Z Test Suite 'CounterTests.xctest' failed at 2026-12-29 16:46:48.799.
+2026-12-29T15:46:48.8473460Z 	 Executed 1 test, with 1 failure (0 unexpected) in 0.250 (0.252) seconds
+2026-12-29T15:46:48.8474330Z Test Suite 'All tests' failed at 2026-12-29 16:46:48.799.
+2026-12-29T15:46:48.8475170Z 	 Executed 1 test, with 1 failure (0 unexpected) in 0.250 (0.253) seconds
+2026-12-29T15:46:51.5466060Z 2026-12-29 16:46:51.543067+0100 CounterUITests-Runner[7934:23709644] [Default] Running tests...
+2026-12-29T15:46:59.4869640Z     t =      nans Interface orientation changed to Portrait
+2026-12-29T15:47:05.5767540Z Test Suite 'All tests' started at 2026-12-29 16:47:05.569.
+2026-12-29T15:47:05.5872360Z Test Suite 'CounterUITests.xctest' started at 2026-12-29 16:47:05.570.
+2026-12-29T15:47:05.5976130Z Test Suite 'CounterUITests' started at 2026-12-29 16:47:05.573.
+2026-12-29T15:47:05.7108530Z Test Case '-[CounterUITests.CounterUITests testTappingAddShowsOne]' started.
+2026-12-29T15:47:05.7214300Z     t =     0.13s Start Test at 2026-12-29 16:47:05.706
+2026-12-29T15:47:06.6507540Z     t =     1.07s Set Up
+2026-12-29T15:47:06.6714590Z     t =     1.09s Open com.example.Counter
+2026-12-29T15:47:06.7577090Z     t =     1.17s     Launch com.example.Counter
+2026-12-29T15:48:07.7466730Z /Library/ForgeMac/runners/example.app/_work/app/app/CounterUITests/CounterUITests.swift:7: error: -[CounterUITests.CounterUITests testTappingAddShowsOne] : Application 'com.example.Counter' does not have a process ID
+2026-12-29T15:48:07.7471320Z     t =    62.17s Tear Down
+2026-12-29T15:48:09.8043720Z Test Case '-[CounterUITests.CounterUITests testTappingAddShowsOne]' failed (64.079 seconds).
+2026-12-29T15:48:09.8045150Z Test Suite 'CounterUITests' failed at 2026-12-29 16:48:09.784.
+2026-12-29T15:48:09.8046420Z 	 Executed 1 test, with 1 failure (0 unexpected) in 64.079 (64.212) seconds
+2026-12-29T15:48:09.8047190Z Test Suite 'CounterUITests.xctest' failed at 2026-12-29 16:48:09.785.
+2026-12-29T15:48:09.8052290Z 	 Executed 1 test, with 1 failure (0 unexpected) in 64.079 (64.215) seconds
+2026-12-29T15:48:09.8053960Z Test Suite 'All tests' failed at 2026-12-29 16:48:09.786.
+2026-12-29T15:48:09.8054420Z 	 Executed 1 test, with 1 failure (0 unexpected) in 64.079 (64.217) seconds
+2026-12-29T15:48:25.5738330Z 
+2026-12-29T15:48:25.5777780Z Test session results, code coverage, and logs:
+2026-12-29T15:48:25.5778330Z 	/Library/ForgeMac/runners/example.app/_work/_temp/tests.xcresult
+2026-12-29T15:48:25.5778730Z 
+2026-12-29T15:48:25.5914460Z Failing tests:
+2026-12-29T15:48:25.5914720Z 	CounterTests.testAddCountsUpByOne()
+2026-12-29T15:48:25.5914970Z 	CounterUITests.testTappingAddShowsOne()
+2026-12-29T15:48:25.5915130Z 
+2026-12-29T15:48:25.5915190Z ** TEST FAILED **
+2026-12-29T15:48:25.5915290Z 
+2026-12-29T15:48:26.1954450Z Testing started
+2026-12-29T15:48:26.2033860Z ##[error]Process completed with exit code 65.
+2026-12-29T15:48:26.2159720Z ##[group]Run xcrun simctl io "$UDID" screenshot "$RUNNER_TEMP/result/screen.png" || true
+2026-12-29T15:48:26.2160350Z [36;1mxcrun simctl io "$UDID" screenshot "$RUNNER_TEMP/result/screen.png" || true[0m
+2026-12-29T15:48:26.2160730Z [36;1mif [ -d "$RUNNER_TEMP/tests.xcresult" ]; then[0m

@@ -38,7 +38,9 @@ class Reports:
         up = int(f['up'])
         db.write('UPDATE machine SET heard_at = ?, version = ?, boot = ?, up = ?, down_at = ?, disk = ? WHERE id = ?', self.t, f['version'], f.get('boot', m['boot']), up,
                  None if up else m['down_at'] if m['down_at'] is not None else self.t, f.get('disk', m['disk']), m['id'])
-        here = db.all('SELECT s.* FROM session s JOIN agent a ON a.id = s.agent WHERE a.machine = ? AND s.released_at IS NULL', m['id'])
+        if 'offers' in f:                  # what was proven to work there now
+            db.write('UPDATE machine SET offers = ? WHERE id = ?', json.dumps(f['offers']), m['id'])
+        here = db.all('SELECT * FROM session WHERE machine = ? AND released_at IS NULL', m['id'])
         if not up:
             return 'taken'                 # the next step ends what ran there
         running, moved = set(f['running']), set(f['moved'])

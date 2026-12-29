@@ -11,46 +11,53 @@ import random
 from forge.engine import Engine, Store
 
 H, DAY = 60, 1440
-CREW = [  # name, role, model, machine, memory, can
-    ('Ember', 'builder', 'claude', 'mac', 8, ['ios']), ('Bolt', 'builder', 'codex', 'server', 8, ['database']), ('Juno', 'builder', 'claude', 'server', 12, ['big', 'database']),
-    ('Cleo', 'builder', 'claude', 'server', 6, []), ('Dash', 'builder', 'codex', 'server', 4, []), ('Iris', 'code', 'claude', 'server', 3, []), ('Rune', 'code', 'codex', 'server', 3, []),
-    ('Kit', 'tryout', 'claude', 'server', 4, []), ('Moss', 'privacy', 'claude', 'server', 3, []), ('Flint', 'security', 'codex', 'server', 3, []), ('Pixel', 'simulator', 'codex', 'mac', 8, []),
-    ('Hoot', 'watch', 'claude', 'server', 2, []), ('Tests 1', 'test', None, 'server', 4, []), ('Tests 2', 'test', None, 'server', 4, [])]
+CREW = [  # name, role, model, machine (None: any that offers what it needs), GB, can
+    ('Ember', 'builder', 'claude', None, 8, ['ios']), ('Bolt', 'builder', 'codex', 'linux', 8, ['database']), ('Juno', 'builder', 'claude', 'linux', 12, ['big', 'database']),
+    ('Cleo', 'builder', 'claude', 'linux', 6, []), ('Dash', 'builder', 'codex', 'linux', 4, []), ('Iris', 'code', 'claude', 'linux', 3, []), ('Rune', 'code', 'codex', 'linux', 3, []),
+    ('Kit', 'tryout', 'claude', 'linux', 4, []), ('Moss', 'privacy', 'claude', 'linux', 3, []), ('Flint', 'security', 'codex', 'linux', 3, []), ('Pixel', 'simulator', 'codex', None, 8, []),
+    ('Hoot', 'watch', 'claude', 'linux', 2, []), ('Tests 1', 'test', None, 'linux', 4, []), ('Tests 2', 'test', None, 'linux', 4, [])]
 PROJECTS = [('atlas', 'script', [{'name': 'logs', 'every': 86400}]), ('pocket', 'iphone', []), ('letters', 'merge', [])]
 THINGS = ['Search by date', 'Faster start', 'Clearer errors', 'Export to a table', 'Dark colors', 'Larger text', 'Undo for lists', 'Fewer notices', 'Shared folders', 'Better pictures', 'Sort by name', 'Offline notes',
           'Shorter sign-up', 'Print a page', 'Keyboard keys', 'Weekly summary']
-MEMORY = {'server': 44, 'mac': 16}
+NEEDS = {'Ember': ['xcode'], 'Pixel': ['xcode'], 'Kit': ['browser'], 'Bolt': ['database'], 'Juno': ['database']}
+GB = 1024
+MACHINES = {  # name: size, never for agents, inside, offers
+    'one mac': {'mac': (64, 12 + 6, None, {'xcode': 1}), 'linux': (32, 4, 'mac', {'browser': 2, 'database': 2})},
+    'two machines': {'linux': (48, 4, None, {'browser': 2, 'database': 2}), 'mac': (16, 4, None, {'xcode': 1})}}
 
 
 class Crash(BaseException):
     """The engine's process dies here."""
 
 
-def furnish(db, day_minutes=None):
+def furnish(db, day_minutes=None, layout='one mac'):
     """The crew, the machines and the projects, as an empty shop begins."""
     with db.together():
         db.set('mode', 'running')
         if day_minutes:
             db.set('day_minutes', day_minutes)
-        for name, memory in MEMORY.items():
-            db.add('machine', name=name, kind=name, memory_mb=memory, at_once=1 if name == 'mac' else None)
+        ids = {}
+        for name, (size, fixed, inside, offers) in MACHINES[layout].items():
+            ids[name] = db.add('machine', name=name, size_mb=size * GB, fixed_mb=fixed * GB, inside=ids.get(inside), processors=8, offers=offers)
         for name in ('claude', 'codex'):
             db.add('model', name=name)
         for rank, (name, ship, scans) in enumerate(PROJECTS, 1):
             p = db.add('project', name=name, rank=rank, state='on', ship=ship, scans=scans, tip=f'{name}@0', live=f'{name}@0')
-            db.add('agent', name=f'Manager of {name}', role='manager', model='claude', machine=1, memory_mb=2, manages=p)
+            db.add('agent', name=f'Manager of {name}', role='manager', model='claude', machine=ids['linux'], memory_mb=2 * GB, manages=p)
         for name, role, model, machine, memory, can in CREW:
-            a = db.add('agent', name=name, role=role, model=model, machine=1 if machine == 'server' else 2, memory_mb=memory, can=can)
+            a = db.add('agent', name=name, role=role, model=model, machine=ids.get(machine), memory_mb=memory * GB, can=can, needs=NEEDS.get(name, []))
             for p in range(1, len(PROJECTS) + 1):
                 db.add('allowed', project=p, agent=a)
 
 
 class World:
-    def __init__(self, seed=0, without=(), day_minutes=None, path=':memory:'):
+    def __init__(self, seed=0, without=(), day_minutes=None, path=':memory:', layout='one mac'):
+        self.layout = MACHINES[layout]
+        self.home = 'mac' if layout == 'one mac' else 'linux'          # where the engine itself runs
         self.rnd, self.now, self.start_at = random.Random(seed), 0.0, 1_800_000_000.0
         self.without, self.path = without, path
         self.db = Store(path)
-        furnish(self.db, day_minutes)
+        furnish(self.db, day_minutes, layout)
         if 'circle' in without:
             self.db.db.execute('DROP TRIGGER no_circle')     # this rule is a guard of the store
         self.engine = Engine(self.db, without)
@@ -58,7 +65,7 @@ class World:
         self.shift = 0.0                      # what the clock on the wall is off by
         self.specs = {}
         # truth
-        self.machines = {m: {'up': True, 'version': 0, 'boot': 1, 'disk': .3, 'live': {}} for m in MEMORY}
+        self.machines = {m: {'up': True, 'version': 0, 'boot': 1, 'disk': .3, 'live': {}} for m in self.layout}
         self.memory = {a[0]: a[4] for a in CREW} | {f'Manager of {p[0]}': 2 for p in PROJECTS}
         self.models = {'claude': {'ok': True, 'version': 0, 'until': None}, 'codex': {'ok': True, 'version': 0, 'until': None}}
         self.seen, self.tombs = {}, set()     # every container that ever began; every one that may no longer begin
@@ -199,16 +206,18 @@ class World:
         self.at(self.now + 5, self.beat, name)
 
     def machine_off(self, name, minutes):
-        m = self.machines[name]
-        if not m['up']:
-            return
-        m.update(up=False, live={}, boot=m['boot'] + 1)
-        m['version'] += 1
-        if name != 'server':                  # the engine lives on the server, so nobody reports that one
-            self.tell(1, kind='machine', name=name, version=m['version'], up=False)
-        else:
+        """A machine stops, with every machine inside it, and comes back after so many minutes."""
+        for n in [name] + [k for k, m in self.layout.items() if m[2] == name]:
+            m = self.machines[n]
+            if not m['up']:
+                continue
+            m.update(up=False, live={}, boot=m['boot'] + 1)
+            m['version'] += 1
+            if self.home not in (name, n):
+                self.tell(1, kind='machine', name=n, version=m['version'], up=False)
+            self.at(self.now + minutes, m.update, {'up': True})
+        if self.home == name:                 # the engine lives there, so nobody reports it
             self.off = (self.now, self.now + minutes)
-        self.at(self.now + minutes, m.update, {'up': True})
 
     def begin(self, c):
         fence, m = c['fence'], self.machines[c['machine']]
@@ -224,14 +233,21 @@ class World:
                 self.wrong('one agent in two places')
             if c['work'] is not None and other['work'] == c['work'] and not other['stopping']:
                 self.wrong('two agents on one job')
-        if sum(self.memory[o['agent']] for o in m['live'].values()) + self.memory[c['agent']] > MEMORY[c['machine']]:
+        if sum(self.memory[o['agent']] for o in m['live'].values()) + self.memory[c['agent']] > self.capacity(c['machine']):
             self.wrong('more memory than there is')
-        if c['machine'] == 'mac' and m['live']:
-            self.wrong('two jobs at once on the Mac')
+        for what in NEEDS.get(c['agent'], []):
+            if what not in self.layout[c['machine']][3] or sum(what in NEEDS.get(o['agent'], []) for o in m['live'].values()) >= self.layout[c['machine']][3][what]:
+                self.wrong(f'more {what} than there is')
+        if c['limits']['memory_mb'] != self.memory[c['agent']] * GB:
+            self.wrong('a container without its limit')
         away = c['model'] and not self.models[c['model']]['ok']
         m['live'][fence] = {**c, 'hangs': False, 'ends': self.now + (.5 if away else self.time_for(c)), 'stopping': False}
         self.tell(kind='seen', fence=fence, version=m['version'])
         self.at(m['live'][fence]['ends'], self.finish, fence, c['machine'])
+
+    def capacity(self, name):
+        size, fixed, _, _ = self.layout[name]
+        return size - fixed - sum(m[0] for m in self.layout.values() if m[2] == name)
 
     def time_for(self, c):
         r = self.rnd.random()
@@ -581,6 +597,9 @@ class World:
                 delay = 5 + 10 * self.rnd.random() if 420 <= hour < 1380 or self.rnd.random() < .5 else (420 - hour) % DAY + 5
                 if not self.is_away():
                     self.at(self.now + delay, self.answer, q['id'])
+        waits = db.all('SELECT turn, task, ?1 - since AS time FROM waiting', db.setting('time'))
+        for r in waits:
+            self.longest = max(self.longest, (round(r['time'] / 3600, 1), r['turn']))
         for w in db.all('SELECT w.id, i.number, p.name FROM work w JOIN work_issue i ON i.work = w.id JOIN project p ON p.id = w.project WHERE w.id > ?', self.last_work):
             self.last_work = max(self.last_work, w['id'])
             self.issues[w['name']][w['number']]['works'].append(w['id'])
@@ -593,6 +612,7 @@ class World:
             self.shipped_at.setdefault(w[0], self.now)
 
     last_work = 0
+    longest = (0, '')                         # hours that a turn had to wait, whatever the reason
     most_calls = 150_000                      # far more than the worst week needs
 
     # ---- how it ended

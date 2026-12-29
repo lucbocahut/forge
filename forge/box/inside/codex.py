@@ -27,7 +27,7 @@ def command(job, secret, kept):
 
 
 def outcome(job, code, tail):
-    kinds = []
+    kinds, use = [], None
     for line in tail.splitlines():
         try:
             value = json.loads(line)
@@ -35,6 +35,12 @@ def outcome(job, code, tail):
             continue
         if isinstance(value, dict) and value.get('type') in ('turn.failed', 'turn.completed'):
             kinds.append(value['type'])
+            use = value.get('usage') or use
+    tokens = {'in': use.get('input_tokens') or 0, 'cached': use.get('cached_input_tokens') or 0, 'out': use.get('output_tokens') or 0} if isinstance(use, dict) else None
+    return {**ending(job, code, kinds), 'tokens': tokens}
+
+
+def ending(job, code, kinds):
     if kinds and kinds[-1] == 'turn.failed':          # it does not say in a fixed form whether it was the login, a limit or the service
         return {'status': 'refused', 'why': 'busy', 'seconds': 900}
     try:

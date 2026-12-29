@@ -18,18 +18,26 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-SLICE = 16_000  # Bytes of source. A longer file is shared by several processes.
+# Seconds on GitHub, for files that take much longer than their size suggests.
+# Only used to share the work evenly; a wrong number costs a little time.
+SLOW = {'test_github': 95, 'test_engine': 80, 'test_box': 55}
+SLICE = 25  # Seconds. A longer file is shared by several processes.
 
 
-def slices(names):
-    """(module, slice, slices), longest work first: started last, it would keep everything waiting."""
+def slices(names, parts=1):
+    """For each part its (module, slice, slices), longest first: started last, a long one keeps everything waiting."""
     found = []
     for name in names:
         path = ROOT / (name.replace('.', '/') + '.py')
-        size = path.stat().st_size if path.exists() else 0
-        count = 1 + size // SLICE
-        found += [(size / count, name, index, count) for index in range(count)]
-    return [tuple(rest) for _, *rest in sorted(found, key=lambda item: (-item[0], *item[1:]))]
+        seconds = SLOW.get(path.stem) or 1 + (path.stat().st_size / 3000 if path.exists() else 0)
+        count = 1 + int(seconds // SLICE)
+        found += [(seconds / count, name, index, count) for index in range(count)]
+    shares = [[0, []] for _ in range(parts)]
+    for seconds, *work in sorted(found, key=lambda item: (-item[0], *item[1:])):
+        share = min(shares, key=lambda item: item[0])
+        share[0] += seconds
+        share[1].append(tuple(work))
+    return [work for _, work in shares]
 
 
 def modules():
@@ -72,14 +80,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--part', type=part, default=(1, 1))
     parser.add_argument('--jobs', type=int, default=os.cpu_count() or 1)
-    parser.add_argument('names', nargs='*', help='modules such as tests.test_store_db')
+    parser.add_argument('names', nargs='*', help='modules such as tests.test_engine')
     parser.add_argument('--slice', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.slice:
         sys.path.insert(0, str(ROOT))
         return run_here(args.names[0], *map(int, args.slice.split('/')))
     index, count = args.part
-    chosen, total, failed = slices(args.names or modules())[index - 1::count], 0, []
+    chosen, total, failed = slices(args.names or modules(), count)[index - 1], 0, []
     with ThreadPoolExecutor(args.jobs) as pool:
         for module, good, tests, seconds, output in pool.map(run, chosen):
             total += tests
