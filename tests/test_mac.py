@@ -160,6 +160,11 @@ class LogTest(unittest.TestCase):
             ('App/Main.swift', 12, "cannot find 'x' in scope"), ('AppTests/Count.swift', 8, '-[AppTests.Count testAdd] : XCTAssertEqual failed'),
             ('Count.swift', 9, 'adds() recorded an issue: Expectation failed'), ('', None, 'Failing test: TapTests.testTap()')])
 
+    def test_only_the_failed_step_counts(self):
+        before = 'HEAD is now at 1234567 Repair why the app crashed\nerror: timed out while waiting\nUnable to boot device\n##[group]Run scripts/check.sh\n##[endgroup]\n'
+        self.assertEqual(log.read(before + SILENT), log.read('##[endgroup]\n' + SILENT))
+        self.assertEqual(failed(before + 'x.rs: something odd\n##[error]x')['finding'].count('crashed'), 0)
+
     def test_an_unknown_failure_carries_the_end_of_the_log(self):
         self.assertIn('something odd', failed('something odd')['finding'])
         self.assertEqual(failed('something odd')['sure'], 'likely')
