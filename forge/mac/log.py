@@ -78,13 +78,15 @@ def read(log):
     lines = [line.strip() for line in text.split('\n')]
     # After the first of GitHub's own marks the build is over. There the workflow says what the Mac saw meanwhile.
     end = next((i for i, line in enumerate(lines) if line.startswith('##[error]')), len(lines))
+    # Before it, only the failed step itself: what came earlier, such as the title of a commit, is no result.
+    start = max((i for i, line in enumerate(lines[:end]) if line.startswith('##[group]Run ')), default=-1) + 1
     found, general, failed, others = {}, {}, {}, None
 
     def add(to, file, line, problem):
         one = Finding(file[:300], int(line[:9]) if line else None, problem.strip()[:PROBLEM])
         to.setdefault(one, one)
 
-    for i, line in enumerate(lines):
+    for i, line in enumerate(lines[start:], start):
         if i > end:
             if line.startswith('Forge crash report: '):
                 add(found, '', None, line)
@@ -110,8 +112,8 @@ def read(log):
     for one in found.values():
         code_says = CRASH.match(one.problem) or COMPARED.search(one.problem) or not WAITED.search(one.problem)
         (code if code_says else waited).append(one)
-    broken = bool(BROKEN.search(text))
+    broken = bool(BROKEN.search('\n'.join(lines[start:end])))
     if not (code or waited or broken):
         code = list(general.values())
-    tail = '\n'.join([line for line in text.split('\n')[:end] if line.strip()][-TAIL_LINES:])[-TAIL:]
+    tail = '\n'.join([line for line in text.split('\n')[start:end] if line.strip()][-TAIL_LINES:])[-TAIL:]
     return Read(tuple(code), tuple(waited), broken, tail, others)
