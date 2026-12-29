@@ -20,9 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Seconds on GitHub, for files that take much longer than their size suggests.
 # Only used to share the work evenly; a wrong number costs a little time.
-SLOW = {'test_core_engine': 230, 'test_core_github_effects': 100, 'test_github': 95, 'test_engine': 80, 'test_core_containers': 60,
-        'test_core_recovery': 60, 'test_core_walk': 55, 'test_box': 55, 'test_observation_sweeps': 33, 'test_review_pull_pipeline': 32,
-        'test_core_walk_rules': 25, 'test_grouped_lifecycle': 21, 'test_board_selection': 20}
+SLOW = {'test_github': 95, 'test_engine': 80, 'test_box': 55}
 SLICE = 25  # Seconds. A longer file is shared by several processes.
 
 
@@ -82,7 +80,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--part', type=part, default=(1, 1))
     parser.add_argument('--jobs', type=int, default=os.cpu_count() or 1)
-    parser.add_argument('names', nargs='*', help='modules such as tests.test_store_db')
+    parser.add_argument('names', nargs='*', help='modules such as tests.test_engine')
     parser.add_argument('--slice', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.slice:
