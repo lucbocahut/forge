@@ -15,7 +15,7 @@ import shutil
 import time
 
 from . import package
-from .boundary import Boundary, Refused
+from .boundary import Refused
 from .docker import Unclear
 from .source import Unusable
 
@@ -129,7 +129,7 @@ class Runner:
         base = c.get('head') or c.get('tip')
         task = {'fence': c['fence'], 'task': c['task'], 'about': c.get('about', ''), 'program': settings.get('program'), 'model': settings.get('model'),
                 'code': settings['code'], 'base': base, 'merge': c['tip'] if c.get('about') == 'test' and c.get('head') and c.get('tip') else None,
-                'deadline': self.clock() + 60 * settings['limits']['minutes'], 'grace': GRACE, 'environment': Boundary.environment(settings),
+                'deadline': self.clock() + 60 * settings['limits']['minutes'], 'grace': GRACE, 'environment': self.place.environment(settings),
                 **{k: given.get(k) for k in ('instructions', 'facts', 'schema', 'test')}}
         problem = None
         try:

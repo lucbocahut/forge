@@ -1,0 +1,287 @@
+"""One session from start to gone. Runs against a pretend container program, and against a real one where FORGE_BOX_LIVE names an image."""
+import json
+import os
+from pathlib import Path
+import shutil
+from tempfile import mkdtemp
+import time
+import unittest
+
+from forge.box.docker import Docker, Unclear
+from forge.box.package import read, scrub
+from forge.box.source import Source, Unusable
+from tests.box.pretend import Killed, Pretend
+from tests.box.world import KEY, World, git, project
+
+LIVE = os.environ.get('FORGE_BOX_LIVE')
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(mkdtemp(prefix='box-')).resolve()
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.world = self.make(self.root)
+
+    def make(self, root, **more):
+        if LIVE:
+            world = World(root, Docker(), image=LIVE, name='box-' + root.name[-6:].lower().replace('_', 'x'), seccomp=os.environ.get('FORGE_BOX_SECCOMP'), user=f'{os.getuid()}:{os.getgid()}', **more)
+            self.addCleanup(self.sweep, world)
+        else:
+            (root / 'docker').mkdir(parents=True)
+            docker = Pretend(root / 'docker')
+            self.addCleanup(docker.close)
+            world = World(root, docker, **more)
+        return world
+
+    @staticmethod
+    def sweep(world):
+        for fence in world.place.look():
+            world.place.remove(fence)
+        world.docker(['network', 'rm', world.place.uplink], check=False)
+
+
+class Sessions(Case):
+    def test_a_builder_hands_in_one_checked_change(self):
+        w = self.world
+        w.start('f1', ['commit'], result={'checks': []})
+        done = w.finish('f1')
+        head = done['result']['head']
+        self.assertEqual(git(w.root / 'source/atlas.git', 'show', head + ':new.txt'), 'done')
+        self.assertEqual(git(w.root / 'source/atlas.git', 'rev-parse', head + '^'), w.commits[1])
+        self.assertEqual(w.place.look(), {})
+        self.assertGreater(done['used']['disk'], 0)
+        self.assertNotIn(KEY.encode(), w.on_disk())
+
+    def test_an_inspector_gives_a_verdict_and_can_hand_in_no_code(self):
+        w = self.world
+        w.start('f1', ['commit'], task='check', about='code', head=w.commits[0], result={'passed': True, 'finding': ''})
+        done = w.finish('f1')
+        self.assertTrue(done['result']['passed'])
+        self.assertNotIn('head', done['result'])
+        self.assertFalse((w.runner.folder('f1') / 'kept/changes').exists())
+        self.assertEqual(git(w.root / 'source/atlas.git', 'for-each-ref', 'refs/forge'), '')
+
+    def test_the_tests_run_on_both_commits_together_without_a_model(self):
+        w = self.world
+        for fence, test in (('good', 'grep -q two a.txt'), ('bad', 'grep -q one a.txt')):
+            w.start(fence, task='check', about='test', head=w.commits[0], tip=w.commits[1], settings={'program': None}, test=test)
+            self.assertEqual(w.finish(fence)['result'], {'result': 'passed' if fence == 'good' else 'failed'})
+
+    def test_commits_that_do_not_fit_together_are_a_conflict(self):
+        w = self.world
+        work = w.root / 'source/atlas-work'
+        git(work, 'checkout', '-q', w.commits[0]); (work / 'a.txt').write_text('three\n'); git(work, 'commit', '-qam', 'other')
+        other = git(work, 'rev-parse', 'HEAD')
+        git(w.root / 'source/atlas.git', 'fetch', '-q', str(work), other + ':refs/heads/other')
+        w.start('f1', task='check', about='test', head=other, tip=w.commits[1], settings={'program': None}, test='true')
+        self.assertEqual(w.finish('f1')['result'], {'result': 'conflict'})
+
+    def test_a_crash_is_a_failure_and_a_limit_is_nobodys(self):
+        w = self.world
+        w.start('f1', ['crash']); w.start('f2', ['limit'])
+        w.finish('f1', 'f2')
+        self.assertIn('failed', w.sessions['f1']['done']['result'])
+        self.assertTrue(w.sessions['f2']['done']['away'])
+        self.assertEqual([(f['name'], f['state'], f['seconds']) for f in w.heard if f['kind'] == 'model'], [('fake', 'limit', 120)])
+
+    def test_a_silent_one_does_not_move_and_ends_at_its_time(self):
+        w = self.world
+        w.start('f1', ['hang'], settings={'limits': {'minutes': .12}})
+        done = w.finish('f1')
+        self.assertIn('ran out of time', done['result']['failed'])
+        self.assertLessEqual(sum('f1' in f['moved'] for f in w.heard if f['kind'] == 'machine'), 2)
+
+    def test_one_that_ignores_stop_is_gone_all_the_same(self):
+        w = self.world
+        w.start('f1', ['ignore stop', 'hang'])
+        w.until(lambda: w.runner.folder('f1').joinpath('pulse').exists())
+        w.stop('f1'); began = time.monotonic()
+        w.finish('f1')
+        self.assertLess(time.monotonic() - began, 30)
+        self.assertEqual(w.outcome('f1')['status'], 'stopped')
+
+    def test_one_that_freezes_the_program_that_watches_it_is_killed_from_outside(self):
+        w = self.world
+        w.start('f1', ['freeze job'])
+        w.until(lambda: 'seen' in w.sessions['f1']); time.sleep(1.5)
+        w.stop('f1'); w.step(); w.late = 60
+        w.finish('f1', seconds=20)
+
+    def test_a_flood_of_output_is_not_kept(self):
+        w = self.world
+        w.start('f1', ['flood', 'commit'])
+        self.assertIn('head', w.finish('f1')['result'])
+        self.assertLess(len(w.on_disk()), 200_000)
+
+    def test_paused_work_keeps_disk_only_and_goes_on(self):
+        w = self.world
+        w.start('f1', ['commit', 'draft', 'hang'], say='the word is brindlewock')
+        w.until(lambda: w.runner.folder('f1').joinpath('pulse').exists()); time.sleep(1)
+        w.stop('f1'); w.finish('f1')
+        self.assertEqual(w.place.look(), {})
+        w.start('f2', ['read draft', 'recall', '0', 'commit'], continues='f1', text='more\n')
+        done = w.finish('f2')
+        self.assertEqual((done['result']['draft'], done['result']['heard']), ('half done\n', 'the word is brindlewock\n'))
+        self.assertEqual(git(w.root / 'source/atlas.git', 'log', '--format=%s', w.commits[1] + '..' + done['result']['head']).splitlines(), ['Do the work', 'Do the work'])
+
+    def test_without_what_was_kept_it_starts_fresh(self):
+        w = self.world
+        w.start('f1', ['draft', 'hang'])
+        w.until(lambda: w.runner.folder('f1').joinpath('pulse').exists())
+        w.stop('f1'); w.finish('f1')
+        (w.runner.folder('f1') / 'kept/changes').write_bytes(b'broken'); (w.runner.folder('f1') / 'kept/conversation').unlink()
+        w.start('f2', ['read draft', 'commit'], continues='f1')
+        self.assertIsNone(w.finish('f2')['result']['draft'])
+
+    def test_only_finished_work_is_cleaned(self):
+        w = self.world
+        w.start('f1', ['commit'], work=1); w.start('f2', ['hang'], work=2)
+        w.finish('f1')
+        w.extra = [{'do': 'clean', 'key': 'c1', 'machine': 'server', 'works': [1]}, {'do': 'clean', 'key': 'c2', 'machine': 'server', 'works': [2]}]
+        w.step()
+        self.assertFalse(w.runner.folder('f1').exists())
+        self.assertTrue(w.runner.folder('f2').exists())
+        self.assertEqual([c['key'] for c in w.extra], ['c2'])
+        w.stop('f2'); w.finish('f2'); w.step()
+        self.assertEqual(w.extra, [])
+
+
+class Secrets(Case):
+    def test_a_login_in_the_work_the_answer_or_the_conversation_goes_nowhere(self):
+        w = self.world
+        for fence, act in (('code', 'login in code'), ('answer', 'login in answer'), ('talk', 'login in talk'), ('out', 'print login')):
+            w.start(fence, [act, *(['commit'] if act != 'login in code' else [])])
+        w.finish('code', 'answer', 'talk', 'out')
+        self.assertIn('login in its work', w.sessions['code']['done']['result']['failed'])
+        self.assertIn('login in its report', w.sessions['answer']['done']['result']['failed'])
+        self.assertIsNone(w.outcome('talk')['conversation'])
+        self.assertIn('head', w.sessions['out']['done']['result'])
+        self.assertNotIn(KEY, json.dumps(w.heard))
+        kept = [p for p in (w.root / 'runner').rglob('*') if p.is_file() and KEY.encode() in p.read_bytes()]
+        self.assertEqual(kept, [])
+
+    def test_words_that_look_like_keys_are_removed(self):
+        self.assertEqual(scrub('a ghp_abc123 b "refresh_token": "opaque-value" c my"key', ['my"key-long-enough', 'my"key']), 'a [removed] b "refresh_token": "[removed]" c [removed]')
+
+
+class Packages(Case):
+    def test_only_the_report_of_this_session_that_fits_how_it_ended_counts(self):
+        got = {'code': 0, 'memory': False, 'report': json.dumps({'status': 'ok', 'fence': 'f1'}).encode(), 'conversation': None, 'changes': None}
+        self.assertEqual(read('f1', got, [])['status'], 'ok')
+        for wrong in ({'code': 137}, {'memory': True}, {'report': None}, {'report': b'[]'}, {'report': b'{"status": "ok", "fence": "f0"}'}, {'report': b'\xff'}):
+            self.assertEqual(read('f1', {**got, **wrong}, [])['status'], 'failed', wrong)
+
+    def test_a_forged_report_is_no_pass(self):
+        w = self.world
+        w.start('f1', ['forge report'], task='check', about='code', head=w.commits[0])
+        self.assertIn('failed', w.finish('f1')['result'])
+
+    def test_a_link_out_of_the_project_is_refused(self):
+        w = self.world
+        for fence, goal in (('out', '../../etc/passwd'), ('root', '/etc/passwd'), ('fine', 'a.txt')):
+            w.start(fence, ['link'], goal=goal)
+        w.finish('out', 'root', 'fine')
+        self.assertIn('leaves the project', w.sessions['out']['done']['result']['failed'])
+        self.assertIn('leaves the project', w.sessions['root']['done']['result']['failed'])
+        self.assertIn('head', w.sessions['fine']['done']['result'])
+
+    def test_changes_must_be_whole_and_stand_on_the_commit(self):
+        w = self.world
+        shutil.copytree(self.root / 'source', self.root / 'before')
+        source = Source(self.root / 'before')
+        w.start('f1', ['commit']); head = w.finish('f1')['result']['head']
+        bundle = w.runner.folder('f1') / 'kept/changes'
+        for change in ((head, w.commits[0][:-1] + 'f'), (w.commits[0], w.commits[1]), (None, w.commits[1]), ('x', w.commits[1])):
+            with self.assertRaises(Unusable):
+                source.accept('atlas', bundle, 'f9', *change, [])
+        bundle.write_bytes(bundle.read_bytes()[:-30])
+        with self.assertRaises(Unusable):
+            source.accept('atlas', bundle, 'f9', head, w.commits[1], [])
+
+    def test_a_package_has_nothing_of_another_project_or_a_later_commit(self):
+        project(self.root / 'source', 'other')
+        Source(self.root / 'source').pack('atlas', [self.world.commits[0]], self.root / 'p')
+        git(self.root, 'init', '-q', 'look')
+        git(self.root / 'look', 'fetch', '-q', str(self.root / 'p'), 'refs/forge/in/*:refs/in/*')
+        self.assertEqual(git(self.root / 'look', 'rev-list', '--all').split(), [self.world.commits[0]])
+
+    def test_a_late_package_is_not_taken(self):
+        w = self.world
+        w.start('f1', ['commit'])
+        w.step()
+        while w.place.look().get('f1') != 'ended':
+            time.sleep(.05)
+        w.stop('f1'); w.finish('f1')
+        self.assertNotIn('done', w.sessions['f1'])
+        self.assertEqual(git(w.root / 'source/atlas.git', 'for-each-ref', 'refs/forge'), '')
+
+
+@unittest.skipIf(LIVE, 'only the pretend program can break off anywhere')
+class Restarts(Case):
+    def test_killed_at_any_moment_it_starts_once_and_loses_nothing(self):
+        for after in (False, True):
+            at = 1
+            while True:
+                root = self.root / f'{after}-{at}'
+                w = self.make(root)
+                w.docker.die_at, w.docker.after = at, after
+                w.start('f1', ['commit'])
+                died = False
+                end = time.monotonic() + 30
+                while w.sessions['f1']['state'] != 'gone':
+                    self.assertLess(time.monotonic(), end, at)
+                    try:
+                        w.step()
+                    except Killed:
+                        died = True
+                        w.new_runner()
+                    time.sleep(.01)
+                self.assertEqual(len(w.docker.starts), 1, (after, at))
+                self.assertIn('head', w.sessions['f1']['done']['result'], (after, at))
+                w.docker.die_at = None
+                self.assertEqual(w.place.look(), {})
+                shutil.rmtree(root)
+                if not died:
+                    break
+                at += int(os.environ.get('FORGE_BOX_STEP', 11))
+        self.assertGreater(at, 40)
+
+    def test_an_unclear_answer_is_never_gone(self):
+        w = self.world
+        w.start('f1', ['hang']); w.until(lambda: 'seen' in w.sessions['f1'])
+        w.stop('f1'); w.docker.mute, before = True, len(w.heard)
+        with self.assertRaises(Unclear):
+            w.step()
+        self.assertEqual(len(w.heard), before)
+        w.docker.mute = False
+        w.finish('f1')
+
+    def test_a_container_that_vanished_is_lost_and_not_started_again(self):
+        w = self.world
+        w.start('f1', ['hang']); w.until(lambda: 'seen' in w.sessions['f1'])
+        w.docker(['rm', w.place.agent('f1')])
+        w.finish('f1')
+        self.assertEqual((len(w.docker.starts), w.place.look()), (1, {}))
+        self.assertNotIn('done', w.sessions['f1'])
+
+    def test_after_a_restart_of_the_machine_it_is_the_machines_trouble(self):
+        w = self.world
+        w.start('f1', ['hang']); w.until(lambda: 'seen' in w.sessions['f1'])
+        w.boot = lambda: 'boot-2'
+        w.heard.clear(); w.step()
+        self.assertEqual([(f['kind'], f.get('boot'), f.get('running')) for f in w.heard], [('machine', 2, [])])
+
+    def test_a_stop_for_something_unknown_here_still_proves_it_gone(self):
+        w = self.world
+        w.start('f1', ['hang']); w.until(lambda: 'seen' in w.sessions['f1'])
+        shutil.rmtree(w.runner.folder('f1')); w.stop('f1')
+        w.step()
+        self.assertEqual((w.sessions['f1']['state'], w.place.look()), ('gone', {}))
+
+    def test_two_runners_never_work_at_once(self):
+        with self.world.runner.alone(), self.assertRaises(BlockingIOError):
+            self.world.step()
+
+
+if __name__ == '__main__':
+    unittest.main()
