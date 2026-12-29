@@ -33,7 +33,7 @@ from . import briefs
 from .logins import Lost
 from .proofs import Proofs, ground
 from .sandbox import HOURS
-from .settings import MAC, furnish
+from .settings import MAC, furnish, on_a_phone
 from .simulator import Bridge
 
 LOG = logging.getLogger('forge')
@@ -477,7 +477,7 @@ class Forge:
         self.parts += [part(self, p) for p in settings.projects.values() for part in ((Gate, Ship) if p.ship == 'script' else (Gate,))]
         if any(p.mac for p in settings.projects.values()):
             self.parts.append(Mac(self, MAC))
-        self.bridge = Bridge(self, Store) if any(p.mac for p in settings.projects.values()) and any(a.looks_at == 'simulator' for a in settings.crew.values()) else None
+        self.bridge = Bridge(self, Store) if any(on_a_phone(settings, a) for a in settings.crew.values()) else None
         if self.bridge:
             self.parts.append(Phones(self, 'phones'))
         self.renewing = {name: Renewing(self, keeper) for name, keeper in logins.keepers.items()}

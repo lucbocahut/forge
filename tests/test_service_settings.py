@@ -74,6 +74,10 @@ class Settings(unittest.TestCase):
             for p in self.db.all('SELECT * FROM project'):
                 self.assertEqual('simulator' in json.loads(p['checks_when']), bool(mac))
             self.assertEqual(bool(self.db.value("SELECT 1 FROM allowed l JOIN agent a ON a.id = l.agent WHERE a.name = 'pixel'")), bool(mac))
+        old = self.path.parent / 'agents/pixel.toml'
+        old.write_text(old.read_text() + 'needs = ["iphone"]\n')                                  # from before there was a phone
+        settings.furnish(self.db, settings.read(self.path), 32000, 8)
+        self.assertFalse(self.db.value("SELECT 1 FROM allowed l JOIN agent a ON a.id = l.agent WHERE a.name = 'pixel'") or 'simulator' in self.db.value('SELECT checks_when FROM project'))
         self.path.write_text(re.sub(r'(?m)^(people = .*)$', r'\1\nchecks = ["simulator"]', text))
         with self.assertRaisesRegex(settings.Refused, 'needs mac'):
             settings.read(self.path)

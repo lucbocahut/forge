@@ -154,6 +154,11 @@ def read(path):
         screens=files.number('screens', 'port', screens['port'], 1024, 65535) if 'port' in screens else 8790, address=address, phones=files.number('phone', 'port', phone.get('port', 8792), 1024, 65535), ship_as=release.get('as', ()))
 
 
+def on_a_phone(settings, a):
+    """An iPhone inspector that can work: with a Mac build whose simulator it uses. A file from before that, with needs = ["iphone"], stays set aside."""
+    return a.looks_at == 'simulator' and 'iphone' not in a.needs and any(p.mac for p in settings.projects.values())
+
+
 def furnish(db, settings, size_mb, processors):
     """Bring the engine's store in line with the settings. Safe to repeat. What the person switched on or off stays so."""
     s = settings
@@ -172,7 +177,7 @@ def furnish(db, settings, size_mb, processors):
         mac = db.value('SELECT id FROM machine WHERE name = ?', MAC)      # only GitHub starts something there; the engine must know that it does one thing at a time
         for rank, p in enumerate(s.projects.values(), 1):
             row = dict(ship=p.ship, checks=json.dumps(['test', *p.checks, *(['mac'] if p.mac else [])]),
-                       checks_when=json.dumps({k: v for k, v in WHEN.items() if any(a.looks_at == k and (not p.agents or a.name in p.agents) for a in s.crew.values()) and (k != 'simulator' or p.mac)}))
+                       checks_when=json.dumps({k: v for k, v in WHEN.items() if any(a.looks_at == k and (not p.agents or a.name in p.agents) for a in s.crew.values()) and (k != 'simulator' or p.mac and any(on_a_phone(s, a) for a in s.crew.values()))}))
             if db.value('SELECT 1 FROM project WHERE name = ?', p.repo):
                 db.write('UPDATE project SET ship = ?, checks = ?, checks_when = ? WHERE name = ?', *row.values(), p.repo)
             else:
@@ -184,7 +189,7 @@ def furnish(db, settings, size_mb, processors):
         for a in s.crew.values():
             if a.kind == 'manager':                    # one file, one manager for each project
                 people += [(f'Manager of {p.repo}', 'manager', a.program, a.memory, a.needs, p.repo) for p in s.projects.values()]
-            elif a.kind != 'deployer' and (a.looks_at != 'simulator' or any(p.mac for p in s.projects.values())):
+            elif a.kind != 'deployer' and (a.looks_at != 'simulator' or on_a_phone(s, a)):
                 people.append((a.name, a.looks_at or a.kind, a.program, a.memory, a.needs, None))
         people += [(f'tests {n}', 'test', None, max((p.memory for p in s.projects.values()), default=4), (), None) for n in range(1, s.tests + 1)]
         if any(p.mac for p in s.projects.values()):
