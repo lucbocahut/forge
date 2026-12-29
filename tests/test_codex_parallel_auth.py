@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from forge.credentials import Credentials
+from forge.factory import claude_auth
 from forge.factory.codex_auth import snapshot, expires_at, renew_in_container, renewable
 from forge.factory.config import validate
 from forge.factory.runner import ContainerRunner, scrub
@@ -156,28 +157,6 @@ class SharedAuthTests(unittest.TestCase):
         self.assertEqual(runner.refresh_auth({'id': 'worker'}), 'access_only')
         self.assertEqual(self.current(), login())
 
-    def test_an_empty_claude_copy_never_replaces_the_login(self):
-        import hashlib
-        ref, good = 'FORGE_SETUP_CLAUDE_AUTH', {'claudeAiOauth': {'accessToken': 'synthetic-a', 'refreshToken': 'synthetic-r', 'expiresAt': 1000}}
-        self.credentials.put(ref, json.dumps(good), file=True)
-        path = lambda: Path(self.credentials.environment()[ref])
-        origin, copy = hashlib.sha256(path().read_bytes()).hexdigest(), {}
-        def call(argv, **kwargs):
-            content = io.BytesIO()
-            with tarfile.open(fileobj=content, mode='w') as archive:
-                raw = (origin if argv[1].endswith('.forge-auth-origin') else json.dumps(copy)).encode()
-                member = tarfile.TarInfo('f'); member.size = len(raw)
-                archive.addfile(member, io.BytesIO(raw))
-            return Mock(stdout=content.getvalue())
-        config = validate({'provider': 'claude', 'provider_auth_file_env': ref, 'provider_environment': []})
-        runner = ContainerRunner(config, environ=self.credentials.environment())
-        runner.call = Mock(side_effect=call)
-        copy['claudeAiOauth'] = {'accessToken': '', 'refreshToken': '', 'expiresAt': 0}
-        self.assertEqual((runner.refresh_auth({'id': 'refused'}), json.loads(path().read_text())), ('signed_out', good))
-        # The worker that did renew it ends later, and its login is kept.
-        copy['claudeAiOauth'] = {'accessToken': 'synthetic-b', 'refreshToken': 'synthetic-s', 'expiresAt': 2000}
-        self.assertEqual((runner.refresh_auth({'id': 'renewed'}), json.loads(path().read_text())), ('saved', copy))
-
     def test_renewable_logins(self):
         self.assertIsNone(renewable(login()))
         self.assertEqual(renewable({'auth_mode': 'chatgptAuthTokens', 'tokens': login()['tokens']}), 'access_only')
@@ -196,6 +175,105 @@ class SharedAuthTests(unittest.TestCase):
         self.assertIn('none', argv)
         self.assertNotIn('synthetic-refresh', str(argv))
         self.assertNotIn('/work/repository', str(argv))
+
+
+CLAUDE = 'FORGE_SETUP_CLAUDE_AUTH'
+
+
+def claude(expiry=10000, code='synthetic-refresh', key='synthetic-key'):
+    return {'claudeAiOauth': {'accessToken': key, 'refreshToken': code, 'expiresAt': expiry * 1000, 'scopes': ['one']}}
+
+
+class ClaudeLoginTests(unittest.TestCase):
+    """Forge renews the login. No worker ever holds the code that does, and nothing a worker leaves is saved."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root, self.credentials = Path(directory.name), Credentials(Path(directory.name))
+        self.credentials.put(CLAUDE, json.dumps(claude()), file=True)
+        config = validate({'provider': 'claude', 'provider_auth_file_env': CLAUDE, 'provider_environment': []})
+        self.runner = ContainerRunner(config, environ=self.credentials.environment())
+        self.runner.call = Mock()
+
+    def current(self):
+        return json.loads(Path(self.credentials.environment()[CLAUDE]).read_text())
+
+    def snapshot(self, until, renew):
+        return snapshot(self.root, CLAUDE, until, renew, kind=claude_auth)
+
+    def test_three_workers_at_once_renew_it_once(self):
+        """What lost the login on 29 December."""
+        asked = []
+        def renew(directory, *, reconcile):
+            if not reconcile:
+                asked.append(json.loads((directory / '.credentials.json').read_text())['claudeAiOauth'])
+                write_json(directory / '.credentials.json', claude(20000, 'second', 'new-key'))
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            given = [value['claudeAiOauth'] for value in pool.map(lambda _: self.snapshot(10000, renew), range(3))]
+        self.assertEqual([(login['refreshToken'], login['expiresAt']) for login in asked], [('synthetic-refresh', 1)])
+        self.assertEqual([(login['accessToken'], login['refreshToken']) for login in given], [('new-key', '')] * 3)
+        self.assertEqual(self.current(), claude(20000, 'second', 'new-key'))
+
+    def test_a_key_that_outlives_the_job_is_not_renewed(self):
+        renew = Mock()
+        self.assertEqual(self.snapshot(5000, renew), claude(code=''))
+        self.assertTrue(all(call.kwargs['reconcile'] for call in renew.call_args_list))
+
+    def test_a_refused_renewal_keeps_the_login_and_a_later_one_can_work(self):
+        def refused(directory, *, reconcile):
+            if not reconcile:
+                write_json(directory / '.credentials.json', claude(0, '', ''))
+        with self.assertRaises(ValueError):
+            self.snapshot(10000, refused)
+        self.assertEqual(self.current(), claude())
+        def works(directory, *, reconcile):
+            if not reconcile:
+                write_json(directory / '.credentials.json', claude(20000, 'second'))
+        self.assertEqual(self.snapshot(10000, works), claude(20000, ''))
+
+    def test_a_renewal_that_a_crash_cut_off_is_found_again(self):
+        def crash(directory, *, reconcile):
+            if not reconcile:
+                write_json(directory / '.credentials.json', claude(20000, 'second'))
+                raise RuntimeError('stopped')
+        with self.assertRaises(RuntimeError):
+            self.snapshot(10000, crash)
+        self.assertEqual(self.snapshot(10000, Mock()), claude(20000, ''))
+        self.assertEqual(self.current(), claude(20000, 'second'))
+
+    def test_a_worker_is_given_no_renewal_code_and_what_it_leaves_is_never_saved(self):
+        self.runner.inspect = Mock(return_value={'status': 'created', 'id': 'worker'})
+        with patch('forge.factory.runner.assignment_note', return_value={}), patch('forge.factory.codex_auth.renew_in_container'):
+            self.runner._prepare_credentials({'id': 'job', 'fenced': False, 'deadline': 5000})
+        self.assertNotIn(b'synthetic-refresh', self.runner.call.call_args.kwargs['input'])
+        for left in (claude(0, '', ''), claude(20000, '', 'changed')):
+            def call(argv, **kwargs):
+                content = io.BytesIO()
+                with tarfile.open(fileobj=content, mode='w') as archive:
+                    raw = ('a' * 64 if argv[1].endswith('.forge-auth-origin') else json.dumps(left)).encode()
+                    member = tarfile.TarInfo('f'); member.size = len(raw)
+                    archive.addfile(member, io.BytesIO(raw))
+                return Mock(stdout=content.getvalue())
+            self.runner.call = Mock(side_effect=call)
+            self.assertEqual((self.runner.refresh_auth({'id': 'worker'}), self.current()), ('access_only', claude()))
+
+    def test_a_key_that_was_refused_early_is_renewed_before_the_next_job(self):
+        self.runner.distrust_login()
+        self.assertEqual(self.current()['claudeAiOauth']['refreshToken'], 'synthetic-refresh')
+        renew = Mock(side_effect=lambda directory, *, reconcile: reconcile or write_json(directory / '.credentials.json', claude(20000, 'second', 'new-key')))
+        self.assertEqual(self.snapshot(5000, renew), claude(20000, '', 'new-key'))
+
+    def test_the_renewal_has_its_own_container_and_no_repository(self):
+        def call(argv, **kwargs):
+            return Mock(stdout=json.dumps([{'State': {'Running': False, 'ExitCode': 0}}]).encode() if argv[1] == 'inspect' else b'')
+        self.runner.call = Mock(side_effect=call)
+        self.runner.config = {**self.runner.config, 'image': 'image', 'network': 'workers', 'proxy': 'http://proxy'}
+        renew_in_container(self.runner, self.root, reconcile=False, kind=claude_auth)
+        made = next(c.args[0] for c in self.runner.call.call_args_list if c.args[0][0] == 'create')
+        self.assertEqual(made.count('--mount'), 1)
+        self.assertIn('CLAUDE_CONFIG_DIR=/work/home/.claude', made)
+        self.assertFalse([part for part in made if 'synthetic' in str(part)])
 
 
 if __name__ == '__main__':

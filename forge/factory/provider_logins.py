@@ -6,16 +6,13 @@ import time
 
 from ..credentials import Credentials
 from ..store.runtime import writable
-from .claude_auth import problem as claude_problem
-from .codex_auth import renewable
-
-CHECKS = {'codex': renewable, 'claude': claude_problem}
+from .runner import LOGINS
 
 
 def check_logins(root, store, config, *, clock=time.time):
     references = {entry['provider_auth_file_env']: entry['provider']
         for entry in config.get('provider_pool') or [config]
-        if entry.get('provider') in CHECKS and entry.get('provider_auth_file_env')}
+        if entry.get('provider') in LOGINS and entry.get('provider_auth_file_env')}
     if not references:
         return []
     credentials = Credentials(root)
@@ -25,7 +22,7 @@ def check_logins(root, store, config, *, clock=time.time):
         for reference, provider in sorted(references.items()):
             try:
                 path = credentials.environment(only=[reference]).get(reference)
-                problem = CHECKS[provider](json.loads(Path(path).read_text())) if path else 'missing'
+                problem = LOGINS[provider].renewable(json.loads(Path(path).read_text())) if path else 'missing'
             except (OSError, ValueError):
                 problem = 'unreadable'
             observations.append((reference, problem))

@@ -355,6 +355,8 @@ class Containers:
         # Without Docker's word on when it started, it counts from when its time was reserved.
         started = (current or {}).get('started_at') or job['started_at']
         minutes = 0 if never else min(job['minutes'], max(0, (ended - started) / 60))
+        if fault == 'provider' and (((capture or {}).get('execution_envelope') or {}).get('provider_error') or {}).get('code') == 'auth':
+            runner.distrust_login()
         with self.store.write() as db:
             if not works.end_run(db, job['id'], fence=fence, ending=ending, result=result, fault=fault,
                                  output_oid=output, minutes=minutes, log_ref=ref, now=now):

@@ -1046,20 +1046,6 @@ class StepTests(EngineCase):
             self.tick()
         self.assertIn('has no workflow ci.yml', self.work().problem)
 
-    def test_a_sign_in_that_may_be_renewed_is_held_by_one_worker(self):
-        self.pool = [dict(provider='codex', model=None)]
-        self.hub.issue_row(1)
-        self.next = t.RunNext('builder')
-        renewing = set()
-        self.engine.renewing = lambda: renewing
-        self.tick()
-        self.assertEqual(len(self.snapshot().runs), 1)
-        self.assertEqual([e['provider'] for e in self.engine._pool()], ['codex'])
-        renewing.add('codex')
-        self.assertEqual(self.engine._pool(), [])
-        renewing.clear(), renewing.add('claude')
-        self.assertEqual([e['provider'] for e in self.engine._pool()], ['codex'])
-
     def test_a_signed_out_provider_is_asked_about_once_and_a_resting_one_waits(self):
         self.config['provider_pool'] = [dict(provider='codex'), dict(provider='claude')]
         self.hub.issue_row(1)
