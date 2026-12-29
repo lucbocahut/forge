@@ -31,6 +31,7 @@ export default async function (page, { base, scenario }) {
   await openPending()
   await page.context().addCookies([{ name: 'synthetic_operator', value: 'yes', url: base }])
   await scenario('auth-identity')
-  await page.waitForURL(base + '/installation', { timeout: 10000 })
+  // The installation screen is gone; its address leads to the repositories.
+  await page.waitForURL(base + '/settings/repositories', { timeout: 10000 })
   assert.equal(await page.getByRole('heading', { name: 'Your factory is getting ready' }).count(), 0)
 }

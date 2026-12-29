@@ -2,11 +2,13 @@
 -- Times are seconds, given by the caller. Text written by a model or a stranger is data; nothing here runs it.
 CREATE TABLE setting (name TEXT PRIMARY KEY, value) WITHOUT ROWID;   -- mode, day_minutes, clock (as given), time (the engine's own)
 
-CREATE TABLE machine (
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK (kind IN ('server', 'mac')),
-  memory_mb INTEGER NOT NULL CHECK (memory_mb > 0), at_once INTEGER CHECK (at_once > 0),
+CREATE TABLE machine (                                               -- what forge/machines/allocate.py wants to know, and its last report
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE,
+  size_mb INTEGER NOT NULL CHECK (size_mb > 0), fixed_mb INTEGER NOT NULL DEFAULT 0 CHECK (fixed_mb BETWEEN 0 AND size_mb), -- fixed: never for agents
+  inside INTEGER REFERENCES machine CHECK (inside <> id),            -- a Linux machine on a Mac takes its size from it
+  processors INTEGER NOT NULL DEFAULT 1, offers TEXT NOT NULL DEFAULT '{}',        -- {"xcode": 1}: how many agents at a time; null: any number
   up INTEGER NOT NULL DEFAULT 1, heard_at REAL, down_at REAL, disk REAL NOT NULL DEFAULT 0,       -- disk: the part in use, 0 to 1
-  version INTEGER NOT NULL DEFAULT 0, boot INTEGER NOT NULL DEFAULT 0);            -- its last report; both numbers only grow
+  version INTEGER NOT NULL DEFAULT 0, boot INTEGER NOT NULL DEFAULT 0);            -- both numbers only grow
 
 CREATE TABLE model (                                                 -- a program with a sign-in, such as claude or codex
   name TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'ok' CHECK (state IN ('ok', 'limit', 'signed out')),
@@ -24,8 +26,9 @@ CREATE TABLE project (
 CREATE TABLE agent (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE,
   role TEXT NOT NULL CHECK (role IN ('manager', 'builder', 'watch', 'test', 'code', 'tryout', 'privacy', 'security', 'simulator')),
-  model TEXT REFERENCES model, machine INTEGER NOT NULL REFERENCES machine, memory_mb INTEGER NOT NULL CHECK (memory_mb >= 0),
-  can TEXT NOT NULL DEFAULT '[]', manages INTEGER UNIQUE REFERENCES project, active INTEGER NOT NULL DEFAULT 1,
+  model TEXT REFERENCES model, machine INTEGER REFERENCES machine, memory_mb INTEGER NOT NULL CHECK (memory_mb >= 0),
+  needs TEXT NOT NULL DEFAULT '[]', can TEXT NOT NULL DEFAULT '[]',               -- needs: what its machine must offer (machine empty: any that does). can: what jobs may ask of it
+  manages INTEGER UNIQUE REFERENCES project, active INTEGER NOT NULL DEFAULT 1,
   CHECK ((role = 'manager') = (manages IS NOT NULL)), CHECK ((role = 'test') = (model IS NULL)));
 CREATE TABLE allowed (project INTEGER NOT NULL REFERENCES project, agent INTEGER NOT NULL REFERENCES agent, PRIMARY KEY (project, agent)) WITHOUT ROWID;
 
@@ -49,7 +52,8 @@ CREATE TABLE work_issue (work INTEGER NOT NULL REFERENCES work, project INTEGER 
 CREATE INDEX issue_work ON work_issue (project, number);
 
 CREATE TABLE session (                                               -- one turn of one agent; it runs until it has ended
-  id INTEGER PRIMARY KEY AUTOINCREMENT, agent INTEGER NOT NULL REFERENCES agent, project INTEGER NOT NULL REFERENCES project, work INTEGER REFERENCES work,
+  id INTEGER PRIMARY KEY AUTOINCREMENT, agent INTEGER NOT NULL REFERENCES agent, machine INTEGER NOT NULL REFERENCES machine, memory_mb INTEGER NOT NULL, -- booked until released
+  project INTEGER NOT NULL REFERENCES project, work INTEGER REFERENCES work,
   task TEXT NOT NULL CHECK (task IN ('manage', 'scan', 'build', 'check')), about TEXT NOT NULL DEFAULT '',
   head TEXT, tip TEXT, continues INTEGER REFERENCES session, reason TEXT NOT NULL, fence TEXT NOT NULL UNIQUE,
   started_at REAL NOT NULL, seen INTEGER,  -- seen: the machine's report that it runs
@@ -64,12 +68,16 @@ CREATE UNIQUE INDEX one_agent ON session (work) WHERE ended_at IS NULL;
 CREATE INDEX session_work ON session (work, id);
 CREATE INDEX session_time ON session (started_at);
 CREATE INDEX session_scan ON session (project, about, id) WHERE task = 'scan';
-CREATE INDEX session_holds ON session (agent) WHERE released_at IS NULL;
+CREATE INDEX session_holds ON session (machine) WHERE released_at IS NULL;
 
 CREATE TABLE event (                                                 -- wakes a manager, once
   id INTEGER PRIMARY KEY, project INTEGER NOT NULL REFERENCES project, kind TEXT NOT NULL, key TEXT NOT NULL, work INTEGER REFERENCES work, number INTEGER,
   data TEXT NOT NULL DEFAULT '{}', at REAL NOT NULL, session INTEGER REFERENCES session, tries INTEGER NOT NULL DEFAULT 0, handled_at REAL, UNIQUE (project, key));
 CREATE INDEX event_open ON event (project, id) WHERE handled_at IS NULL;
+
+CREATE TABLE waiting (                                               -- every turn that could start but has nowhere to; written anew at each step
+  turn TEXT PRIMARY KEY, project INTEGER NOT NULL REFERENCES project, work INTEGER REFERENCES work, task TEXT NOT NULL, about TEXT NOT NULL,
+  since REAL NOT NULL, no_room_since REAL, why TEXT NOT NULL, until REAL) WITHOUT ROWID;
 
 CREATE TABLE trial (                                                 -- the tests, run on head and tip together. head '': the main branch alone
   session INTEGER PRIMARY KEY REFERENCES session, project INTEGER NOT NULL REFERENCES project, head TEXT NOT NULL, tip TEXT NOT NULL,
@@ -126,8 +134,8 @@ CREATE VIEW stage AS SELECT w.id AS work, w.project, CASE
   ELSE 'dock' END AS stage FROM work w JOIN project p ON p.id = w.project;
 CREATE VIEW place AS SELECT a.id AS agent, a.name, s.project, s.work, CASE WHEN a.role = 'manager' THEN 'office' WHEN s.id IS NULL THEN 'break room'
   WHEN s.work IS NULL THEN 'watch' ELSE g.stage END AS place FROM agent a LEFT JOIN session s ON s.agent = a.id AND s.ended_at IS NULL LEFT JOIN stage g ON g.work = s.work;
-CREATE VIEW room AS SELECT m.id AS machine, m.memory_mb - coalesce(sum(a.memory_mb), 0) AS free_mb, count(a.id) AS busy, m.at_once
-  FROM machine m LEFT JOIN (session s JOIN agent a ON a.id = s.agent) ON a.machine = m.id AND s.released_at IS NULL GROUP BY m.id;
+CREATE VIEW room AS SELECT m.id AS machine, m.size_mb - m.fixed_mb - (SELECT coalesce(sum(size_mb), 0) FROM machine WHERE inside = m.id) AS size_mb,
+  (SELECT coalesce(sum(memory_mb), 0) FROM session WHERE machine = m.id AND released_at IS NULL) AS booked_mb FROM machine m;
 CREATE VIEW held AS                                                  -- waits for the person, or for the manager to look again
   SELECT qw.work FROM question_work qw JOIN question q ON q.id = qw.question WHERE q.ended_at IS NULL
   UNION SELECT work FROM event WHERE handled_at IS NULL AND work IS NOT NULL
@@ -153,8 +161,13 @@ CREATE TRIGGER session_on_time BEFORE INSERT ON session WHEN NEW.work IS NOT NUL
   OR (NEW.task = 'check' AND ((SELECT stage FROM stage WHERE work = NEW.work) <> 'inspection' OR NEW.head IS NOT (SELECT head FROM work WHERE id = NEW.work)
     OR EXISTS (SELECT 1 FROM verdict WHERE work = NEW.work AND head = NEW.head AND name = NEW.about))))
 BEGIN SELECT RAISE(ABORT, 'this work is not there yet'); END;
-CREATE TRIGGER session_fits BEFORE INSERT ON session WHEN EXISTS (SELECT 1 FROM agent a JOIN room r ON r.machine = a.machine WHERE a.id = NEW.agent AND (a.memory_mb > r.free_mb OR r.busy >= r.at_once))
+CREATE TRIGGER session_fits BEFORE INSERT ON session WHEN (SELECT size_mb - booked_mb FROM room WHERE machine = NEW.machine) < NEW.memory_mb
 BEGIN SELECT RAISE(ABORT, 'the machine is full'); END;
+CREATE TRIGGER session_offered BEFORE INSERT ON session WHEN EXISTS (SELECT 1 FROM agent a WHERE a.id = NEW.agent AND a.machine <> NEW.machine) OR EXISTS (
+  SELECT 1 FROM agent a, json_each(a.needs) n LEFT JOIN (SELECT key, value FROM machine m, json_each(m.offers) WHERE m.id = NEW.machine) o ON o.key = n.value
+  WHERE a.id = NEW.agent AND (o.key IS NULL OR o.value <= (SELECT count(*) FROM session s JOIN agent b ON b.id = s.agent
+    WHERE s.machine = NEW.machine AND s.released_at IS NULL AND EXISTS (SELECT 1 FROM json_each(b.needs) x WHERE x.value = n.value))))
+BEGIN SELECT RAISE(ABORT, 'the machine does not offer this now'); END;
 CREATE TRIGGER session_over BEFORE UPDATE OF ended_at, ending ON session WHEN OLD.ended_at IS NOT NULL BEGIN SELECT RAISE(ABORT, 'a session ends once'); END;
 CREATE TRIGGER verdict_current BEFORE INSERT ON verdict WHEN NEW.head IS NOT (SELECT head FROM work WHERE id = NEW.work)
   OR NOT EXISTS (SELECT 1 FROM work w, json_each(w.checks) n WHERE w.id = NEW.work AND n.value = NEW.name)

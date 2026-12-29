@@ -4,18 +4,15 @@ export default defineNuxtConfig({
   css: ['~/assets/css/main.css'],
   ssr: true,
   devtools: { enabled: false },
-  // forge/repository_setup.py still sends operators to /factory after setup.
-  routeRules: {
-    '/factory': { redirect: { to: '/', statusCode: 301 } },
-    // GitHub checks and older notices still link to the pages the board replaced.
-    '/issues/**': { redirect: { to: '/', statusCode: 302 } },
-    '/planning/**': { redirect: { to: '/', statusCode: 302 } },
-    '/pull-requests/**': { redirect: { to: '/', statusCode: 302 } },
-  },
+  // The repository pages are what is left of the old screens. Addresses of the
+  // others, which GitHub checks and older notices may still name, lead there.
+  routeRules: Object.fromEntries([
+    '/', '/factory', '/installation', '/onboarding', '/reset', '/setup-help', '/issues/**', '/planning/**', '/pull-requests/**',
+    '/settings', '/settings/agents', '/settings/connections', '/settings/github', '/settings/harnesses',
+  ].map(path => [path, { redirect: { to: '/settings/repositories', statusCode: 302 as const } }])),
   runtimeConfig: {
     forgeApi: 'http://127.0.0.1:8788',   // NITRO_FORGE_API overrides
     forgeUpstreamSecretFile: '',         // NITRO_FORGE_UPSTREAM_SECRET_FILE: proves requests come through this UI
-    helpDoc: '../docs/onboarding.md',    // NITRO_HELP_DOC overrides
     public: { pollInterval: 5000, forgeSetupPending: false },
   },
   app: {

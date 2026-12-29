@@ -1,0 +1,5 @@
+name = "bolt"
+kind = "builder"
+model = "codex"
+needs = ["web", "database"]
+memory = 6

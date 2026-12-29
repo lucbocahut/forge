@@ -3,4 +3,4 @@ name = "dash"
 kind = "builder"
 model = "claude/haiku"
 needs = ["web"]
-memory = 2
+memory = 3

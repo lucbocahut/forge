@@ -32,8 +32,6 @@ export default async function (page, { base, scenario, requests }) {
   await hydrated(page)
   await waitText(page, '1 enabled · 2 discovered or configured')
   assert.equal(await page.title(), 'Repositories · Forge')
-  assert.equal(await page.getByRole('link', { name: 'Repositories', exact: true }).getAttribute('aria-current'), 'page')
-  assert.equal(await page.getByRole('link', { name: 'General', exact: true }).getAttribute('aria-current'), null)
   assert.equal(await page.locator('#connections').count(), 0)
   assert.ok((await page.locator('[data-key="1"]').innerText()).includes('Enabled'))
   assert.ok((await page.locator('[data-key="2"]').innerText()).includes('Not enabled'))

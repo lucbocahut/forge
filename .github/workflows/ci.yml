@@ -37,43 +37,38 @@ jobs:
           "$RUNNER_TEMP/gitleaks" git --redact --no-banner --log-opts=--all .
           "$RUNNER_TEMP/gitleaks" dir --redact --no-banner .
 
-  python-shard:
+  python:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2]
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Show Python version
-        run: python3 --version
-      - name: Build checksum-pinned SQLite with the WAL fix
-        shell: bash
-        run: |
-          # Keep the standard-library sqlite3 module; qualify its linked library.
-          # https://www.sqlite.org/releaselog/3_51_3.html
-          python3 deploy/runner/build_sqlite.py --pin forge/store/sqlite.json --prefix "$RUNNER_TEMP/forge-sqlite"
-          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/forge-sqlite/lib" >> "$GITHUB_ENV"
+      # Keep the standard-library sqlite3 module; use a library with the WAL fix.
+      # https://www.sqlite.org/releaselog/3_51_3.html
+      - name: Reuse the built SQLite
+        id: sqlite
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/forge-sqlite
+          key: sqlite-ubuntu-24.04-${{ hashFiles('forge/store/sqlite.json', 'deploy/runner/build_sqlite.py') }}
+      - name: Build checksum-pinned SQLite
+        if: steps.sqlite.outputs.cache-hit != 'true'
+        run: python3 deploy/runner/build_sqlite.py --pin forge/store/sqlite.json --prefix "$HOME/forge-sqlite"
       - name: Verify linked SQLite
-        run: python3 -c 'import json, sqlite3; print(sqlite3.sqlite_version); assert sqlite3.sqlite_version == json.load(open("forge/store/sqlite.json"))["version"]'
+        run: |
+          echo "LD_LIBRARY_PATH=$HOME/forge-sqlite/lib" >> "$GITHUB_ENV"
+          LD_LIBRARY_PATH="$HOME/forge-sqlite/lib" python3 -c 'import json, sqlite3; print(sqlite3.sqlite_version); assert sqlite3.sqlite_version == json.load(open("forge/store/sqlite.json"))["version"]'
       - name: Install Node for ECMAScript schema regressions
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 24 }
-      - name: Backend regression tests
-        run: python3 tools/run_test_shard.py --shard ${{ matrix.shard }} --count 3
-
-  python:
-    # Preserve the required check name and require every backend group to pass.
-    needs: python-shard
-    if: always()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 1
-    steps:
-      - name: Require all backend groups
-        run: test '${{ needs.python-shard.result }}' = 'success'
+      - name: Backend tests
+        # In memory: the tests write thousands of small databases to disk.
+        run: mkdir -m 700 /dev/shm/tests && TMPDIR=/dev/shm/tests python3 tools/run_tests.py --part ${{ matrix.part }}/4 --jobs 5
 
   ui:
     runs-on: ubuntu-24.04
@@ -89,8 +84,8 @@ jobs:
       - run: npm test
       - run: npm run typecheck
       - run: npm run build
-      - run: npx playwright-core install chromium --with-deps
       - run: npm run test:e2e
         env:
+          FORGE_BROWSER_PATH: /usr/bin/google-chrome  # Comes with the machine.
           # GitHub's Ubuntu runners restrict unprivileged user namespaces; the runner VM is the sandbox.
           FORGE_CHROMIUM_SANDBOX: '0'

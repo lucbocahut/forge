@@ -15,25 +15,6 @@ const HOST = process.env.FORGE_MOCK_HOST || '127.0.0.1'
 const PORT = Number(process.env.FORGE_MOCK_PORT || 8788)
 const ORIGIN = `http://${HOST}:${PORT}`
 
-const now = () => Math.floor(Date.now() / 1000)
-// The sample board's times are written around 1790000000; show them around now.
-function sampleBoard() {
-  const shift = now() - 1790000000
-  return JSON.parse(JSON.stringify(readFixtureFile('default', 'board')), (key, value) =>
-    ['started_at', 'ended_at', 'moved_at'].includes(key) && value ? value + shift : value)
-}
-// Answering moves the Work on, as the real store does.
-function answerWork(id, { ask_id, answer_id } = {}) {
-  savedBoard ??= sampleBoard()
-  const work = savedBoard.works.find(item => item.id === id)
-  if (work?.ask?.id !== ask_id || !work.ask.answers.some(answer => answer.id === answer_id)) return false
-  const dropped = answer_id === 'drop'
-  Object.assign(work, { ask: null, state: dropped ? 'finished' : 'building', outcome: dropped ? 'dropped' : null, moved_at: now(),
-    issues: work.issues.map(issue => ({ ...issue, changed: false })) })
-  savedBoard.version += 1
-  return true
-}
-
 // Stands in for Python's secrets.token_urlsafe(32) on the GitHub callback:
 // 43 url-safe characters, inside the [A-Za-z0-9_-]{32,128} range the
 // contracts (§1, cookie forge_setup) call valid.
@@ -45,13 +26,8 @@ let requests = []
 // Like the real server, a saved runtime is what later reads return.
 let savedSettings = null
 let savedRuntime = null
-let savedBoard = null
 let savedSteward = null
 let savedRepositoryView = null
-let connectedAgents = []
-// Coding-account health served on every /api/runtime read (POST /__accounts),
-// so a spec can take an account down in any scenario.
-let codingAccounts = null
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -139,13 +115,10 @@ function record(req, pathname, query, body) {
 
 function send(res, status, payload, headers = {}) {
   const data = Buffer.from(JSON.stringify(payload))
-  const timed = res.req.method === 'GET' && ['/api/board', '/api/runtime'].includes(new URL(res.req.url, ORIGIN).pathname)
-  if (timed) headers = { ...headers, 'server-timing': 'projection;dur=1, cache_miss;dur=2, request;dur=3' }
   if (res.req.method === 'GET' && status === 200) {
     const etag = '"' + createHash('sha256').update(data).digest('hex') + '"'
     headers = { ...headers, etag, 'cache-control': 'private, no-store' }
     if (res.req.headers['if-none-match'] === etag) {
-      if (timed) headers['server-timing'] = 'cache_validated;dur=0.5, conditional;dur=0.1, request;dur=1'
       res.writeHead(304, headers); return res.end()
     }
   }
@@ -173,55 +146,17 @@ const server = http.createServer(async (req, res) => {
     return send(res, 200, requests)
   }
 
-  if (req.method === 'POST' && pathname === '/__accounts') {
-    codingAccounts = body && typeof body === 'object' && Array.isArray(body.accounts) ? body.accounts : null
-    return send(res, 200, { ok: true })
-  }
-
   if (req.method === 'POST' && pathname === '/__scenario') {
     const name = body && typeof body === 'object' ? body.name : undefined
     if (typeof name === 'string' && name) scenario = name
     requests = []
     savedSettings = null
     savedRuntime = null
-    savedBoard = null
     savedSteward = null
     savedRepositoryView = null
-    codingAccounts = null
-    connectedAgents = []
     return send(res, 200, { ok: true })
   }
 
-  if (pathname === '/api/connections') {
-    record(req, pathname, query, body)
-    return send(res, 200, withToken({ enabled: scenario === 'auth-agents', connections: connectedAgents,
-      reason: 'Configure HTTPS and operator sign-in to connect an agent.' }))
-  }
-  if (pathname === '/api/connections/preview') {
-    record(req, pathname, query, body)
-    if (body.code !== 'BCDF-2345') return send(res, 200, { ok: false, reason: 'This code expired or has already been used.' })
-    return send(res, 200, withToken({ name: 'Local agent', user_code: body.code, expires: 1790682000, origin: 'https://forge.example',
-      capabilities: ['repositories:read', 'repositories:prepare', 'repositories:activate'],
-      scope: { repositories: [{ id: 321, name: 'example/project' }], owners: [{ id: 88, login: 'example' }] } }))
-  }
-  if (pathname === '/api/connections/decide') {
-    record(req, pathname, query, body)
-    if (body.decision === 'approve') connectedAgents.push({ id: 'synthetic-client', name: 'Local agent', operator: { id: 123, login: 'forge-operator' },
-      created: 1790680000, expires: 1798456000, last_used: null, status: 'active', capabilities: body.capabilities, scope: body.scope })
-    return send(res, 200, withToken({ status: body.decision === 'approve' ? 'approved' : 'denied' }))
-  }
-  if (pathname === '/api/connections/revoke') {
-    record(req, pathname, query, body)
-    connectedAgents.find(c => c.id === body.id).status = 'revoked'
-    return send(res, 200, withToken({ revoked: true }))
-  }
-  // A new question replaces the open one, as after another change on GitHub.
-  if (pathname === '/__ask') {
-    const work = (savedBoard ??= sampleBoard()).works.find(item => item.ask)
-    work.ask = { ...work.ask, id: body.id }
-    savedBoard.version += 1
-    return send(res, 200, { ok: true })
-  }
   if (pathname === '/api/auth/session') {
     record(req, pathname, query, body)
     const enabled = scenario.startsWith('auth-')
@@ -237,15 +172,6 @@ const server = http.createServer(async (req, res) => {
   if (scenario === 'auth-expired' && pathname.startsWith('/api/')) {
     record(req, pathname, query, body)
     return send(res, 401, { ok: false, reason: 'Sign in again' })
-  }
-
-  // GitHub App manifest hand-off stand-in: accepts any content type (the
-  // real browser flow submits application/x-www-form-urlencoded), skips the
-  // action guard entirely, records the request and redirects to /onboarding.
-  if (req.method === 'POST' && pathname === '/__manifest') {
-    record(req, pathname, query, body)
-    res.writeHead(303, { location: '/onboarding' })
-    return res.end()
   }
 
   // GitHub OAuth callback stand-in: always succeeds and sets the setup
@@ -267,14 +193,12 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'GET') {
     record(req, pathname, query, body)
-    let fixture = base === 'settings' && savedSettings ? savedSettings
-      : base === 'board' ? (savedBoard ??= sampleBoard())
+    const fixture = base === 'settings' && savedSettings ? savedSettings
       : base === 'runtime' && savedRuntime ? savedRuntime
       : base === 'repositories-steward' && savedSteward ? savedSteward
       : base === 'repositories' && savedRepositoryView?.repositories.some(row => String(row.id) === query.repo_id) ? savedRepositoryView
         : resolveGetFixture(base, query)
     if (fixture === undefined) return send(res, 404, { ok: false, reason: 'missing' })
-    if (base === 'runtime' && codingAccounts && fixture.ok !== false) fixture = { ...fixture, coding_accounts: codingAccounts }
     return send(res, 200, withToken(fixture))
   }
 
@@ -284,9 +208,6 @@ const server = http.createServer(async (req, res) => {
       && req.headers.origin === ORIGIN
       && req.headers['sec-fetch-site'] === 'same-origin'
     if (!guarded) return send(res, 403, { ok: false, reason: 'Action rejected by mock' })
-    const answered = pathname.match(/^\/api\/works\/([^/]+)\/answer$/)
-    if (answered) return answerWork(answered[1], body) ? send(res, 200, { ok: true })
-      : send(res, 409, { ok: false, reason: 'This question changed or was already answered.' })
     const fixture = resolvePostFixture(base, query)
     if (['repositories-merge-policy', 'repositories-review-scope'].includes(base) && fixture === undefined) {
       savedRepositoryView ??= resolveGetFixture('repositories', { repo_id: String(body.repo_id) })

@@ -3,3 +3,4 @@ kind = "deployer"
 model = "codex"
 needs = ["iphone"]
 alone = true
+memory = 14
