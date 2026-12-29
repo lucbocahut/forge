@@ -3,26 +3,26 @@
 Forge turns GitHub issues into pull requests, with independent code review and
 security audit before merge.
 
-**Forge is being rebuilt, and there is nothing to install from `main` right now.**
-New, small parts are added step by step, and old code is removed as they replace it.
-A new installer will follow ([#54](https://github.com/lucbocahut/forge/issues/54)).
+**Forge is being rebuilt and cannot be installed yet.** The parts below work on their
+own and are tested, but they are not joined together: Forge does no real work from
+`main` today. The installation is being made ([#54](https://github.com/lucbocahut/forge/issues/54)).
 
-The complete previous version, with its installer, command line client and
-documentation, is on the [`old-forge`](https://github.com/lucbocahut/forge/tree/old-forge)
-branch. It is no longer developed.
+The previous version, with its installer, command line client and documentation, is
+on the [`old-forge`](https://github.com/lucbocahut/forge/tree/old-forge) branch.
+It is no longer developed.
 
 ## What is here
 
-| Directory | What it is |
+| Directory | What it does |
 | --- | --- |
-| `forge/engine`, `forge/agents`, `forge/box`, `forge/github`, `forge/machines` | The new Forge, not yet joined together: what happens next, who does it, the locked room it happens in, GitHub, and room on each machine |
-| `forge/web` | The new screens, for the person at this computer |
-| `simulation/` | A made-up world in which the new parts are tried out |
-| `forge/`, everything else | The old server, which leaves piece by piece. It cannot be installed from here |
-| `forge_client/` | One file of shared checks that the old server still uses |
-| `ui/` | What is left of the old web app (Nuxt): sign-in and repository settings. |
-| `deploy/` | The old worker image and its isolation policies |
-| `docs/` | [Documentation](docs/README.md) of the old code that is still here |
+| `forge/engine` | Decides what happens next ([more](docs/engine.md)) |
+| `forge/agents` | Describes the agents and builds the images they work in |
+| `forge/box` | Runs one agent in a locked container ([what protects it](forge/box/PROTECTIONS.md)) |
+| `forge/github` | Sees what happens on GitHub and does there what the engine decided ([more](docs/github.md)) |
+| `forge/mac` | Reads what a Mac build says about a commit ([more](docs/mac.md)) |
+| `forge/machines` | Knows the room on each machine and who can start where |
+| `forge/web` | The screens, for the person at this computer |
+| `simulation/` | A made-up world in which the engine is tried out |
 | `tests/` | Tests of everything above |
 
 Open issues say what is being built.
@@ -43,13 +43,7 @@ The Python code uses only the standard library:
 
 ```sh
 python3 tools/run_tests.py             # everything, side by side
-python3 -m unittest tests.test_store_db  # one file
-```
-
-The web app has unit tests and browser tests; see [`ui/README.md`](ui/README.md):
-
-```sh
-cd ui && npm ci && npm test && npm run test:e2e
+python3 -m unittest tests.test_engine  # one file
 ```
 
 All tests use made-up data and change nothing on GitHub. GitHub runs them on every
