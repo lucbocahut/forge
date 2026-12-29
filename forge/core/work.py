@@ -938,8 +938,9 @@ def cancel_unsent(db, *, now):
 
 
 def unsettled(db):
-    """Whether something may have reached GitHub and no answer is saved yet."""
-    return db.execute("SELECT 1 FROM effects WHERE status IN ('sent','uncertain') UNION ALL SELECT 1 FROM publication_intents "
+    """Whether something may have reached GitHub and no answer is saved yet. A parent issue is looked for by the planner,
+    also after a restart, so nothing waits for that."""
+    return db.execute("SELECT 1 FROM effects WHERE status='sent' OR status='uncertain' AND kind!='issue' UNION ALL SELECT 1 FROM publication_intents "
                       f"WHERE status IN ('working','uncertain') OR status='pending' AND {_BEGUN} LIMIT 1").fetchone() is not None
 
 

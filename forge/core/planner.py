@@ -171,6 +171,19 @@ def _groups(db, repository_id):
                 "WHERE w.repository_id=? AND e.key='group:' || w.id", (repository_id,))}
 
 
+def in_group(db, repository_id, number):
+    """Whether this issue is in a planned group. Then only `ready` on the group starts it."""
+    groups = _groups(db, repository_id)
+    return any(number in {i.number for i in w.issues} and (len(w.issues) > 1 or w.id in groups and groups[w.id].sent_at)
+               for w in _open_works(db, repository_id) if _loose(w))
+
+
+def shows(db, work, number, title, body):
+    """Whether a group's Work already has the text that its parent issue shows a person now."""
+    group = _groups(db, work.repository_id).get(work.id)
+    return not group or group.number != number or (title, _done_when(body)) == (work.goal, work.done_when)
+
+
 def created(db, work_id, number, *, now):
     """GitHub shows the parent issue that Forge created for this Work."""
     db.execute("UPDATE effects SET status='confirmed',remote_id=?,updated_at=? WHERE key=? AND status IN ('sent','uncertain')",

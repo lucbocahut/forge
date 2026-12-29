@@ -13,7 +13,7 @@ from ..factory.provider_logins import check_logins
 from ..factory.publisher_runtime import SigningCapabilities
 from ..factory.source_preparation import SourcePreparation
 from ..settings import Settings, digest
-from . import recovery, work as works
+from . import planning, recovery, work as works
 from .containers import Containers
 from .engine import UNCLEAR, Engine
 from .github_effects import GitHubEffects
@@ -57,7 +57,7 @@ class Supervisor:
                                     signing_capability=SigningCapabilities(self.store, github), reliability=config['reliability'])
             self.engine = Engine(
                 self.store, github, containers, effects, after=recovery.after, config=lambda: load(self.root),
-                providers=self._entries, generation=digest([source_revision(), config['image']]), clock=self.clock)
+                providers=self._entries, generation=digest([source_revision(), config['image']]), plan=planning.step, clock=self.clock)
             self.built_from, self.healthy = built_from, False
             self._mode('paused')  # What was healthy with other settings or another image proves nothing.
             self.engine.renew()
