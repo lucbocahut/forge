@@ -81,6 +81,15 @@ class Project(Reading, Writing):
             self.look_around(0)
             self.source.give(path, self.main, **commits)
 
+    def fetch(self, now, *commits):
+        """Have these commits here -> when GitHub may be asked again, or None"""
+        def bring():
+            try:
+                self.source.need(self.main, *commits)
+            except Bad as bad:
+                raise Away(str(bad)) from None
+        return self.guarded(now, bring)
+
     # ---- the work
 
     def read(self, now):

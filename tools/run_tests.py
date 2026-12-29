@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Seconds on GitHub, for files that take much longer than their size suggests.
 # Only used to share the work evenly; a wrong number costs a little time.
-SLOW = {'test_github': 95, 'test_engine': 80, 'test_box': 55}
+SLOW = {'test_service': 90, 'test_github': 95, 'test_engine': 80, 'test_box': 55}
 SLICE = 25  # Seconds. A longer file is shared by several processes.
 
 

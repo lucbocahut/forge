@@ -1,0 +1,105 @@
+"""The settings, the copies, and what an agent is told."""
+import json
+from pathlib import Path
+import re
+import shutil
+import tempfile
+import unittest
+
+from forge.engine import Engine, Store
+from forge.service import backup, briefs, settings
+from forge.service.__main__ import other_form, sqlite_problem
+from tests.service.world import AGENTS, REPO, write_settings
+
+
+class Settings(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.path = write_settings(self.root / 'forge')
+        self.db = Store()
+        self.addCleanup(self.db.db.close)
+
+    def furnish(self):
+        settings.furnish(self.db, settings.read(self.path), 16000, 8)
+
+    def test_all_is_off_and_repeating_changes_nothing(self):
+        self.furnish()
+        self.assertEqual([tuple(r) for r in self.db.all('SELECT name, state, tip FROM project')], [(REPO, 'off', '')])
+        self.assertEqual(self.db.setting('mode'), 'stopped')
+        dump = list(self.db.db.iterdump())
+        self.furnish()
+        self.assertEqual(dump, list(self.db.db.iterdump()))
+        self.assertEqual(Engine(self.db).step(1000), [])
+
+    def test_what_the_person_switched_stays_and_who_left_gets_no_work(self):
+        self.furnish()
+        Engine(self.db).report(1, {'kind': 'tip', 'project': REPO, 'tip': 'a' * 40, 'version': 1})
+        Engine(self.db).report(1, {'kind': 'switch', 'project': REPO, 'state': 'on'})
+        (self.root / 'forge/agents/bolt.toml').unlink()
+        self.furnish()
+        self.assertEqual(self.db.value('SELECT state FROM project'), 'on')
+        self.assertEqual(self.db.value("SELECT active FROM agent WHERE name = 'bolt'"), 0)
+        self.assertIsNone(self.db.value("SELECT 1 FROM allowed l JOIN agent a ON a.id = l.agent WHERE a.name = 'bolt'"))
+        self.path.write_text(self.path.read_text().split('[projects')[0])
+        self.furnish()
+        self.assertEqual(self.db.value('SELECT state FROM project'), 'off')
+
+    def test_what_is_wrong_is_refused(self):
+        good = self.path.read_text()
+        for text in (good + 'colour = "red"\n', good.replace('people = ["Owner"]\n', ''), good.replace('test = "sh test.sh"\n', ''), good.replace('memory = 1\n', 'memory = "1"\n'), good + 'ship = "script"\n',
+                     good + 'ship = "script"\nrelease = "deploy.sh"\nlive = "live.sh"\n', good + 'lock = "../x"\npackages = "x"\ninstall = "x"\n', good + 'lock = "x"\n', good + 'agents = ["nobody"]\n',
+                     good.replace(REPO, 'thing'), good.replace('root = "/', 'root = "'), good + '[github]\napp = 1\n', good + '[screens]\naddress = "forge.example.net"\n', good + '='):
+            self.path.write_text(text)
+            with self.assertRaises(settings.Refused, msg=text[-80:]):
+                settings.read(self.path)
+
+    def test_the_example_can_be_read(self):
+        folder, here = self.root / 'example', Path(settings.__file__).parents[2]
+        shutil.copytree(here / 'forge/agents/examples', folder / 'agents')
+        text = (here / 'install/forge.toml').read_text()
+        for full in (text, re.sub(r'(?m)^# (?=\[|\w+ = )', '', text)):
+            (folder / 'forge.toml').write_text(full)
+            s = settings.read(folder / 'forge.toml')
+            settings.furnish(self.db, s, 32000, 8)
+        self.assertEqual(list(s.projects), ['owner/name'])
+        self.assertEqual(self.db.value("SELECT count(*) FROM agent WHERE role = 'manager'"), 1)
+
+    def test_a_copy_comes_back_without_any_sign_in(self):
+        s = settings.read(self.path)
+        s.root.mkdir()
+        db = Store(str(s.root / 'engine.sqlite'))
+        self.addCleanup(db.db.close)
+        settings.furnish(db, s, 16000, 8)
+        db.set('mode', 'running')
+        session = s.root / 'runner/sessions/abc/kept'
+        session.mkdir(parents=True), (session / 'changes').write_text('work'), (session.parent / 'secrets').write_text('invented')
+        (s.root / 'logins').mkdir(), (s.root / 'logins/login.json').write_text('invented')
+        copy = backup.make(s, self.path, self.root / 'copies')
+        self.assertNotIn('invented', ''.join(p.read_text(errors='replace') for p in copy.rglob('*') if p.is_file()))
+        db.set('mode', 'changed'), db.db.close()
+        backup.back(s, copy)
+        again = Store(str(s.root / 'engine.sqlite'))
+        self.addCleanup(again.db.close)
+        self.assertEqual((again.setting('mode'), (session / 'changes').read_text(), (s.root / 'logins/login.json').read_text()), ('stopped', 'work', 'invented'))
+        self.assertEqual(other_form(s.root), [])
+        again.db.execute('CREATE TABLE another (id INTEGER)')
+        self.assertEqual(len(other_form(s.root)), 1)
+
+    def test_only_a_repaired_sqlite(self):
+        for version, package, good in (((3, 51, 3), '', True), ((3, 45, 1), '3.45.1-1ubuntu2.8', False), ((3, 45, 1), '3.45.1-1ubuntu2.13', True), ((3, 45, 1), '3.45.1-1ubuntu2.15', True),
+                                       ((3, 45, 1), '3.45.1-1', False), ((3, 50, 4), '', False), ((3, 50, 7), '', True), ((3, 44, 6), '', True), ((3, 46, 0), '', False)):
+            self.assertEqual(sqlite_problem(version, package) is None, good, (version, package))
+
+
+class Told(unittest.TestCase):
+    def test_every_example_answer_is_what_the_engine_reads(self):
+        folder = Path(settings.__file__).parents[1] / 'agents/examples/answers'
+        for task, kind in briefs.KIND.items():
+            answer = json.loads((folder / f'{kind}.json').read_text())
+            self.assertEqual(briefs.form({'task': task}, answer), answer['result'])
+            with self.assertRaises(ValueError):
+                briefs.form({'task': task}, {**answer, 'result': {}})
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -24,11 +24,19 @@
 **Changed**
 - The AppArmor profile is a copy named `forge-box` that also lets the container program's own profile (`runc`, `crun`) send signals. Found in a real test: on Ubuntu 24.04 the old profile blocks every request to stop, so a worker could only be torn down, never asked to finish. Docker's own profile allows the same. It must be loaded on the server before the runner is used there.
 
+**Judged once more, before the first real run**
+- *The check that the model program's own sandbox works.* It is back, in another form. The old runner tried Codex before each session, and Claude only at installation, with a real request. Now `forge/service/sandbox.py` tries both without a model: a command inside the real sandbox, in a container as closed off as an agent's, looks for invented secrets and tries to change the report. First it must succeed without the sandbox, so that the proof means something. It is made for each image when Forge starts and every 6 hours; until it passes, no agent with that image starts. It takes 1 to 2 seconds. Not before each session: what it depends on is the image and the machine. If somebody unloads the profile in between, containers do not start at all.
+- *Claude with an API key through a proxy on the host,* which kept the key out of the container. Not carried over, so API keys are refused: Forge takes only sign-ins it can renew. **Gap:** the access key of a sign-in is in the container for as long as the session runs, also with the old runner. The program's sandbox hides it from the commands of an agent. If that sandbox fails, somebody could use the subscription for at most some hours, from anywhere, but could not renew it, sign in elsewhere or reach GitHub with it.
+- *Shortening a login.* `forge/service/logins.py` does it: an agent gets no code to renew. Only one place renews, one at a time, in a container of its own without any project's code.
+
 **Not carried over**
 - *Private packages straight from Git.* The old runner offered allowed repositories to package managers. Without it such an install fails. That is less work done, not less protection.
-- *Claude with an API key through a proxy on the host,* which kept the key out of the container. The gateway still has it; the runner does not switch it on. Until it does, use a sign-in, not an API key.
-- *Shortening a login to one that ends soon* happens before the runner, in the function that gives it the login. **That function must do it**, or a worker gets a login that can renew itself.
-- *The check that the model program's own sandbox works,* before each session. It needs the real programs in the image.
+
+**The program itself**
+- Forge's account may use Docker, and whoever may use Docker is as good as root on that machine. It was so before. So nothing else of value belongs on that machine.
+- Releases are done by programs of the owner outside the project, under an account that sees no sign-in.
+- The screens listen on 127.0.0.1 and know only devices that were signed in with a link made on the server. Before, the private network's own names were trusted.
+- Backups hold no sign-in.
 
 **Known limits**
 - When the tests run without a model, they run as the same user as the program that watches them, so code under test could change its own report. It could also simply pass. A report must still match how the container ended.
