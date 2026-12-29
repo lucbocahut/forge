@@ -131,7 +131,12 @@ class Runner:
     def receive(self, c):
         """The package in, complete and frozen in one move."""
         given = self.prepare(c)
-        settings, new = given['settings'], self.sessions / ('.new-' + self.folder(c['fence']).name)
+        settings, booked = given['settings'], c.get('limits') or {}
+        if booked:                                             # the memory is what the engine booked; the others are the most it may have
+            own = settings['limits']
+            settings = {**settings, 'limits': {**own, 'memory_mb': booked['memory_mb'], 'processor': min(own['processor'], booked['processors']),
+                                               'processes': min(own['processes'], booked['processes'])}}
+        new = self.sessions / ('.new-' + self.folder(c['fence']).name)
         shutil.rmtree(new, ignore_errors=True)
         folder = new / 'input'
         folder.mkdir(mode=0o700, parents=True)

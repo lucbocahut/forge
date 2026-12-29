@@ -6,7 +6,7 @@ One session of one agent. Only these two packages cross; there is no shared fold
 - the code at one exact commit, as a Git bundle with nothing else in it (none for an agent that reads no code)
 - `assignment.json`: session number (`fence`), what to do, instructions, facts (the job and its issues), the form of the answer, the time it ends
 - start settings: `image` (by its exact number), `program` (`claude`, `codex` or none), `model`, `network` (`packages` or `none`), `code` (`write`, `read` or `none`)
-- limits: `memory_mb` (everything together, also the two helpers and the work folder), `processor`, `processes`, `disk_mb`, `minutes`
+- limits: `memory_mb` (everything together, also the two helpers and the work folder), `processor`, `processes`, `disk_mb`, `minutes`. When the engine sends limits, its memory counts, and for processors and processes the smaller number
 - the login for its own model, handed over last
 - where there are any: the project's ready packages, as one read-only file
 

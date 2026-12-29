@@ -24,13 +24,13 @@ class Together(unittest.TestCase):
         self.addCleanup(self.db.db.close)
         with self.db.together():
             self.db.set('mode', 'running')
-            server = self.db.add('machine', name='server', kind='server', memory_mb=16000)
+            server = self.db.add('machine', name='server', size_mb=16000, processors=8)
             for name in ('claude', 'codex'):
                 self.db.add('model', name=name)
             project = self.db.add('project', name='atlas', rank=1, state='on', ship='merge', tip=self.commit, live=self.commit, synced_at=time.time())
-            self.db.add('agent', name='manager', role='manager', model='claude', machine=server, memory_mb=768, manages=project)
+            self.db.add('agent', name='manager', role='manager', model='claude', machine=server, memory_mb=640, manages=project)
             for name, role, model in (('juno', 'builder', 'claude'), ('bolt', 'builder', 'codex'), ('rune', 'code', 'codex'), ('iris', 'code', 'claude'), ('tests', 'test', None)):
-                self.db.add('allowed', project=project, agent=self.db.add('agent', name=name, role=role, model=model, machine=server, memory_mb=768))
+                self.db.add('allowed', project=project, agent=self.db.add('agent', name=name, role=role, model=model, machine=server, memory_mb=640))
         self.engine = Engine(self.db)
 
     def prepare(self, c):
@@ -80,6 +80,8 @@ class Together(unittest.TestCase):
         self.assertEqual(self.docker.starts, sorted(set(self.docker.starts), key=self.docker.starts.index))
         spent = {tuple(r) for r in self.db.all("SELECT tokens_in, tokens_cached, tokens_out FROM session WHERE about != 'test'")}
         self.assertEqual(spent, {(30, 20, 5)})
+        given = [s.settings['limits'] for s in self.world.runner.all()]
+        self.assertEqual({(x['memory_mb'], x['processor'], x['processes']) for x in given}, {(640, 1, 64)})      # the memory the engine booked, not what the agent file said
 
     def test_the_part_for_github_can_read_what_the_runner_kept(self):
         w = self.world
