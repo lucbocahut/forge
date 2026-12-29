@@ -12,7 +12,6 @@ final class Phone: XCTestCase {
 
     let given = ProcessInfo.processInfo.environment
     var app: XCUIApplication!, scale = 1.0, dark = false, large = false, screen = CGSize.zero
-    let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 
     override func setUp() { continueAfterFailure = true }
 
@@ -106,12 +105,11 @@ final class Phone: XCTestCase {
         if app.state != .runningForeground { throw Wrong(why: "The app is not in front (it closed, crashed or opened another one). Start it again.") }
     }
 
-    /// A place in the picture. Taps stay on the app, or on a question of the system above it.
+    /// A place in the picture. (The system itself is never asked: in an account without a screen that takes a minute.)
     func point(_ x: Double?, _ y: Double?) throws -> XCUICoordinate {
         try inFront()
         guard let x, let y, x.isFinite, y.isFinite, x >= 0, y >= 0, x / scale < screen.width, y / scale < screen.height else { throw Wrong(why: "This place is not on the screen.") }
-        let top = springboard.alerts.firstMatch.exists ? springboard : app!
-        return top.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x / scale, dy: y / scale))
+        return app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x / scale, dy: y / scale))
     }
 
     // ---- what is on the screen
@@ -126,7 +124,6 @@ final class Phone: XCTestCase {
         let picture = UIGraphicsImageRenderer(size: size, format: form).jpegData(withCompressionQuality: 0.8) { _ in shot.draw(in: CGRect(origin: .zero, size: size)) }
         var things: [[String: Any]] = []
         let front = app.state == .runningForeground
-        if springboard.alerts.firstMatch.exists, let tree = try? springboard.alerts.firstMatch.snapshot() { list(tree, &things) }
         if front, let tree = try? app.snapshot() { list(tree, &things) }
         return ["picture": picture.base64EncodedString(), "width": size.width, "height": size.height, "things": things, "front": front, "dark": dark, "large_text": large]
     }
