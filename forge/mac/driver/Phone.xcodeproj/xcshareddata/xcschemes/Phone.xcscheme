@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Scheme version = "1.7">
+   <BuildAction><BuildActionEntries><BuildActionEntry buildForTesting = "YES"><BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "F00000000000000000000004" BuildableName = "Phone.xctest" BlueprintName = "Phone" ReferencedContainer = "container:Phone.xcodeproj"/></BuildActionEntry></BuildActionEntries></BuildAction>
+   <TestAction buildConfiguration = "Debug" selectedDebuggerIdentifier = "" selectedLauncherIdentifier = "Xcode.IDEFoundation.Launcher.PosixSpawn"><Testables><TestableReference skipped = "NO" parallelizable = "NO"><BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "F00000000000000000000004" BuildableName = "Phone.xctest" BlueprintName = "Phone" ReferencedContainer = "container:Phone.xcodeproj"/></TestableReference></Testables></TestAction>
+</Scheme>

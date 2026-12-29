@@ -9,6 +9,7 @@ One session of one agent. Only these two packages cross; there is no shared fold
 - limits: `memory_mb` (everything together, also the two helpers and the work folder), `processor`, `processes`, `disk_mb`, `minutes`. When the engine sends limits, its memory counts, and for processors and processes the smaller number
 - the login for its own model, handed over last
 - where there are any: the project's ready packages, as one read-only file
+- `phone`, only for the iPhone tester: a folder with a socket that its gateway passes the named actions on to ([more](../../docs/phone.md))
 
 **Out**
 - a report: how it ended and its answer, `{"outcome": "done", "result": {...}}` or why not

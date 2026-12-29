@@ -176,7 +176,7 @@ class Runner:
         folder.mkdir(mode=0o700, parents=True)
         base = c.get('head') or c.get('tip')
         task = {'fence': c['fence'], 'task': c['task'], 'about': c.get('about', ''), 'program': settings.get('program'), 'model': settings.get('model'),
-                'code': settings['code'], 'base': base, 'merge': c['tip'] if c.get('about') == 'test' and c.get('head') and c.get('tip') else None,
+                'code': settings['code'], 'phone': bool(settings.get('phone')), 'base': base, 'merge': c['tip'] if c.get('about') == 'test' and c.get('head') and c.get('tip') else None,
                 'deadline': self.clock() + 60 * settings['limits']['minutes'], 'grace': GRACE, 'environment': {**self.place.declared(settings['image']), **self.place.environment(settings)},
                 **{k: given.get(k) for k in ('instructions', 'facts', 'schema', 'test')}}
         problem = None

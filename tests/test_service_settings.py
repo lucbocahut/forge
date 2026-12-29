@@ -64,6 +64,24 @@ class Settings(unittest.TestCase):
         self.assertEqual(list(s.projects), ['owner/name'])
         self.assertEqual(self.db.value("SELECT count(*) FROM agent WHERE role = 'manager'"), 1)
 
+    def test_an_iphone_inspector_only_where_there_is_a_mac_build(self):
+        (self.path.parent / 'agents').mkdir(exist_ok=True)
+        (self.path.parent / 'agents/pixel.toml').write_text('name = "pixel"\nkind = "inspector"\nlooks_at = "simulator"\nmodel = "codex"\n')
+        text = self.path.read_text()
+        for mac in ('', 'mac = 3\n'):
+            self.path.write_text(re.sub(r'(?m)^(people = .*)$', lambda m: m[1] + '\n' + mac, text))
+            settings.furnish(self.db, settings.read(self.path), 32000, 8)
+            for p in self.db.all('SELECT * FROM project'):
+                self.assertEqual('simulator' in json.loads(p['checks_when']), bool(mac))
+            self.assertEqual(bool(self.db.value("SELECT 1 FROM allowed l JOIN agent a ON a.id = l.agent WHERE a.name = 'pixel'")), bool(mac))
+        old = self.path.parent / 'agents/pixel.toml'
+        old.write_text(old.read_text() + 'needs = ["iphone"]\n')                                  # from before there was a phone
+        settings.furnish(self.db, settings.read(self.path), 32000, 8)
+        self.assertFalse(self.db.value("SELECT 1 FROM allowed l JOIN agent a ON a.id = l.agent WHERE a.name = 'pixel'") or 'simulator' in self.db.value('SELECT checks_when FROM project'))
+        self.path.write_text(re.sub(r'(?m)^(people = .*)$', r'\1\nchecks = ["simulator"]', text))
+        with self.assertRaisesRegex(settings.Refused, 'needs mac'):
+            settings.read(self.path)
+
     def test_a_copy_comes_back_without_any_sign_in(self):
         s = settings.read(self.path)
         s.root.mkdir()

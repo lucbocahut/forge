@@ -13,7 +13,7 @@ answer = look(project, now, head, base, since, runner)    # project: a forge.git
 | State | Means | Also has |
 |---|---|---|
 | `waiting` | Look again later | |
-| `passed` | Built and tested, this commit, on that Mac | |
+| `passed` | Built and tested, this commit, on that Mac. It counts from the moment the step "Let Forge look" begins | `looking`: the build still holds its simulator; `stepped` |
 | `failed` | Something for the builder | `finding` (words), `findings` (file, line, problem), `sure` |
 | `machine` | Nobody's mistake in the code, as far as can be seen | `what`, `why`, `again`, `sure`, `seen` |
 

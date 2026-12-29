@@ -458,15 +458,15 @@ class Engine(Reports):
             if 'mac' not in json.loads(p['checks']) or self.db.value("SELECT 1 FROM effect WHERE project = ? AND kind IN ('merge', 'update') AND state = 'open'", p['id']):
                 continue
             able = [w for w in self.works(p, 'inspection') if not w['held'] and w['built_on'] != p['tip'] and not self.open_session(w['id'])
-                    and not set(self.left(p, w)) - {'mac'} and not self.refused_lately(w, p, 'update')]
+                    and not set(self.left(p, w)) - {'mac', 'simulator'} and not self.refused_lately(w, p, 'update')]
             able.sort(key=lambda w: (-w['urgent'], w['rank'], w['id']))
             for w in able[:1] if able and (able[0]['urgent'] or not self.in_line(p)) else ():
                 n = self.db.value("SELECT count(*) FROM effect WHERE work = ? AND kind = 'update'", w['id'])
                 self.db.add('effect', key=f'update:{w["id"]}:{n}', project=p['id'], work=w['id'], kind='update', data={'head': w['head'], 'tip': p['tip']}, made_at=self.t)
 
     def left(self, p, w):
-        """The checks that this commit still needs, the longest last."""
-        names = sorted(json.loads(w['checks']), key=lambda n: n == 'mac')
+        """The checks that this commit still needs, the longest last. The iPhone tester uses the app that the Mac build made."""
+        names = sorted(json.loads(w['checks']), key=lambda n: (n == 'simulator', n == 'mac'))
         return [n for n in names if n == 'test' and self.trials(p['id'], w['head'], p['tip']) != 'passed'
                 or n != 'test' and not self.db.value('SELECT 1 FROM verdict WHERE work = ? AND head = ? AND name = ?', w['id'], w['head'], n)]
 
@@ -586,7 +586,7 @@ class Engine(Reports):
                     continue
                 failed = {r['agent'] for r in self.check_failures(w)}
                 left = self.left(p, w)
-                if not left or left == ['mac'] and w['built_on'] != p['tip']:
+                if not left or not set(left) - {'mac', 'simulator'} and w['built_on'] != p['tip'] and 'mac' in json.loads(w['checks']):
                     continue                       # `updates` brings it up to date when it is next
                 if left[0] == 'test':
                     if self.trials(p['id'], w['head'], p['tip']) == 'failed':

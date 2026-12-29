@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import runpy
 from tempfile import TemporaryDirectory
+import tomllib
 from types import SimpleNamespace
 import unittest
 
@@ -42,6 +43,22 @@ class ProgramTests(unittest.TestCase):
         self.assertTrue(policy['sandbox']['enabled'] and policy['sandbox']['failIfUnavailable'] and not policy['sandbox']['allowUnsandboxedCommands'])
         self.assertIn('/work/home', policy['sandbox']['filesystem']['denyRead'])
         self.assertIn('"/work/home" = "deny"', (INSIDE / 'codex-policy.toml').read_text())
+
+    def test_only_a_session_with_a_phone_gets_its_tools_and_only_those_the_policy_names(self):
+        policy = tomllib.loads((INSIDE / 'codex-policy.toml').read_text())['mcp_servers']
+        allowed = json.loads((INSIDE / 'claude-policy.json').read_text())['allowedMcpServers']
+        for name, program, _ in self.each():
+            for phone in (True, False):
+                job = self.job(name, phone=phone)
+                argv = program['command'](job, {}, None)[0]
+                if name == 'claude':
+                    servers = json.loads(argv[argv.index('--mcp-config') + 1])['mcpServers']
+                    self.assertEqual([{'serverCommand': [s['command'], *s['args']]} for s in servers.values()], allowed if phone else [])
+                    self.assertEqual('mcp__phone' in argv[argv.index('--allowedTools') + 1], phone)
+                else:
+                    config = tomllib.loads((job.home / '.codex/config.toml').read_text())
+                    self.assertEqual({n: {'identity': {'command': s['command']}} for n, s in config.get('mcp_servers', {}).items()}, policy if phone else {})
+                    self.assertEqual('mcp__phone__' in config['developer_instructions'], phone)
 
     def test_an_inspector_has_no_tool_to_change_files(self):
         program = runpy.run_path(str(INSIDE / 'claude.py'))

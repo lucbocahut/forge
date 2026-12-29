@@ -14,9 +14,10 @@ REPO = re.compile(r'[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9._-]{0,9
 PLACE = re.compile(r'(?!\.)[A-Za-z0-9._-]+(/(?!\.)[A-Za-z0-9._-]+)*')
 MAC = 'mac'                       # the name of the machine on which GitHub builds iPhone apps
 SHIPS = ('merge', 'script')
-CHECKS = ('code', 'tryout', 'privacy', 'security')      # besides the tests; `simulator` waits for the Mac check
+CHECKS = ('code', 'tryout', 'privacy', 'security', 'simulator')      # besides the tests
 WHEN = {'security': ['**/auth*', '**/login*', '**/*secret*', '.github/**', '**/Dockerfile*', '**/*lock*', '**/migrations/**'],
-        'privacy': ['**/*user*', '**/*contact*', '**/*export*', '**/analytics*', '**/migrations/**']}
+        'privacy': ['**/*user*', '**/*contact*', '**/*export*', '**/analytics*', '**/migrations/**'],
+        'simulator': ['**/*.swift', '**/*.storyboard', '**/*.xib', '**/*.xcassets/**', '**/*.strings', '**/*.xcstrings']}      # only where there is a Mac build
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,7 @@ class Settings:
     me: str = 'forge[bot]'
     screens: int | None = 8790
     address: str = ''                 # where a person reaches the screens, such as https://forge.example.ts.net
+    phones: int = 8792                # where the simulators of the Mac connect, on 127.0.0.1
     ship_as: tuple = ()               # put in front of every release program, such as sudo -n -u forge-release --
     profile: str = 'forge-box'        # the name of the protection profile
     filter: str | None = None         # the file with the system calls an agent may use
@@ -106,6 +108,8 @@ def project(repo, table, crew):
         if getattr(p, name) and not Path(getattr(p, name)).is_absolute():
             raise Refused(f'{repo}: {name} must be the full path of a program on this machine, never one inside the project.')
     files.number(repo, 'memory', p.memory, 1, 64)
+    if 'simulator' in p.checks and not p.mac:
+        raise Refused(f'{repo}: the simulator check uses the app of the Mac build, so it needs mac.')
     if p.mac < 0:
         raise Refused(f'{repo}: mac must be the number of a runner on GitHub.')
     return p
@@ -117,12 +121,13 @@ def read(path):
         data = tomllib.loads(path.read_text())
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise Refused(f'{path.name} cannot be read ({error}).') from None
-    top = take(path.name, data, root=str, agents=str, machine=dict, github=dict, logins=dict, screens=dict, release=dict, projects=dict)
+    top = take(path.name, data, root=str, agents=str, machine=dict, github=dict, logins=dict, screens=dict, phone=dict, release=dict, projects=dict)
     if top.get('machine', {}).get('name') == MAC:
         raise Refused('machine: "mac" is the name of the Mac that GitHub builds on.')
     machine = take('machine', top.get('machine', {}), name=str, keep=int, tests=int, minutes_a_day=float, profile=str, filter=str)
     github = take('github', top.get('github', {}), app=int, key=str, me=str)
     screens = take('screens', top.get('screens', {}), port=int, address=str)
+    phone = take('phone', top.get('phone', {}), port=int)
     release = take('release', top.get('release', {}), **{'as': list})
     logins = take('logins', top.get('logins', {}), claude=str, codex=str)
     folder = path.parent / top.get('agents', 'agents')
@@ -146,7 +151,12 @@ def read(path):
         machine=machine.get('name', 'server'), keep=files.number('machine', 'keep', machine.get('keep', 4), 1, 1024), tests=files.number('machine', 'tests', machine.get('tests', 2), 1, 16),
         minutes=machine.get('minutes_a_day'), profile=machine.get('profile', 'forge-box'), filter=machine.get('filter'), logins={k: Path(v) for k, v in logins.items()},
         app=github.get('app'), key=Path(github['key']) if 'key' in github else None, me=github.get('me', 'forge[bot]'),
-        screens=files.number('screens', 'port', screens['port'], 1024, 65535) if 'port' in screens else 8790, address=address, ship_as=release.get('as', ()))
+        screens=files.number('screens', 'port', screens['port'], 1024, 65535) if 'port' in screens else 8790, address=address, phones=files.number('phone', 'port', phone.get('port', 8792), 1024, 65535), ship_as=release.get('as', ()))
+
+
+def on_a_phone(settings, a):
+    """An iPhone inspector that can work: with a Mac build whose simulator it uses. A file from before that, with needs = ["iphone"], stays set aside."""
+    return a.looks_at == 'simulator' and 'iphone' not in a.needs and any(p.mac for p in settings.projects.values())
 
 
 def furnish(db, settings, size_mb, processors):
@@ -167,7 +177,7 @@ def furnish(db, settings, size_mb, processors):
         mac = db.value('SELECT id FROM machine WHERE name = ?', MAC)      # only GitHub starts something there; the engine must know that it does one thing at a time
         for rank, p in enumerate(s.projects.values(), 1):
             row = dict(ship=p.ship, checks=json.dumps(['test', *p.checks, *(['mac'] if p.mac else [])]),
-                       checks_when=json.dumps({k: v for k, v in WHEN.items() if any(a.looks_at == k for a in s.crew.values())}))
+                       checks_when=json.dumps({k: v for k, v in WHEN.items() if any(a.looks_at == k and (not p.agents or a.name in p.agents) for a in s.crew.values()) and (k != 'simulator' or p.mac and any(on_a_phone(s, a) for a in s.crew.values()))}))
             if db.value('SELECT 1 FROM project WHERE name = ?', p.repo):
                 db.write('UPDATE project SET ship = ?, checks = ?, checks_when = ? WHERE name = ?', *row.values(), p.repo)
             else:
@@ -179,7 +189,7 @@ def furnish(db, settings, size_mb, processors):
         for a in s.crew.values():
             if a.kind == 'manager':                    # one file, one manager for each project
                 people += [(f'Manager of {p.repo}', 'manager', a.program, a.memory, a.needs, p.repo) for p in s.projects.values()]
-            elif a.kind != 'deployer' and a.looks_at != 'simulator':
+            elif a.kind != 'deployer' and (a.looks_at != 'simulator' or on_a_phone(s, a)):
                 people.append((a.name, a.looks_at or a.kind, a.program, a.memory, a.needs, None))
         people += [(f'tests {n}', 'test', None, max((p.memory for p in s.projects.values()), default=4), (), None) for n in range(1, s.tests + 1)]
         if any(p.mac for p in s.projects.values()):
@@ -197,5 +207,5 @@ def furnish(db, settings, size_mb, processors):
                 db.add('agent', name=name, role=role, model=model, machine=place, memory_mb=memory * 1024, needs=list(needs), can=list(needs), manages=manages)
         db.write('DELETE FROM allowed')
         for p in s.projects.values():
-            db.write('''INSERT INTO allowed SELECT p.id, a.id FROM project p, agent a WHERE p.name = ? AND a.active AND a.role <> 'manager' AND (a.role = 'test' OR a.role = 'mac' AND ? OR a.role <> 'mac' AND ? OR a.name IN (SELECT value FROM json_each(?)))''',
-                     p.repo, bool(p.mac), not p.agents, json.dumps(p.agents))
+            db.write('''INSERT INTO allowed SELECT p.id, a.id FROM project p, agent a WHERE p.name = ? AND a.active AND a.role <> 'manager' AND (a.role = 'test' OR a.role = 'mac' AND ? OR a.role <> 'mac' AND ? OR a.name IN (SELECT value FROM json_each(?))) AND (a.role <> 'simulator' OR ?)''',
+                     p.repo, bool(p.mac), not p.agents, json.dumps(p.agents), bool(p.mac))

@@ -13,6 +13,7 @@ from . import log as logs
 
 WORKFLOW = '.github/workflows/mac.yml'
 LABEL, JOB, STEP = 'forge-mac', 'mac', 'Build and test'   # only a failure of this step can be about the code
+LOOK = 'Let Forge look'                                   # the step in which the iPhone tester uses the app, see phones.py
 ARTIFACT = 'mac-result'                                   # followed by the attempt: mac-result-1
 ANSWER = 60 * 60                                          # seconds a build may wait before a Mac takes it
 BUILD = 100 * 60                                          # longer than the limit in the workflow
@@ -89,6 +90,9 @@ def judge(now, head, run, jobs, *, since, runner, trusted, used, builds=1, log=N
     taken = job.get('runner_id') or None
     if LABEL not in job['labels'] or taken is not None and (type(runner) is not int or taken != runner):
         return machine('wrong runner')                    # any runner can be given the label, only one was set up for this
+    looking = step(job, LOOK).get('status') in ('in_progress', 'completed') and step(job, LOOK).get('conclusion') != 'skipped'
+    if looking and step(job).get('conclusion') == 'success':          # what is built and tested stays so, however the look ends
+        return answer('passed', looking=job['status'] != 'completed', stepped=True)
     if job['status'] != 'completed':
         begun = when(job.get('started_at') if taken else job.get('created_at'), when(run.get('run_started_at'), since))
         return machine('stuck' if taken else 'no answer') if now - begun > (BUILD if taken else ANSWER) else answer('waiting')
@@ -139,8 +143,8 @@ def only(run, jobs):
     return found[0] if len(found) == 1 else None
 
 
-def step(job):
-    return next((s for s in job.get('steps') or () if s['name'] == STEP), {})
+def step(job, name=STEP):
+    return next((s for s in job.get('steps') or () if s['name'] == name), {})
 
 
 def when(value, default):
