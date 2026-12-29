@@ -302,12 +302,12 @@ class Step(Case):
         self.app = self.root / 'My App.app'
         self.app.mkdir()
         (self.app / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'com.example.App'}))
-        self.ran = []
+        self.ran, self.real_run = [], self.look.run
         self.enterContext(patch.dict('os.environ', {'RUNNER_TEMP': str(self.root), 'FORGE_PORT': str(self.port), 'FORGE_SIMULATOR': '6B6CE405-0DD8-486C-B571-684C95DAE414', 'FORGE_APP': str(self.app),
                                                      'ACTIONS_ID_TOKEN_REQUEST_URL': 'https://x', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN': 'invented-token'}))
         self.enterContext(patch.object(self.look, 'run', self.run_it)), self.enterContext(patch.object(self.look, 'paper', lambda: f'build {HEAD} 1'))
 
-    def run_it(self, argv, seconds, env):
+    def run_it(self, argv, seconds, each=None, env=None):
         file = self.root / 'forge-phone.key'
         self.ran.append((argv, dict(env), file.read_text() if file.exists() else None, file.exists() and file.stat().st_mode & 0o777))
         return 0
@@ -322,6 +322,28 @@ class Step(Case):
             self.assertNotIn('invented-token', json.dumps([argv, env]))
         self.assertEqual((env['TEST_RUNNER_FORGE_APP'], argv[-1]), ('com.example.App', 'test-without-building'))
         self.assertFalse((self.root / 'forge-phone.key').exists())
+
+    def test_the_driver_can_wish_for_a_dark_screen_and_for_nothing_else(self):
+        file, asked = self.root / 'k', []
+
+        def simctl(argv, **_):
+            asked.append(argv[2:])
+            return subprocess.CompletedProcess(argv, 0, 'light\n' if len(argv) == 5 else '')              # it did not work
+        with patch.object(self.look.subprocess, 'run', simctl):
+            for wish in ('dark; ls', '', 'on'):
+                Path(f'{file}.wish').write_text(wish)
+                self.look.style('U', file, {})
+            self.assertEqual((asked, Path(f'{file}.done').exists()), ([], False))
+            Path(f'{file}.wish').write_text('dark')
+            self.look.style('U', file, {})
+        self.assertEqual((asked, Path(f'{file}.done').read_text()), ([['ui', 'U', 'appearance', 'dark'], ['ui', 'U', 'appearance']], 'light'))
+        self.assertFalse(Path(f'{file}.wish').exists())
+
+    def test_a_program_that_takes_too_long_is_ended(self):
+        done = []
+        self.assertIsNone(self.real_run(['/bin/sleep', '30'], .5, lambda: done.append(1), env={}))
+        self.assertTrue(done)
+        self.assertEqual(self.real_run(['/bin/sh', '-c', 'exit 3'], 20, lambda: None, env={}), 3)
 
     def test_it_ends_at_once_when_nobody_wants_it(self):
         self.want.clear()

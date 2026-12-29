@@ -73,10 +73,25 @@ final class Phone: XCTestCase {
             guard app.keyboards.firstMatch.exists else { throw Wrong(why: "No field is ready for typing. Tap one first.") }
             app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 60))
         case "restart": begin()
-        case "dark": dark = a.on ?? false; XCUIDevice.shared.appearance = dark ? .dark : .light; rest()
+        case "dark": try style(a.on ?? false)
         case "large_text": large = a.on ?? false; begin()
         default: throw Wrong(why: "There is no such action.")
         }
+    }
+
+    /// XCUITest's own switch does nothing in a simulator. look.py does it, and says what the simulator then reports: never claim a dark screen that is light.
+    func style(_ on: Bool) throws {
+        let file = given["FORGE_KEY_FILE"] ?? "", want = on ? "dark" : "light"
+        try? FileManager.default.removeItem(atPath: file + ".done")
+        try? want.write(toFile: file + ".wish", atomically: true, encoding: .utf8)
+        for _ in 0..<200 {
+            Thread.sleep(forTimeInterval: 0.1)
+            guard let said = try? String(contentsOfFile: file + ".done", encoding: .utf8) else { continue }
+            if said != want { break }
+            dark = on
+            return Thread.sleep(forTimeInterval: 1)                          // the app draws itself anew
+        }
+        throw Wrong(why: "Dark mode could not be switched.")
     }
 
     func begin() {

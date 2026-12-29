@@ -8,6 +8,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
@@ -42,8 +43,8 @@ def hello(port, text):
     return key
 
 
-def run(argv, seconds, **more):
-    """In a group of its own, so that all of it can be ended."""
+def run(argv, seconds, each=None, **more):
+    """In a group of its own, so that all of it can be ended. `each` is done now and then meanwhile."""
     child = subprocess.Popen(argv, start_new_session=True, stdin=subprocess.DEVNULL, **more)
 
     def end(*_):
@@ -53,13 +54,38 @@ def run(argv, seconds, **more):
             pass
     before = {s: signal.signal(s, lambda *_: (end(), sys.exit(0))) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
     try:
-        return child.wait(seconds)
-    except subprocess.TimeoutExpired:
+        end_at = time.monotonic() + seconds
+        while time.monotonic() < end_at:
+            try:
+                return child.wait(.1 if each else seconds)
+            except subprocess.TimeoutExpired:
+                each and each()
         return None
     finally:
         end()
+        child.wait()
         for s, what in before.items():
             signal.signal(s, what)
+
+
+def style(simulator, file, env):
+    """The driver wishes for a dark or a light screen: two words, nothing else. It hears what the simulator says afterwards."""
+    wish, done = Path(f'{file}.wish'), Path(f'{file}.done')
+    try:
+        want = wish.read_text()
+        wish.unlink()
+    except (OSError, ValueError):
+        return
+    if want not in ('dark', 'light'):
+        return
+    ask = ['/usr/bin/xcrun', 'simctl', 'ui', simulator, 'appearance']
+    try:
+        subprocess.run([*ask, want], env=env, timeout=15, capture_output=True)
+        said = subprocess.run(ask, env=env, timeout=5, capture_output=True, text=True).stdout.strip()
+    except subprocess.TimeoutExpired:
+        return
+    Path(f'{done}.new').write_text(said)
+    Path(f'{done}.new').replace(done)
 
 
 def main():
@@ -82,11 +108,12 @@ def main():
         with os.fdopen(os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), 'w') as stream:
             stream.write(key)
         print('Forge may use the app now.', flush=True)
-        run([*base, '-parallel-testing-enabled', 'NO', 'test-without-building'], LONGEST,
+        run([*base, '-parallel-testing-enabled', 'NO', 'test-without-building'], LONGEST, lambda: style(simulator, file, clean),
             env={**clean, 'TEST_RUNNER_FORGE_APP': bundle, 'TEST_RUNNER_FORGE_PORT': port, 'TEST_RUNNER_FORGE_KEY_FILE': str(file)})
         print('Forge is done.')
     finally:
-        file.unlink(missing_ok=True)
+        for left in (file, Path(f'{file}.wish'), Path(f'{file}.done')):
+            left.unlink(missing_ok=True)
 
 
 if __name__ == '__main__':

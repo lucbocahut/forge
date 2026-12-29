@@ -261,6 +261,10 @@ class Mac(ThreadingHTTPServer):
         self.phones, self.room = phones, threading.BoundedSemaphore(MANY)
         super().__init__(('127.0.0.1', port), answers)
 
+    def server_bind(self):                                     # without asking the network for the name of 127.0.0.1, which can take half a minute
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
     def process_request(self, request, address):
         if not self.room.acquire(blocking=False):
             return self.shutdown_request(request)
