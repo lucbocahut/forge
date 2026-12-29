@@ -16,6 +16,17 @@ Every part tells the engine's store by itself and reads there what to do. Nothin
 
 The Mac check (`forge/mac`) is connected: with `mac` set, each commit of that project is also built by GitHub on that Mac. No agent works on a Mac yet, so those that need an iPhone get no work. Nobody scans logs yet either.
 
+## Installing
+
+[Step by step](install.md), for Ubuntu 24.04. `install/install.sh` is safe to repeat. It installs Docker, loads the protection profile and the list of system calls, makes the accounts `forge` and `forge-release` and the folders below, and the service, switched off.
+
+| Place | What |
+|---|---|
+| `/etc/forge/forge.toml`, `/etc/forge/agents/` | The settings, and one file for each agent |
+| `/etc/forge-release/` | Your programs that put a project online |
+| `/opt/forge/releases/`, `/opt/forge/current` | The versions of Forge, and the one in use |
+| `/var/lib/forge/` | What Forge knows, and the sign-ins |
+
 ## Commands
 
 | Command | Does |

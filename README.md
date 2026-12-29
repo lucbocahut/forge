@@ -3,9 +3,9 @@
 Forge turns GitHub issues into pull requests, with independent code review and
 security audit before merge.
 
-**Forge is being rebuilt and cannot be installed yet.** The parts below work on their
-own and are tested, but they are not joined together: Forge does no real work from
-`main` today. The installation is being made ([#54](https://github.com/lucbocahut/forge/issues/54)).
+**Forge is being rebuilt and has done no real work from `main` yet.** The parts below are
+joined in one program that can be installed ([how](docs/install.md)). It was tested from an
+issue to a merged pull request with an invented GitHub and an invented model, and real containers.
 
 The previous version, with its installer, command line client and documentation, is
 on the [`old-forge`](https://github.com/lucbocahut/forge/tree/old-forge) branch.
@@ -21,7 +21,9 @@ It is no longer developed.
 | `forge/github` | Sees what happens on GitHub and does there what the engine decided ([more](docs/github.md)) |
 | `forge/mac` | Reads what a Mac build says about a commit ([more](docs/mac.md)) |
 | `forge/machines` | Knows the room on each machine and who can start where |
-| `forge/web` | The screens, for the person at this computer |
+| `forge/web` | The screens |
+| `forge/service` | Joins all of this in one program on a server ([more](docs/service.md)) |
+| `install/` | Puts it on a server |
 | `simulation/` | A made-up world in which the engine is tried out |
 | `tests/` | Tests of everything above |
 

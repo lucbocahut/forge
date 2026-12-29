@@ -2,6 +2,8 @@
 
 Forge is being rebuilt; see the [README](../README.md) for what works now.
 
+- [Installing Forge, step by step](install.md)
+- [Forge on a server: settings, commands, how it is made](service.md)
 - [The engine](engine.md)
 - [The connection to GitHub](github.md)
 - [The Mac check](mac.md)
