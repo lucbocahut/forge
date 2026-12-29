@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from forge.engine import RULES, Engine, Store
+from forge.github.project import Project
 from simulation import run
 from simulation.scenarios import ALL, chaos, play
 from simulation.world import DAY, H, World, furnish
@@ -18,7 +19,7 @@ number = {s[0]: i for i, s in enumerate(ALL)}
 
 class Shape(unittest.TestCase):
     def test_engine_touches_nothing_outside(self):
-        allowed = {'json', 'sqlite3', 'contextlib', 'pathlib', 'reports', 'engine', 'store', 'forge.machines'}
+        allowed = {'json', 'sqlite3', 'contextlib', 'pathlib', 'reports', 'engine', 'store', 'forge.machines', 'fnmatch'}
         for path in (ROOT / 'forge/engine').glob('*.py'):
             for node in ast.walk(ast.parse(path.read_text())):
                 names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module] if isinstance(node, ast.ImportFrom) else []
@@ -192,6 +193,43 @@ class Facts(unittest.TestCase):
         built = [r for r in rows if r['task'] == 'build']
         self.assertEqual(sum(bool(json.loads(r['sent_back_by'])) for r in built), w.db.value('SELECT count(DISTINCT head) FROM verdict WHERE NOT passed AND counts'))
         self.assertGreaterEqual(sum(r['release_failed'] for r in built), 1)
+
+
+class GitHub(unittest.TestCase):
+    def test_the_github_part_takes_every_command(self):
+        w, bad = play(number['A scan goes wild and finds 200 things'], log=[])
+        self.assertEqual(bad, [])
+        wanted = {}
+        for e in w.db.all("SELECT e.*, p.name FROM effect e JOIN project p ON p.id = e.project WHERE e.kind IN ('publish', 'merge', 'issue', 'close', 'sync')"):
+            wanted[e['kind']] = {**json.loads(e['data']), 'do': e['kind'], 'key': e['key'], 'project': e['name'], 'work': e['work']}
+        self.assertEqual(set(wanted), {'publish', 'merge', 'issue', 'close', 'sync'})
+        with tempfile.TemporaryDirectory() as folder:
+            p = Project(folder, 'someone/thing', lambda fresh=False: 'x', me='forge[bot]', people=['owner'])
+            try:
+                for command in wanted.values():
+                    self.assertTrue(p.want(0, command), command['do'])
+                    self.assertFalse(p.want(1, command), command['do'])
+            finally:
+                p.close()
+
+    def test_nothing_of_a_changed_branch_is_merged(self):
+        """Every check passed, then somebody else changed the branch: the store itself refuses the merge."""
+        db = Store()
+        furnish(db)
+        ids = {r['name']: r['id'] for r in db.all('SELECT * FROM agent')}
+        db.add('work', project=1, title='x', why='', checks=['test', 'code'], minutes_limit=1, made_at=0, head='h1')
+        base = {'project': 1, 'machine': 2, 'memory_mb': 1, 'started_at': 0, 'progress_at': 0, 'deadline': 9, 'reason': '', 'work': 1, 'task': 'check', 'head': 'h1', 'tip': 'atlas@0'}
+        s = db.add('session', agent=ids['Tests 1'], about='test', fence='1', **base)
+        db.add('trial', session=s, project=1, head='h1', tip='atlas@0', result='passed')
+        db.write("UPDATE session SET ended_at = 1, ending = 'done'")
+        s = db.add('session', agent=ids['Iris'], about='code', fence='2', **base)
+        db.add('verdict', work=1, head='h1', name='code', passed=1, session=s)
+        db.write('UPDATE work SET strange = ?', 'other')
+        merge = dict(project=1, work=1, kind='merge', data={'head': 'h1', 'tip': 'atlas@0'}, made_at=0)
+        with self.assertRaisesRegex(sqlite3.IntegrityError, 'every check'):
+            db.add('effect', key='a', **merge)
+        db.write('UPDATE work SET strange = NULL')
+        db.add('effect', key='b', **merge)
 
 
 class Promises(unittest.TestCase):

@@ -9,6 +9,8 @@
 
 Who starts where is the answer of `forge/machines` ([issue 57](https://github.com/lucbocahut/forge/issues/57)). The engine hands it all turns in order: urgent first, then work that has begun, then the rest; within each the person's order of projects, then the oldest. After a day a job counts as begun, so no job waits without limit. The booking is part of the session and counts until its container is proven gone. The table `waiting` says of every turn that cannot start why, since when, and until when if that is known.
 
+A result of a builder waits on its machine as a `publish` command. The work has a commit only when `forge/github` reports `published`, under the number GitHub gave it; that commit is checked and merged. When a person merges a pull request, it is done, and the main branch is tested by itself before the next release. When they close it, the work stops. When somebody else changes a branch of Forge, that work stops, is never merged by Forge, and one question asks whether to start it again.
+
 The engine reads no clock, starts nothing and uses no network. Whoever carries out its commands must follow four rules:
 
 1. Deliver waiting reports first, then ask for a step. After a start, that includes what runs on each machine.

@@ -42,7 +42,7 @@ def furnish(db, day_minutes=None, layout='one mac'):
         for name in ('claude', 'codex'):
             db.add('model', name=name)
         for rank, (name, ship, scans) in enumerate(PROJECTS, 1):
-            p = db.add('project', name=name, rank=rank, state='on', ship=ship, scans=scans, tip=f'{name}@0', live=f'{name}@0')
+            p = db.add('project', name=name, rank=rank, state='on', ship=ship, scans=scans, checks_when={'security': ['**/auth*']}, tip=f'{name}@0', live=f'{name}@0')
             db.add('agent', name=f'Manager of {name}', role='manager', model='claude', machine=ids['linux'], memory_mb=2 * GB, manages=p)
         for name, role, model, machine, memory, can in CREW:
             a = db.add('agent', name=name, role=role, model=model, machine=ids.get(machine), memory_mb=memory * GB, can=can, needs=NEEDS.get(name, []))
@@ -75,6 +75,8 @@ class World:
         self.live = {p[0]: f'{p[0]}@0' for p in PROJECTS}
         self.locked, self.released = set(), {}
         self.heads, self.saved, self.merged, self.effects = {}, {}, {}, {}
+        self.results, self.pulls, self.by_person = {}, {}, set()      # what agents hold ready; pull requests; merged by a person
+        self.public_fails = 0.0
         self.passed = set()                   # (head, tip) for tests, (head, name) for inspectors
         # how bad it is
         self.flaky = self.lost_hooks = self.garbage = self.twice = self.slow = 0.0
@@ -342,7 +344,7 @@ class World:
 
     def do_build(self, c):
         spec, p, work = self.spec(c), c['project'], c['work']
-        n = sum(1 for h in self.heads.values() if h['work'] == work)
+        n = sum(1 for h in self.results.values() if h['work'] == work)
         chance = spec.get('fail', .15) * (.5 if n else 1)
         bugs = {'code'} if spec.get('impossible') or spec.get('hard_for') == c['model'] else {k for k in ('test', 'code', *spec.get('checks', ())) if self.rnd.random() < chance / 2}
         if spec.get('twice'):
@@ -350,12 +352,49 @@ class World:
         breaks = spec.get('breaks', False)
         if spec.get('repairs') == 'release' and self.repair_fails > 0:
             breaks = True
-        head = f'c{len(self.heads) + 1}'
-        self.heads[head] = {'work': work, 'project': p, 'base': len(self.main[p]) - 1, 'bugs': bugs, 'area': spec.get('area'), 'breaks': breaks, 'repairs': spec.get('repairs'),
-                            'needs': {'code', *spec.get('checks', ())}, 'number': spec.get('number')}
+        made = f'r{len(self.results) + 1}'
+        self.results[made] = {'work': work, 'project': p, 'base': next(i for i, x in enumerate(self.main[p]) if x['tip'] == c['tip']), 'bugs': bugs, 'area': spec.get('area'), 'breaks': breaks,
+                              'repairs': spec.get('repairs'), 'needs': {'code', *spec.get('checks', ()), *(['security'] if spec.get('files') else [])}, 'number': spec.get('number'), 'files': spec.get('files', ['a.py'])}
         self.saved.pop(work, None)
         self.machines[c['machine']]['disk'] += self.grows
-        return {'head': head}
+        return {'head': made, 'bundle': f'/results/{made}', 'base': c['tip'], 'with': [], 'text': 'What changed.'}
+
+    def do_publish(self, c):
+        """GitHub signs the commit, so it gets another number. A branch that is closed, merged or changed takes nothing."""
+        pull = self.pulls.setdefault(c['work'], {'state': 'open', 'strange': False, 'number': len(self.pulls) + 1000, 'project': c['project']})
+        if pull['state'] != 'open' or pull['strange']:
+            return {'kind': 'published', 'ok': False, 'work': c['work'], 'why': 'The branch is not as Forge left it.'}
+        head = f'c{len(self.heads) + 1}'
+        self.heads[head] = self.results[c['head']]
+        pull['head'] = head
+        self.tell(.2, kind='checks', project=c['project'], work=c['work'], head=head, state='running', failed=[])
+        self.tell(6, kind='checks', project=c['project'], work=c['work'], head=head, state='failed' if self.rnd.random() < self.public_fails else 'passed', failed=[])
+        return {'kind': 'published', 'ok': True, 'work': c['work'], 'head': head, 'pull': pull['number'], 'files': self.heads[head]['files']}
+
+    def pull_of(self, p, n):
+        return next(w for w in reversed(self.issues[p][n]['works']) if self.pulls.get(w, {}).get('state') == 'open' and not self.pulls[w]['strange'])
+
+    def person_merges(self, p, n):
+        """Somebody presses the button on GitHub, whatever the checks say."""
+        work = self.pull_of(p, n)
+        head = self.pulls[work]['head']
+        self.pulls[work]['state'] = 'merged'
+        self.by_person.add(work)
+        self.apply_merge(p, work, head)
+        self.tell(.2, kind='pull', project=p, work=work, number=self.pulls[work]['number'], state='merged', head=head, commit=self.main[p][-1]['tip'])
+        self.tell(.1, kind='tip', project=p, tip=self.main[p][-1]['tip'], version=len(self.main[p]) - 1)
+
+    def person_closes(self, p, n):
+        work = self.pull_of(p, n)
+        self.pulls[work]['state'] = 'closed'
+        self.issues[p][n]['declined'] = True
+        self.tell(.2, kind='pull', project=p, work=work, number=self.pulls[work]['number'], state='closed', head=self.pulls[work]['head'], commit=None)
+
+    def stranger(self, p, n):
+        """Somebody else puts a commit on Forge's branch."""
+        work = self.pull_of(p, n)
+        self.pulls[work]['strange'] = True
+        self.tell(1, kind='strange', project=p, work=work, head=self.pulls[work]['head'], found='evil', why='Its branch ends at a commit that Forge did not make.')
 
     grows = 0.0
 
@@ -395,7 +434,7 @@ class World:
                 return {'works': 'I do not know'}
             if data.get('said'):
                 i['heard'].append(data['said'])
-            if e['kind'] in ('freed', 'late answer'):
+            if e['kind'] in ('freed', 'late answer', 'comment'):
                 out['nothing'].append(e['number'])
                 continue
             permit = None
@@ -459,19 +498,26 @@ class World:
         self.main[p].append({**last, 'area': None, **what, 'tip': f'{p}@{len(self.main[p])}'})
 
     def do_merge(self, c):
-        p, h = c['project'], self.heads[c['head']]
-        if c['tip'] != self.main[p][-1]['tip']:
+        p, h, on = c['project'], self.heads[c['head']], self.main[c['project']][-1]['tip']
+        pull = self.pulls[c['work']]
+        if pull['state'] == 'merged' and pull['head'] == c['head']:
+            return {'ok': True, 'on': on}
+        if c['tip'] != on or pull['state'] != 'open' or pull['strange'] or pull['head'] != c['head']:
             return {'ok': False}
         if h['work'] in self.merged:
             self.wrong('merged twice')
         if (c['head'], c['tip']) not in self.passed or any((c['head'], n) not in self.passed for n in h['needs']):
             self.wrong('merged without every check on that commit')
-        self.merged[h['work']] = c['head']
-        last = self.main[p][-1]
-        self.advance(p, {'area': h['area'], 'broken': last['broken'] and h['repairs'] != 'main', 'breaks': bool(h['breaks']) or (last['breaks'] and h['repairs'] != 'release')})
+        pull['state'] = 'merged'
+        self.apply_merge(p, h['work'], c['head'])
+        return {'ok': True, 'on': on}
+
+    def apply_merge(self, p, work, head):
+        h, last = self.heads[head], self.main[p][-1]
+        self.merged[work] = head
+        self.advance(p, {'area': h['area'], 'broken': last['broken'] and h['repairs'] != 'main' or 'test' in h['bugs'], 'breaks': bool(h['breaks']) or (last['breaks'] and h['repairs'] != 'release')})
         if h['repairs'] == 'release':
             self.repair_fails -= 1
-        return {'ok': True}
 
     def do_issue(self, c):
         self.issue(c['project'], 10, trusted=not c['rest'], urgent=c['urgent'])
@@ -497,7 +543,7 @@ class World:
     def obey_effect(self, c):
         """GitHub and the machines do each thing once for its key and answer the same when asked again."""
         kind, key = c['do'], c['key']
-        if kind in ('merge', 'issue', 'close', 'sync') and not self.github:
+        if kind in ('publish', 'merge', 'issue', 'close', 'sync') and not self.github:
             return
         if key not in self.effects:
             extra = getattr(self, 'do_' + kind)(c)
@@ -506,11 +552,11 @@ class World:
             self.effects[key] = extra
             if self.lost_hooks and self.rnd.random() < self.lost_hooks:
                 return                        # done, but nobody heard: it is asked again
-        self.tell(.1, kind='effect', key=key, **self.effects[key])
+        self.tell(.1, **{'kind': 'effect', 'key': key, 'project': c['project'], **self.effects[key]})
 
     def do_sync(self, c):
         p = c['project']
-        return {'ok': True, 'issues': [{k: i[k] for k in self.FIELDS} for i in self.issues[p].values()], 'tip': {'project': p, 'tip': self.main[p][-1]['tip'], 'version': len(self.main[p]) - 1}}
+        return {'ok': True, 'issues': [{k: i[k] for k in self.FIELDS} for i in self.issues[p].values()], 'tip': {'tip': self.main[p][-1]['tip'], 'version': len(self.main[p]) - 1}}
 
     def do_clean(self, c):
         for w in c['works']:
@@ -629,7 +675,7 @@ class World:
                     out.append(f'lost: {p} {n} was never planned')
                 elif set(stages) <= {'shipped', 'dropped'}:
                     why = db.value('SELECT dropped FROM work WHERE id = ?', i['works'][-1])
-                    if 'shipped' in stages or why != 'you chose to' and not i['declined']:
+                    if 'shipped' in stages and not set(i['works']) & self.by_person or why != 'you chose to' and not i['declined']:
                         out.append(f'lost: {p} {n} {stages} {why}')
                 else:
                     out.append(f'stuck: {p} {n} {stages}')

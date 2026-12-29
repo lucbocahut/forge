@@ -453,6 +453,90 @@ def _(w):
         w.at(9 * H + 30 * k, w.push, 'atlas')
 
 
+@scenario('A stranger adds a commit to a branch of Forge', 4)
+def _(w):
+    for k in range(3):
+        w.at(8 * H + k, lambda: w.issue('atlas', 20, fail=0))
+    for k in (1, 2):                             # once while it is checked, once right after it was sent to be merged
+        w.at(8 * H + 26 + 8 * k, lambda k=k: w.stranger('atlas', k) if any(x in w.pulls and w.pulls[x]['state'] == 'open' for x in w.issues['atlas'][k]['works']) else None)
+    return lambda: say(never_told=not asked(w, 'strange'), merged_it=[x for x, p in w.pulls.items() if p['strange'] and x in w.merged], did_not_start_again=len(w.issues['atlas'][1]['works']) < 2)
+
+
+@scenario('A person merges a pull request themselves', 3)
+def _(w):
+    for k in range(3):
+        w.at(8 * H + k, lambda: w.issue('atlas', 20, fail=0))
+    seen = []
+
+    def press():
+        for n in (1, 2, 3):
+            for x in w.issues['atlas'][n]['works']:
+                if n not in seen and x in w.pulls and w.pulls[x]['state'] == 'open' and 'head' in w.pulls[x]:
+                    seen.append(n)
+                    w.person_merges('atlas', n)
+        if len(seen) < 3:
+            w.at(w.now + 4, press)
+    w.at(8 * H + 20, press)
+    return lambda: say(asked_something=asked(w), not_accepted=count(w, "work WHERE merged_by = 'person'") != len(w.by_person) or not w.by_person)
+
+
+@scenario('A person merges what fails its tests', 3)
+def _(w):
+    w.at(8 * H, lambda: w.issue('atlas', 20, fail=0, hidden=True))
+    w.at(8 * H + 1, lambda: w.issue('atlas', 60, fail=0))
+
+    def press():
+        if any(x in w.pulls for x in w.issues['atlas'][1]['works']):
+            w.results['r1']['bugs'].add('test')
+            w.person_merges('atlas', 1)
+        else:
+            w.at(w.now + 1, press)
+    w.at(8 * H + 15, press)
+    return lambda: say(not_repaired=not count(w, "work WHERE repairs = 'main' AND merged IS NOT NULL"))
+
+
+@scenario('A person closes a pull request', 3)
+def _(w):
+    w.at(8 * H, lambda: w.issue('atlas', 20, fail=0))
+
+    def press():
+        w.person_closes('atlas', 1) if any(x in w.pulls for x in w.issues['atlas'][1]['works']) else w.at(w.now + 1, press)
+    w.at(8 * H + 15, press)
+    return lambda: say(went_on=w.merged, asked_something=asked(w), kept_going=count(w, 'work') != 1)
+
+
+@scenario('The public checks fail on every second commit')
+def _(w):
+    w.public_fails = .5
+    day(w, 12)
+    return lambda: say(never_sent_back=not count(w, "public WHERE state = 'failed'"))
+
+
+@scenario('A change of the sign-in gets one more check')
+def _(w):
+    w.at(8 * H, lambda: w.issue('atlas', 20, files=['src/auth.py']))
+    w.at(8 * H, lambda: w.issue('atlas', 20, files=['auth.py']))
+    return lambda: say(not_checked=count(w, "verdict WHERE name = 'security' AND passed") != 2)
+
+
+@scenario('GitHub needs a person')
+def _(w):
+    day(w, 4)
+    w.at(9 * H, setattr, w, 'github', False)
+    for k in range(4):
+        w.at(9 * H + 5 + k, lambda: w.tell(kind='trouble', project='atlas', why='Forge may not do this on GitHub.'))
+    w.at(13 * H, setattr, w, 'github', True)
+    return lambda: say(not_one_question=len(asked(w)) != 1)
+
+
+@scenario('A comment on an issue in work')
+def _(w):
+    w.at(8 * H, lambda: w.issue('atlas', 40))
+    for k, trusted in enumerate((True, False, True)):
+        w.at(8 * H + 20, lambda k=k, trusted=trusted: w.tell(kind='comment', project='atlas', number=1, comment=k, author='somebody', trusted=trusted))
+    return lambda: say(not_two=count(w, "event WHERE kind = 'comment'") != 2)
+
+
 # ---- the person
 
 @scenario('Five product questions on one morning')
@@ -589,9 +673,15 @@ def chaos(seed, crash=True, without=(), layout='one mac'):
             if r.random() < .15:
                 spec['parts'] = [{'size': 15, 'after': r.choice((None, 1))}, {'size': 25, 'area': 'menu', 'after': r.choice((None, 0))}]
             w.at(d * DAY + r.randint(7 * H, 20 * H), lambda p=p, s=spec: w.issue(p, r.randint(8, 90), **s))
+    w.public_fails = r.choice((0, 0, .1))
+
+    def by_hand(what, p):
+        open_ = [n for n, i in w.issues[p].items() if i['open'] and any(w.pulls.get(x, {}).get('state') == 'open' and 'head' in w.pulls[x] and not w.pulls[x]['strange'] for x in i['works'])]
+        for n in open_[-2:]:
+            getattr(w, what)(p, n)
     used = []
     for _ in range(r.randint(5, 14)):
-        t, what, p = r.randint(8 * H, 6 * DAY), r.randrange(20), r.choice(projects)
+        t, what, p = r.randint(8 * H, 6 * DAY), r.randrange(24), r.choice(projects)
         used.append(what)
         long = r.randint(30, 900)
         w.at(t, [lambda: w.crash_some(.5), lambda: w.hang_some(2), lambda: w.machine_off(w.home, r.randint(2, 90)), lambda: w.model_away('claude'), lambda n=long: w.model_away('codex', n),
@@ -599,7 +689,8 @@ def chaos(seed, crash=True, without=(), layout='one mac'):
                  lambda p=p: w.issue(p, 30, impossible=True, splits=r.choice((1, 1, 99))), lambda p=p: w.push(p, broken=True), lambda n=long: w.machine_off('linux' if w.home == 'mac' else 'mac', n * 4), lambda n=long: w.away.append((w.now, w.now + 5 * n)),
                  lambda: w.tell(kind='break_in', project='atlas', key=str(w.now), title='An unknown sign-in'), lambda p=p: w.push(p), lambda n=long: (w.model_away('claude', 4 * n), w.model_away('codex', 5 * n)),
                  lambda p=p: [w.change(p, n, open=False) for n in list(w.issues[p])[-2:]], lambda p=p: [w.change(p, n, text_hash=str(w.now)) for n in list(w.issues[p])[-2:]],
-                 lambda n=long: setattr(w, 'off', (w.now, w.now + n)), lambda: (setattr(w, 'shift', w.shift + r.choice((-90000, -600, 4000, 1e7)))), lambda: (setattr(w, 'repair_fails', r.randint(1, 4)), w.issue('atlas', 10, breaks=True))][what])
+                 lambda n=long: setattr(w, 'off', (w.now, w.now + n)), lambda: (setattr(w, 'shift', w.shift + r.choice((-90000, -600, 4000, 1e7)))), lambda: (setattr(w, 'repair_fails', r.randint(1, 4)), w.issue('atlas', 10, breaks=True)),
+                 lambda p=p: by_hand('stranger', p), lambda p=p: by_hand('person_merges', p), lambda p=p: by_hand('person_closes', p), lambda p=p: w.tell(kind='trouble', project=p, why='The login ended.')][what])
     w.run(7 * DAY)
     w.flaky, w.garbage, w.lost_hooks = min(w.flaky, .05), 0, 0
     bad = w.settle(14)

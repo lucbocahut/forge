@@ -7,7 +7,7 @@ import json
 
 from forge.machines import allocate
 
-from .reports import Reports
+from .reports import DROP, STOP, Reports
 
 QUIET, DAY = 600, 86400
 TRIES = 4            # failures of one job before the person is asked
@@ -49,9 +49,7 @@ RULES = {
     'helpless': 'a manager, or the tests of the main branch, that keeps failing becomes a question',
 }
 TRY = {'text': 'Try again', 'then': 'Forge starts it again.', 'do': 'try'}
-STOP = {'text': 'Stop this project', 'then': 'Nothing starts there until you switch it on.', 'do': 'stop'}
 SMALLER = {'text': 'Make it smaller', 'then': 'The manager cuts it into smaller jobs.', 'do': 'split'}
-DROP = {'text': 'Drop it', 'then': 'The work stops. The issue stays open.', 'do': 'drop'}
 
 
 class Engine(Reports):
@@ -145,6 +143,8 @@ class Engine(Reports):
     # ---- work that is no longer wanted
 
     def unwanted(self):
+        for w in self.db.all('SELECT * FROM work WHERE stop IS NOT NULL AND merged IS NULL AND dropped IS NULL'):
+            self.drop(w, w['stop'])
         if not self.rule('wanted'):
             return
         for w in self.db.all('''SELECT w.* FROM work w WHERE w.merged IS NULL AND w.dropped IS NULL AND EXISTS (SELECT 1 FROM work_issue WHERE work = w.id)
@@ -157,7 +157,7 @@ class Engine(Reports):
         s = self.open_session(w['id'])
         if s:
             self.end(s, 'dropped')
-        self.db.write('UPDATE work SET dropped = ? WHERE id = ?', why, w['id'])
+        self.db.write('UPDATE work SET dropped = ?, cause = NULL WHERE id = ?', why, w['id'])          # a repair may be needed again
         for d in self.db.all('SELECT * FROM work WHERE after = ? AND merged IS NULL AND dropped IS NULL', w['id']):
             self.db.write('UPDATE work SET after = NULL WHERE id = ?', d['id'])
             self.wake(d['project'], 'freed', f'freed:{d["id"]}:{w["id"]}', work=d['id'], data={'dropped': w['title'], 'why': why})
@@ -216,7 +216,9 @@ class Engine(Reports):
 
     def build_failures(self, w):
         return self.db.value("SELECT count(*) FROM session WHERE work = ? AND id > ? AND task = 'build' AND ending IN ('lost', 'quiet', 'late', 'failed')", w['id'], w['fresh_from']) \
-            + self.db.value('SELECT count(DISTINCT head) FROM verdict WHERE work = ? AND session > ? AND NOT passed AND counts', w['id'], w['fresh_from'])
+            + self.db.value('''SELECT count(*) FROM (SELECT head FROM verdict WHERE work = ?1 AND session > ?2 AND NOT passed AND counts
+                UNION SELECT head FROM public WHERE work = ?1 AND after > ?2 AND state = 'failed')''', w['id'], w['fresh_from']) \
+            + self.db.value("SELECT count(*) FROM effect WHERE work = ? AND kind = 'publish' AND state = 'refused' AND json_extract(data, '$.session') > ?", w['id'], w['fresh_from'])
 
     def check_failures(self, w):
         return self.db.all("SELECT agent FROM session WHERE work = ? AND id > ? AND task = 'check' AND head IS ? AND ending IN ('lost', 'quiet', 'late', 'failed')", w['id'], w['fresh_from'], w['head'])
@@ -285,9 +287,11 @@ class Engine(Reports):
 
     def matters(self, q):
         db, data = self.db, json.loads(q['data'])
-        if q['kind'] in ('stuck', 'nobody'):
+        if q['kind'] in ('stuck', 'nobody', 'strange'):
             works = db.all('SELECT w.* FROM question_work x JOIN work w ON w.id = x.work WHERE x.question = ? AND w.merged IS NULL AND w.dropped IS NULL', q['id'])
-            return any(q['kind'] == 'stuck' or any(name == data['name'] for _, name, _ in self.lacks(w)) for w in works)
+            return any(q['kind'] != 'nobody' or any(name == data['name'] for _, name, _ in self.lacks(w)) for w in works)
+        if q['kind'] == 'github':
+            return db.value('SELECT synced_at FROM project WHERE id = ?', data['project']) <= q['asked_at']
         if q['kind'] == 'signed out':
             return db.value('SELECT state FROM model WHERE name = ?', data['model']) == 'signed out'
         if q['kind'] == 'machine':
@@ -310,12 +314,13 @@ class Engine(Reports):
         data, do = json.loads(q['data']), option.get('do')
         if q['kind'] == 'manager':
             self.wake(q['project'], 'answer', f'answer:{q["id"]}', number=data['number'], data={'question': q['id'], 'how': how, 'choice': choice, 'text': option['text']})
-        elif do in ('split', 'drop'):
+        elif do in ('split', 'again', 'drop'):
             for w in works:
-                numbers = self.numbers(w)
-                if self.drop(w, 'it is made smaller' if do == 'split' else 'you chose to') and do == 'split':
-                    for n in numbers:
-                        self.wake(q['project'], 'split', f'split:{q["id"]}:{w["id"]}:{n}', number=n, data={'was': w['title']})
+                why = {'split': 'it is made smaller', 'again': 'it starts again', 'drop': 'you chose to'}[do]
+                if not self.drop(w, why):              # a merge is on its way: as soon as that is answered
+                    db.write('UPDATE work SET stop = ? WHERE id = ?', why, w['id'])
+                for n in self.numbers(w) if do != 'drop' else ():
+                    self.wake(q['project'], do, f'{do}:{q["id"]}:{w["id"]}:{n}', number=n, data={'was': w['title']})
         elif do == 'try':
             last = db.value('SELECT coalesce(max(id), 0) FROM session')
             for w in works:
@@ -374,7 +379,7 @@ class Engine(Reports):
         if not failed or not self.rule('repair'):
             return True
         last = failed[0]['id']
-        work = self.db.row("SELECT * FROM work WHERE release = ?", last)
+        work = self.db.row('SELECT * FROM work WHERE release = ? AND dropped IS NULL', last)
         if work:
             return bool(work['merged'])
         if self.db.value("SELECT 1 FROM work WHERE project = ? AND repairs = 'release' AND merged IS NULL AND dropped IS NULL", p['id']):
@@ -390,7 +395,8 @@ class Engine(Reports):
 
     def checked(self, p):
         """The main branch as it is now was tested: as the result of a merge, or by itself."""
-        return self.db.value('SELECT 1 FROM work WHERE project = ? AND merged = ?', p['id'], p['tip']) or self.trials(p['id'], '', p['tip']) == 'passed'
+        return self.db.value('''SELECT 1 FROM work w JOIN effect e ON e.work = w.id AND e.kind = 'merge' AND e.state = 'done'
+            WHERE w.project = ? AND w.merged = ? AND w.merged_on = json_extract(e.data, '$.tip')''', p['id'], p['tip']) or self.trials(p['id'], '', p['tip']) == 'passed'
 
     # ---- merging
 
