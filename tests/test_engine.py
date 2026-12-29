@@ -18,7 +18,7 @@ number = {s[0]: i for i, s in enumerate(ALL)}
 
 class Shape(unittest.TestCase):
     def test_engine_touches_nothing_outside(self):
-        allowed = {'json', 'sqlite3', 'contextlib', 'pathlib', 'reports', 'engine', 'store'}
+        allowed = {'json', 'sqlite3', 'contextlib', 'pathlib', 'reports', 'engine', 'store', 'forge.machines'}
         for path in (ROOT / 'forge/engine').glob('*.py'):
             for node in ast.walk(ast.parse(path.read_text())):
                 names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module] if isinstance(node, ast.ImportFrom) else []
@@ -203,7 +203,7 @@ class Promises(unittest.TestCase):
 
     def test_guards(self):
         db = self.db
-        a = {'project': 1, 'started_at': 0, 'progress_at': 0, 'deadline': 9, 'reason': ''}
+        a = {'project': 1, 'machine': 2, 'memory_mb': 1, 'started_at': 0, 'progress_at': 0, 'deadline': 9, 'reason': ''}
         for i in (1, 2):
             db.add('work', project=1, title='x', why='', checks=['test', 'code'], minutes_limit=1, made_at=0, head=f'h{i}')
         db.add('work', project=1, title='x', why='', checks=['test', 'code'], minutes_limit=1, made_at=0)

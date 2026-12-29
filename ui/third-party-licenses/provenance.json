@@ -45,14 +45,5 @@
     "source": "https://github.com/Elliot-Alexander/vaul-vue/blob/1b1f6dfdba6a775410508884097443d35c9a8690/LICENSE",
     "revision": "1b1f6dfdba6a775410508884097443d35c9a8690",
     "version_evidence": "npm vaul-vue@0.4.1 gitHead and matching upstream vaul-vue@0.4.1 tag."
-  },
-  {
-    "file": "elkjs-source.txt",
-    "sha256": "c8e339d748b30209447310d06e61acfb8fb1840ddd12203b8d7976dfa8eade29",
-    "packages": {
-      "elkjs": "0.9.3"
-    },
-    "source": "https://github.com/kieler/elkjs/releases/tag/0.9.3",
-    "version_evidence": "Upstream release explicitly names ELK0.9.1 plus PR955; source-availability statement maintained by Forge."
   }
 ]

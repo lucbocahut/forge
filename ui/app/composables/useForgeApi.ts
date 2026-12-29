@@ -1,5 +1,3 @@
-import { createHttpTimingRecorder, type HttpTimingSample } from '../utils/httpTiming'
-
 export class ForgeApiError extends Error { constructor(public status: number, message: string) { super(message) } }
 const token = () => useState<string>('forge-action-token', () => '')
 
@@ -10,9 +8,6 @@ function checkOk(status: number, payload: any, fallback: string) {
 interface GetOptions { timeout?: number; signal?: AbortSignal }
 
 export function useForgeApi() {
-  const samples = useState<HttpTimingSample[]>('forge-http-timings', () => [])
-  const recordTiming = createHttpTimingRecorder(samples.value, import.meta.server ? 'server_render' : 'browser')
-  const serverTimings = import.meta.server && useRequestURL().searchParams.get('timings') === '1'
   const current = token()
   // Carry the verified outer request context through Nitro's local SSR fetch.
   const event = useRequestEvent()
@@ -31,8 +26,6 @@ export function useForgeApi() {
     const entry = resources.entry(path)
     const generation = entry.generation
     const cached = entry.response
-    const collectTiming = import.meta.server ? serverTimings : new URLSearchParams(window.location.search).get('timings') === '1'
-    const timingStarted = collectTiming ? performance.now() : undefined
     let response
     try {
       response = await $fetch.raw<T & { ok?: boolean; reason?: string; controls_token?: string }>(path, {
@@ -46,7 +39,6 @@ export function useForgeApi() {
       }
       throw new ForgeApiError(status, reason ?? 'Request failed')
     }
-    if (timingStarted !== undefined) recordTiming(path, response.status, response.headers.get('server-timing'), performance.now() - timingStarted)
     if (response.status === 304 && !cached) throw new ForgeApiError(304, 'Refresh to reload this view.')
     const payload = (response.status === 304 ? cached!.data : response._data) as any
     const etag = response.headers.get('etag')
