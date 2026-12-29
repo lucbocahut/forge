@@ -12,6 +12,8 @@ from unittest.mock import patch
 from forge.box.docker import Docker, Unclear
 from forge.box.package import read, scrub
 from forge.box.source import Source, Unusable
+from forge.engine import Engine, Store
+from simulation.world import furnish
 from tests.box.pretend import Killed, Pretend
 from tests.box.world import KEY, World, git, project
 
@@ -100,6 +102,21 @@ class Sessions(Case):
         done = w.finish('f1')
         self.assertIn('ran out of time', done['result']['failed'])
         self.assertLessEqual(sum('f1' in f['moved'] for f in w.heard if f['kind'] == 'machine'), 2)
+
+    def test_an_inspector_that_hangs_is_no_pass_for_the_engine(self):
+        w = self.world
+        w.start('f1', ['claim', 'hang'], task='check', about='code', head=w.commits[0], result={'passed': True}, settings={'limits': {'minutes': .12}})
+        done = w.finish('f1')
+        self.assertEqual((w.outcome('f1')['status'], list(done['result'])), ('late', ['failed']))
+        db = Store()
+        self.addCleanup(db.db.close)
+        furnish(db)
+        db.add('work', project=1, title='x', why='', checks=['test', 'code'], minutes_limit=1, made_at=0, head='h1')
+        iris = db.value("SELECT id FROM agent WHERE name = 'Iris'")
+        db.add('session', agent=iris, work=1, task='check', about='code', head='h1', fence='f1', project=1, machine=2, memory_mb=1, started_at=0, progress_at=0, deadline=9, reason='')
+        Engine(db).report(1, done)
+        self.assertEqual(db.value("SELECT ending FROM session WHERE fence = 'f1'"), 'failed')
+        self.assertEqual(db.value('SELECT count(*) FROM verdict'), 0)
 
     def test_one_that_ignores_stop_is_gone_all_the_same(self):
         w = self.world

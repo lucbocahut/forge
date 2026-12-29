@@ -140,6 +140,8 @@ def main(home):
             print((home / 'login').read_text(), flush=True)
         elif act == 'recall':
             result['heard'] = before
+        elif act == 'claim':                 # says that all is well before it knows
+            print(json.dumps({'outcome': 'done', 'result': {'passed': True}}), flush=True)
         elif act == 'hang':
             time.sleep(3600)
         elif act == 'spin':
