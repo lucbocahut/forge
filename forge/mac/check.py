@@ -17,7 +17,7 @@ ARTIFACT = 'mac-result'                                   # followed by the atte
 ANSWER = 60 * 60                                          # seconds a build may wait before a Mac takes it
 BUILD = 100 * 60                                          # longer than the limit in the workflow
 BUILDS = 2                                                # a machine's fault is tried once more, then it is the manager's
-WORDS = 4000
+WORDS, PLACE = 4000, 700
 
 WHY = {
     'no workflow': 'This project has no Mac build yet.',
@@ -72,7 +72,7 @@ def judge(now, head, run, jobs, *, since, runner, trusted, used, builds=1, log=N
         why = WHY[what]
         if what == 'waited' and not again:
             why = (f'The Mac is too busy: others used {seen.others[0]:.0f} of its {seen.others[1]} processors, and something did not start, answer or appear in time.'
-                   if seen.busy() else 'Each build of this commit stopped at something else that did not start, answer or appear in time.') + f' This was build {builds}.'
+                   if seen.busy() else 'Each build of this commit stopped at something else that did not start, answer or appear in time.') + f' This was build {builds}.' + (f' Last seen: {str(found[0])[:PLACE]}' if found else '')
         return answer('machine', what=what, why=why, again=again, sure=sure, seen=[str(f) for f in found])
 
     # A pull request runs its own copy of the workflow. A changed copy proves nothing.
@@ -124,14 +124,13 @@ def judge(now, head, run, jobs, *, since, runner, trusted, used, builds=1, log=N
 
 
 def earlier(project, runs, run):
-    """The log of the build of this commit before this one, or None."""
+    """The log of the build of this commit before this one that got as far as failing, or None. One that was stopped or never began says nothing."""
     past = [(r, n) for r in runs for n in range(1, r['run_attempt'] + 1) if (r['run_number'], n) < (run['run_number'], run['run_attempt'])]
-    if not past:
-        return None
-    r, n = max(past, key=lambda x: (x[0]['run_number'], x[1]))
-    then = {**r, 'run_attempt': n}
-    job = only(then, listed(project, f'/actions/runs/{r["id"]}/attempts/{n}/jobs', 'jobs'))
-    return text(project, f'/actions/jobs/{job["id"]}/logs') if job and job['conclusion'] != 'success' else None
+    for r, n in sorted(past, key=lambda x: (x[0]['run_number'], x[1]), reverse=True)[:5]:
+        job = only({**r, 'run_attempt': n}, listed(project, f'/actions/runs/{r["id"]}/attempts/{n}/jobs', 'jobs'))
+        if job and step(job).get('conclusion') in ('failure', 'timed_out'):
+            return text(project, f'/actions/jobs/{job["id"]}/logs')
+    return None
 
 
 def only(run, jobs):

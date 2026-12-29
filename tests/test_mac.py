@@ -250,6 +250,14 @@ class LookTest(unittest.TestCase):
         self.runs[1]['conclusion'], self.job = 'success', job()
         self.assertEqual(self.look()['state'], 'passed')
 
+    def test_a_build_that_was_stopped_early_says_nothing_about_the_one_before(self):
+        stopped = job(None, id=201, conclusion='cancelled', steps=[])
+        self.runs = [run(conclusion='failure'), run(id=101, run_number=6, conclusion='cancelled'), run(id=102, run_number=7, conclusion='failure')]
+        api = self.api
+        self.api = lambda method, path: dict(jobs=[{**stopped, 'run_id': 101}]) if '/runs/101/' in path else api(method, path)
+        self.assertEqual((self.look()['builds'], self.look()['state'], self.look()['sure']), (3, 'failed', 'likely'))
+        self.assertNotIn(f'/repos/{NAME}/actions/jobs/201/logs', [path for path, _ in self.asked])
+
     def test_builds_of_something_else_do_not_count(self):
         for other in (dict(head_sha=BASE), dict(path='.github/workflows/other.yml'), dict(event='push'), dict(head_repository=dict(full_name='fork/thing')), dict(head_repository=None)):
             self.runs = [run(**other)]
