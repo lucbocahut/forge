@@ -45,6 +45,7 @@ RULES = {
     'line': 'the main branch moved: only the next to merge is brought up to date and built again',
     'scarce': 'an agent that holds what only one can use takes other work only when nobody waits for it',
     'ready': 'installed packages are made once for each lock file of the main branch',
+    'leftover': 'the pull request of dropped work is closed, unless somebody else added to it',
     'close': 'signs of a break-in: close and stop first, then call the person',
     'default': 'a day without an answer: the advice is followed, if it can be undone',
     'withdraw': 'a question that no longer matters disappears',
@@ -179,7 +180,8 @@ class Engine(Reports):
             return
         for w in self.db.all('''SELECT w.* FROM work w WHERE w.merged IS NULL AND w.dropped IS NULL AND EXISTS (SELECT 1 FROM work_issue WHERE work = w.id)
                 AND NOT EXISTS (SELECT 1 FROM work_issue x JOIN issue i ON i.project = x.project AND i.number = x.number WHERE x.work = w.id AND i.open AND i.trusted)'''):
-            self.drop(w, 'its issue was closed')
+            still = self.db.value('SELECT 1 FROM work_issue x JOIN issue i ON i.project = x.project AND i.number = x.number WHERE x.work = ? AND i.open', w['id'])
+            self.drop(w, 'Forge may not work on its issue any more' if still else 'its issue was closed')
 
     def drop(self, w, why):
         if w['merged'] or w['dropped'] or self.db.value("SELECT 1 FROM effect WHERE work = ? AND kind = 'merge' AND state = 'open'", w['id']):
@@ -488,6 +490,11 @@ class Engine(Reports):
                     AND NOT EXISTS (SELECT 1 FROM question q WHERE q.project = i.project AND q.kind = 'manager' AND q.ended_at IS NULL AND json_extract(q.data, '$.number') = i.number)''', p['id']):
                 db.write('INSERT OR IGNORE INTO effect (key, project, kind, data, made_at) VALUES (?, ?, ?, ?, ?)',
                          f'close:{p["id"]}:{i["number"]}:{i["version"]}', p['id'], 'close', json.dumps({'number': i['number'], 'version': i['version']}), self.t)
+            for w in db.all('''SELECT id, dropped FROM work w WHERE project = ? AND dropped IS NOT NULL AND strange IS NULL
+                    AND EXISTS (SELECT 1 FROM effect WHERE work = w.id AND kind = 'publish' AND state = 'done')
+                    AND NOT EXISTS (SELECT 1 FROM effect WHERE work = w.id AND (kind = 'close' OR state = 'open'))''', p['id']) if self.rule('leftover') else ():
+                why = 'the owner chose to give it up' if w['dropped'] == 'you chose to' else w['dropped']
+                db.add('effect', key=f'close:work:{w["id"]}', project=p['id'], work=w['id'], kind='close', made_at=self.t, data={'text': f'Forge closes this pull request: {why}. The branch stays.'})
         for m in db.all('SELECT * FROM machine'):
             if self.rule('clean') and m['up'] and m['disk'] >= CLEAN and not db.value("SELECT 1 FROM effect WHERE kind = 'clean' AND state = 'open' AND json_extract(data, '$.machine') = ?", m['name']):
                 works = [r[0] for r in db.all('''SELECT DISTINCT w.id FROM work w JOIN session s ON s.work = w.id WHERE s.machine = ? AND (w.merged IS NOT NULL OR w.dropped IS NOT NULL)
