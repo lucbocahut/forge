@@ -49,6 +49,20 @@ class JudgeTest(unittest.TestCase):
     def test_passed_is_about_one_exact_commit(self):
         self.assertEqual({k: ask()[k] for k in ('kind', 'head', 'state')}, dict(kind='mac', head=HEAD, state='passed'))
 
+    def test_passed_as_soon_as_the_iphone_tester_may_look(self):
+        """The job goes on while somebody uses the app. What was built and tested stays so, however that ends."""
+        steps = lambda built, **look: [dict(name='Build and test', conclusion=built), dict(name='Let Forge look', **look)]
+        going = lambda *a, **k: ask(run(status='in_progress', conclusion=None), [job(status='in_progress', conclusion=None, steps=steps(*a, **k))])
+        now = going('success', status='in_progress', conclusion=None)
+        self.assertEqual((now['state'], now['looking']), ('passed', True))
+        self.assertEqual(going('success', status='queued', conclusion=None)['state'], 'waiting')
+        self.assertEqual(going(None, status='queued', conclusion=None)['state'], 'waiting')
+        ended = ask(run(conclusion='cancelled'), [job(conclusion='cancelled', steps=steps('success', status='completed', conclusion='cancelled'))])
+        self.assertEqual((ended['state'], ended['looking']), ('passed', False))
+        self.assertEqual(ask(run(conclusion='cancelled'), [job(conclusion='cancelled', steps=steps('success', status='completed', conclusion='skipped'))])['state'], 'machine')
+        self.assertEqual(ask(run(status='in_progress'), [job(status='in_progress', runner_id=4, steps=steps('success', status='in_progress'))])['what'], 'wrong runner')
+        self.assertEqual(ask(run(status='in_progress'), [job(status='in_progress', steps=steps('success', status='in_progress'))], used='x')['state'], 'failed')
+
     def test_what_is_not_proven_is_not_passed(self):
         for what, again, this, jobs in (
                 ('wrong runner', False, run(), [job(labels=['macos-latest'])]), ('wrong runner', False, run(), [job(runner_id=4)]),

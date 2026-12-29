@@ -191,6 +191,16 @@ def main(home):
             time.sleep(3600)
         elif act == 'escape':
             result['escape'] = escape()
+        elif act == 'phone':                 # as a model program would: through the tool server of the image
+            asks = [{'id': 1, 'method': 'initialize'}, {'method': 'notifications/initialized'}, {'id': 2, 'method': 'tools/list'},
+                    {'id': 3, 'method': 'tools/call', 'params': {'name': 'tap', 'arguments': {'x': 3, 'y': 4}}}, {'id': 4, 'method': 'tools/call', 'params': {'name': 'run', 'arguments': {}}}]
+            done = subprocess.run(['/usr/local/bin/python3', '-I', '/opt/forge/phone.py'], input='\n'.join(map(json.dumps, asks)) + '\n', capture_output=True, text=True, timeout=60)
+            said = [json.loads(x) for x in done.stdout.splitlines()]
+            if [x['id'] for x in said] != [1, 2, 3, 4] or [c['type'] for c in said[2]['result']['content']] != ['text', 'image'] or 'error' not in said[3]:
+                sys.exit(done.stdout[:2000])
+            result['others'] = {p: reach('forge-egress', p) for p in (8081, 8082, 8792)} | {'socket': os.path.exists('/phone/s')}
+            if any(result['others'].values()):
+                sys.exit(str(result['others']))
         elif act == 'network':
             result['network'] = network(facts)
         else:

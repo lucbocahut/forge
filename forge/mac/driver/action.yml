@@ -1,0 +1,21 @@
+name: Let Forge look
+description: Lets Forge's iPhone tester use the app that this build made, in the simulator it was tested in. Ends at once when Forge does not want to.
+inputs:
+  app:
+    description: The built .app for the simulator
+    required: true
+  simulator:
+    description: The number (UDID) of the simulator that this job made
+    required: true
+  port:
+    description: Where Forge listens on 127.0.0.1 of this Mac
+    default: "8792"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: exec /usr/bin/python3 -I "$GITHUB_ACTION_PATH/look.py"
+      env:
+        FORGE_APP: ${{ inputs.app }}
+        FORGE_SIMULATOR: ${{ inputs.simulator }}
+        FORGE_PORT: ${{ inputs.port }}

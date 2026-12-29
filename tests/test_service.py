@@ -18,6 +18,7 @@ from forge.engine import Engine, Store
 from tests.box.pretend import Pretend
 from tests.box.world import git
 from tests.fake_github import GitHub
+from tests.test_phone import Driver, Papers, post
 from tests.service import world
 from tests.service.world import LIVE, REPO, make, write_settings
 
@@ -131,6 +132,44 @@ class OnAMac(Case):
                          [[], ['The app ends when it starts, 1.'], ['The app ends when it starts, 1.', 'The app ends when it starts, 2.']])
         self.assertEqual(self.db.value("SELECT count(*) FROM effect WHERE kind = 'again'"), 1)
         self.assertEqual({runner for _, runner in asked}, {17})
+
+
+class OnAPhone(Case):
+    MORE = 'mac = 17\n[phone]\nport = 0\n'
+
+    def setUp(self):
+        super().setUp()
+        (self.root / 'forge/agents/pixel.toml').write_text('name = "pixel"\nkind = "inspector"\nlooks_at = "simulator"\nmodel = "codex"\nmemory = 1\n')
+        self.enterContext(patch('forge.service.settings.files.number', lambda where, name, value, low, high: value))      # any free port
+        self.enterContext(patch('forge.service.service.READ', .3)), self.enterContext(patch('forge.service.service.LOOK', .3))
+
+    def test_the_inspector_waits_for_the_simulator_with_its_commit(self):
+        """The Mac check comes first. The first build ended before anybody could look, so its commit is built once more, and that one is used."""
+        seen, builds, drivers = [], [1], []
+        def look(project, now, head, base, since, runner):
+            seen.append(head)
+            return {'head': head, 'state': 'passed', 'builds': builds[0], 'looking': builds[0] > 1, 'stepped': True}
+        def again(project, now, job, d, plan):
+            builds[0] += 1
+            with project.store.together():
+                project.finish(job, True, work=d['work'])
+        self.enterContext(patch('forge.service.service.mac.look', look)), self.enterContext(patch('forge.github.project.Project.do_again', again))
+        self.start()
+        bridge = self.forge.bridge
+        bridge.phones.proofs, bridge.phones.wanted = Papers(), lambda p: (REPO, p['head'], (p['run'], 1)) if bridge.waits(REPO, p['head']) else None
+        self.hub.issue('Owner', 'Say done, simulator', '', ['ready'])
+        self.until(lambda: builds[0] == 2, 300)
+        self.assertEqual([s for s in self.sessions() if s[1] == 'mac'], [('check', 'mac', 'done')])
+        self.assertFalse(self.told('check') and any('iPhone' in t['instructions'] for t in self.told('check')))
+        port, head = bridge.server.server_address[1], seen[-1]
+        self.assertIsNone(post(port, '/hello', {'paper': f'build {"c" * 40} 2'})[1]['key'])
+        drivers.append(Driver(port, post(port, '/hello', {'paper': f'build {head} 2'})[1]['key']))
+        self.until(self.merged, 300)
+        self.assertEqual(drivers[0].did, [{'act': 'tap', 'x': 3, 'y': 4}] if LIVE else [])      # through a real gateway only with real containers
+        self.assertEqual([s for s in self.sessions() if s[1] == 'simulator'], [('check', 'simulator', 'done')])
+        self.assertTrue(any('You have an iPhone' in t['instructions'] for t in self.told('check')))
+        self.until(lambda: drivers[0].ended in (410, 403))
+        self.until(lambda: not list((self.root / 'forge/data/phones').iterdir()))
 
 
 RELEASE = """#!/bin/sh

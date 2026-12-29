@@ -19,6 +19,8 @@ def command(job, secret, kept):
     config = ['developer_instructions = ' + json.dumps(task['instructions'], ensure_ascii=False), 'default_permissions = "forge_runner"',
               'approval_policy = "never"', 'web_search = "disabled"', 'cli_auth_credentials_store = "file"',
               '[shell_environment_policy]', 'inherit = "none"', '[shell_environment_policy.set]', *(f'{k} = {json.dumps(v)}' for k, v in tools.items())]
+    if task.get('phone'):                                  # the policy allows exactly this one. It has to wait for the slowest action
+        config += ['[mcp_servers.phone]', 'command = "/usr/local/bin/python3"', 'args = ["-I", "/opt/forge/phone.py"]', 'tool_timeout_sec = 120', 'default_tools_approval_mode = "approve"']
     (client / 'config.toml').write_text('\n'.join(config) + '\n')
     (job.home / 'schema.json').write_text(json.dumps(task['schema']))
     argv = ['codex', '-a', 'never', 'exec', *(['resume'] if kept else ['--cd', str(job.repository)]), '--json', '--output-last-message', str(job.home / 'answer.json'),

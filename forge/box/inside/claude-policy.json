@@ -3,7 +3,9 @@
   "allowManagedHooksOnly": true,
   "allowManagedPermissionRulesOnly": true,
   "allowManagedMcpServersOnly": true,
-  "allowedMcpServers": [],
+  "allowedMcpServers": [
+    {"serverCommand": ["/usr/local/bin/python3", "-I", "/opt/forge/phone.py"]}
+  ],
   "strictKnownMarketplaces": [],
   "disableClaudeAiConnectors": true,
   "permissions": {
@@ -12,6 +14,7 @@
     "blockReadsOutsideWorkingDirectories": true,
     "allow": [
       "Bash",
+      "mcp__phone",
       "Read(//work/repository/**)",
       "Edit(//work/repository/**)"
     ],

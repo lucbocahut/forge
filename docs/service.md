@@ -8,6 +8,7 @@
 | `briefs.py` | What each agent is told |
 | `ship.py` | Releases, through programs of the owner |
 | `logins.py` | Keeps and renews the sign-ins; signs in as the GitHub App |
+| `simulator.py` | Brings an iPhone inspector and the simulator with its commit together |
 | `sandbox.py` | Proves that the model programs' own sandbox holds on this machine |
 | `proofs.py` | Keeps for some hours which images passed, also over a restart |
 | `settings.py` | Reads the settings and brings the engine's store in line |
@@ -15,7 +16,7 @@
 
 Every part tells the engine's store by itself and reads there what to do. Nothing is handed from one to the other, so the program may die anywhere: agents go on in their containers, and after a new start each part goes on from its own files. Everybody wakes on events and looks around every 10 seconds.
 
-The Mac check (`forge/mac`) is connected: with `mac` set, each commit of that project is also built by GitHub on that Mac. No agent works on a Mac yet, so those that need an iPhone get no work. Nobody scans logs yet either.
+The Mac check (`forge/mac`) is connected: with `mac` set, each commit of that project is also built by GitHub on that Mac. An inspector can use the app of that build in its simulator, see [the iPhone tester](phone.md); no agent builds on a Mac. Nobody scans logs yet either.
 
 ## Installing
 
@@ -59,7 +60,7 @@ memory = 4                        # GB for its tests
 lock = "package-lock.json"        # these three save every agent the installation of packages
 packages = "node_modules"
 install = "npm ci"
-checks = ["code"]                 # besides the tests: code, tryout, privacy, security
+checks = ["code"]                 # besides the tests: code, tryout, privacy, security, simulator
 agents = []                       # empty: all of them
 mac = 17                          # only for an iPhone app: GitHub's number of the runner on your Mac, see mac.md
 ship = "script"                   # or "merge": it is done when it is merged

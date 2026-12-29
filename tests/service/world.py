@@ -69,7 +69,7 @@ class Model:
             return ['.2', 'commit'], done({'title': 'Add it', 'changes': ['A new file.'], 'how_tested': 'By hand.'})
         if self.once('refuse'):
             return [], done({'passed': False, 'findings': [{'where': 'new file', 'problem': 'It says too little.', 'happens_when': 'Always.'}], 'looked_at': ['all of it']})
-        return [], done({'passed': True, 'findings': [], 'looked_at': ['all of it']})
+        return ['phone'] if LIVE and c['about'] == 'simulator' else [], done({'passed': True, 'findings': [], 'looked_at': ['all of it']})
 
 
 class Images:

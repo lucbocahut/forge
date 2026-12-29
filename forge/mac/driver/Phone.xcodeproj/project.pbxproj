@@ -1,0 +1,21 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1; classes = {}; objectVersion = 56; rootObject = F00000000000000000000001;
+	objects = {
+		F00000000000000000000001 = {isa = PBXProject; attributes = {BuildIndependentTargetsInParallel = 1;}; buildConfigurationList = F00000000000000000000002; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base); mainGroup = F00000000000000000000003; projectDirPath = ""; projectRoot = ""; targets = (F00000000000000000000004);};
+		F00000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (F00000000000000000000005); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug;};
+		F00000000000000000000003 = {isa = PBXGroup; children = (F00000000000000000000006, F00000000000000000000007); sourceTree = "<group>";};
+		F00000000000000000000004 = {isa = PBXNativeTarget; buildConfigurationList = F00000000000000000000008; buildPhases = (F00000000000000000000009); buildRules = (); dependencies = (); name = Phone; productName = Phone; productReference = F00000000000000000000007; productType = "com.apple.product-type.bundle.ui-testing";};
+		F00000000000000000000005 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {
+				SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = forge.phone; PRODUCT_NAME = Phone; CODE_SIGNING_ALLOWED = NO; ENABLE_USER_SCRIPT_SANDBOXING = YES; ONLY_ACTIVE_ARCH = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};};
+		F00000000000000000000006 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Phone.swift; sourceTree = "<group>";};
+		F00000000000000000000007 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = Phone.xctest; sourceTree = BUILT_PRODUCTS_DIR;};
+		F00000000000000000000008 = {isa = XCConfigurationList; buildConfigurations = (F0000000000000000000000B); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug;};
+		F00000000000000000000009 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (F0000000000000000000000A); runOnlyForDeploymentPostprocessing = 0;};
+		F0000000000000000000000A = {isa = PBXBuildFile; fileRef = F00000000000000000000006;};
+		F0000000000000000000000B = {isa = XCBuildConfiguration; name = Debug; buildSettings = {};};
+	};
+}

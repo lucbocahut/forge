@@ -18,6 +18,7 @@
 - Without a model and without packages there is no gateway at all.
 - Helpers of different sessions cannot reach each other.
 - Inspectors have no tool to change files, and a file they hand in is not even read.
+- One more way out, only for the iPhone tester: named actions for one simulator, at most 4 KB each, through a socket that only its own gateway sees. The model programs may start one tool server, and only the one in the image.
 - Links that leave the project and links to other projects are refused.
 - A report must fit how the container really ended.
 

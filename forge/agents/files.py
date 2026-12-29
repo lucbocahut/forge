@@ -18,7 +18,7 @@ LOOKS_AT = {          # the engine's names for the checks
     'tryout': ('read', 'packages', 3, 20),
     'privacy': ('read', 'none', 2, 20),
     'security': ('read', 'none', 2, 20),
-    'simulator': ('read', 'none', 14, 20),
+    'simulator': ('read', 'none', 3, 20),             # the simulator itself is on the Mac, held by the build that passed
 }
 CODE = ('none', 'read', 'write')
 NETWORK = ('none', 'packages')

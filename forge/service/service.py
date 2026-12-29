@@ -34,6 +34,7 @@ from .logins import Lost
 from .proofs import Proofs, ground
 from .sandbox import HOURS
 from .settings import MAC, furnish
+from .simulator import Bridge
 
 LOG = logging.getLogger('forge')
 LOOK = 10                      # seconds: everybody looks around at least this often
@@ -136,6 +137,8 @@ class Hands(Part):
 
     def turn(self):
         self.runner.step(self.commands(), self.hear)
+        if self.forge.bridge:
+            self.forge.bridge.phones.leave({s.fence for s in self.runner.all() if not s.has('gone')})
         self.first.set()
         return LOOK
 
@@ -157,7 +160,11 @@ class Hands(Part):
             raise NotYet(f'the image of {agent.name} is being made or proven', free=f.images.coming(agent))
         if c['task'] != 'scan' and not f.hubs[c['project']].has(*[x for x in (c['head'], c['tip']) if x]):
             raise NotYet('its commits are being fetched')
-        return briefs.assignment(self.db, c, agent, project, image, f.hubs[c['project']].text, self.said, lambda: self.failed_release(c['project']), f.images.of(f.tester(project)))
+        phone = f.bridge.folder(c) if c['about'] == 'simulator' else None
+        given = briefs.assignment(self.db, c, agent, project, image, f.hubs[c['project']].text, self.said, lambda: self.failed_release(c['project']), f.images.of(f.tester(project)))
+        if phone:
+            given['settings']['phone'] = str(phone)
+        return given
 
     def failed_release(self, repo):
         try:
@@ -195,7 +202,7 @@ class Hub(Part):
 
     def __init__(self, forge, project):
         super().__init__(forge, project.repo)
-        self.project, self.wanted, self.guard, self.read_at, self.looked = project, set(), threading.Lock(), 0, {}
+        self.project, self.wanted, self.guard, self.read_at, self.sought, self.looked = project, set(), threading.Lock(), 0, 0, {}
         self.folder = forge.folder(project.repo)
 
     def open(self):
@@ -220,6 +227,9 @@ class Hub(Part):
             self.read_at = away or now + READ
         if p['tip'] and p['lock_tip'] != p['tip'] and (p['lock'] or self.project.lock):
             self.packages(p)
+        if self.forge.bridge and now >= self.sought + READ:
+            self.sought = now
+            self.forge.bridge.seek(self, now)
         with self.guard:
             wanted = set(self.wanted)
         if wanted and self.github.fetch(now, *wanted) is None:
@@ -391,6 +401,20 @@ class Mac(Part):
         return 60
 
 
+class Phones(Part):
+    """Lets the simulators of the Mac in, and ends those that are late, silent or not wanted any more."""
+
+    def open(self):
+        self.forge.bridge.open()
+
+    def turn(self):
+        self.forge.bridge.phones.tidy(self.forge.bridge.waits)
+        return LOOK
+
+    def close(self):
+        self.forge.bridge.close()
+
+
 class Renewing(Part):
     """Renews one sign-in in time, and says so when only a person can help."""
 
@@ -453,6 +477,9 @@ class Forge:
         self.parts += [part(self, p) for p in settings.projects.values() for part in ((Gate, Ship) if p.ship == 'script' else (Gate,))]
         if any(p.mac for p in settings.projects.values()):
             self.parts.append(Mac(self, MAC))
+        self.bridge = Bridge(self, Store) if any(p.mac for p in settings.projects.values()) and any(a.looks_at == 'simulator' for a in settings.crew.values()) else None
+        if self.bridge:
+            self.parts.append(Phones(self, 'phones'))
         self.renewing = {name: Renewing(self, keeper) for name, keeper in logins.keepers.items()}
         self.parts += self.renewing.values()
 

@@ -82,12 +82,12 @@ class Boundary:
             raise Refused("a model program needs the host's AppArmor profile, or its own sandbox does not work")
         return out + (['--security-opt', f'seccomp={self.seccomp}'] if self.seccomp else [])
 
-    def gateway(self, base, net, labels, image, program, packages):
+    def gateway(self, base, net, labels, image, program, packages, phone=None):
         self.outside()
         command = ['-I', '/opt/forge/gateway.py', *(['--provider', program] if program else []), *([] if packages else ['--no-registry']),
-                   *(['--registry-socket', '/packages/registry.sock'] if packages and self.packages else [])]
+                   *(['--registry-socket', '/packages/registry.sock'] if packages and self.packages else []), *(['--phone-socket', '/phone/s'] if phone else [])]
         self.helper(base + '-gateway', networks=[net, self.uplink], labels=labels, image=image, command=command, memory_mb=GATEWAY_MB, processes=64,
-                    mounts=[('bind', str(self.packages), '/packages', False)] if packages and self.packages else [],
+                    mounts=[*([('bind', str(self.packages), '/packages', False)] if packages and self.packages else []), *([('bind', str(phone), '/phone', False)] if phone else [])],
                     aliases=['forge-egress', *(['forge-registry'] if packages else [])])
 
     def answers(self, base):
@@ -189,6 +189,9 @@ class Boundary:
             raise Refused('the image or the limits are not usable')
         if settings['network'] not in ('packages', 'none') or settings['code'] not in ('write', 'read', 'none'):
             raise Refused('unknown network or code access')
+        phone = settings.get('phone')                          # the folder with this session's door to an iPhone, see forge/mac/phones.py
+        if phone and (not program or ',' in str(phone)):
+            raise Refused('only a model program gets a phone')
         if ',' in str(folder) or (self.packages and ',' in str(self.packages)):
             raise Refused('a folder name with a comma')
         self.qualify()
@@ -201,7 +204,7 @@ class Boundary:
                     memory_mb=KEEPER_MB, processes=16)
         packages = settings['network'] == 'packages'
         if program or packages:
-            self.gateway(base, net, labels, image, program, packages)
+            self.gateway(base, net, labels, image, program, packages, phone)
         extra = ['--dns', '127.0.0.1', '--tmpfs', '/tmp:rw,nosuid,nodev,size=256m', '--workdir', '/work', '--env', 'HOME=/work/home', *self.closed(program)]
         made = self.container(base + '-agent', labels, image=image, command=['-I', '/opt/forge/job.py'], networks=[net], init=True, user='1000:1000',
                               mounts=[('volume', work, '/work', True), ('bind', str(folder), '/run/forge-input', False)], memory_mb=memory,

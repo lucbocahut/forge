@@ -33,6 +33,7 @@ INFERENCE_PATHS = frozenset({'/v1/messages', '/v1/messages?beta=true',
 MAX_INFERENCE_BODY = 8 * 1024**2
 MAX_INFERENCE_RESPONSE = 64 * 1024**2
 INFERENCE_SECONDS = 600
+MAX_ACTION, MAX_SCREEN, ACTION_SECONDS = 4096, 5 * 1024**2, 90
 MAX_ACTIVE = 2
 MAX_CONNECTIONS = 8
 
@@ -176,6 +177,10 @@ class Handler(socketserver.StreamRequestHandler):
             length = headers.get('content-length', '')
             if not length.isdecimal() or int(length) > MAX_INFERENCE_BODY or 'transfer-encoding' in headers:
                 raise ValueError('invalid inference request length')
+        elif self.server.mode == 'phone':
+            length = headers.get('content-length', '')
+            if not length.isdecimal() or int(length) > MAX_ACTION or 'transfer-encoding' in headers:
+                raise ValueError('invalid action length')
         elif headers.get('content-length','0')!='0' or 'transfer-encoding' in headers:
             raise ValueError('request body is forbidden')
         return method,target,headers
@@ -205,6 +210,9 @@ class Handler(socketserver.StreamRequestHandler):
                 if method != 'POST' or target not in INFERENCE_PATHS:
                     self.reply(403); return
                 if self.admit(): self.inference(target, headers)
+            elif self.server.mode == 'phone':
+                if method != 'POST' or target != '/act': self.reply(403); return
+                if self.admit(): self.phone(int(headers['content-length']))
             else:
                 if method not in {'GET','HEAD'}:self.reply(403);return
                 host,path=registry_target(target)
@@ -216,6 +224,20 @@ class Handler(socketserver.StreamRequestHandler):
         finally:
             if timer: timer.cancel()
             if self.admitted:self.server.slots.release()
+
+    def phone(self, length):
+        """One action for the iPhone of this session. The other end of the socket decides what is allowed; nothing else leads there."""
+        body = b''
+        while len(body) < length:
+            chunk = self.rfile.read(length - len(body))
+            if not chunk: raise ValueError('incomplete action')
+            body += chunk
+        with closing(CacheConnection(self.server.phone_socket, timeout=ACTION_SECONDS)) as upstream:
+            upstream.request('POST', '/act', body=body)
+            response = upstream.getresponse()
+            answer = response.read(MAX_SCREEN + 1)
+            if len(answer) > MAX_SCREEN: raise ValueError('answer exceeds limit')
+            self.reply(response.status, answer, [('Content-Type', 'application/json')])
 
     def inference(self, path, headers):
         """Stream the job's fixed host broker; no provider key enters this process."""
@@ -353,6 +375,7 @@ if __name__=='__main__':
     # Without a cache socket the registry goes to the public hosts itself, so
     # a worker that may not use packages needs it off, not only unmounted.
     parser.add_argument('--no-registry', action='store_true')
+    parser.add_argument('--phone-socket')
     args = parser.parse_args()
     REGISTRIES = registries()
     with ExitStack() as stack:
@@ -363,6 +386,10 @@ if __name__=='__main__':
             inference_server = stack.enter_context(Server(('0.0.0.0',8082),'inference'))
             inference_server.provider_socket = args.provider_socket
             threading.Thread(target=inference_server.serve_forever, daemon=True).start()
+        if args.phone_socket:
+            phone_server = stack.enter_context(Server(('0.0.0.0',8083),'phone'))
+            phone_server.phone_socket = args.phone_socket
+            threading.Thread(target=phone_server.serve_forever, daemon=True).start()
         if not args.no_registry:
             registry_server = stack.enter_context(Server(('0.0.0.0',8081),'registry'))
             registry_server.cache_socket = args.registry_socket
