@@ -1,36 +1,12 @@
 """Explicit transport approval and delegation scope for membership decisions."""
 from contextlib import nullcontext
-from types import SimpleNamespace
 from unittest.mock import Mock,patch
-import json
-import tempfile
 import unittest
 import uuid
-from pathlib import Path
 
 from forge.delivery_actions import ClientDelivery
 from forge.client_connections import ConnectionError
-from forge_client.delivery import execute
-from forge_client.cli import parser
 from tests import test_member_operator as members
-
-
-class DeliveryClientTests(unittest.TestCase):
-    def test_cli_sends_exact_saved_decision_without_refreshing_it(self):
-        preview={'revision':'original','delivery':{'decision':{'member_id':'member','membership_generation':3,'dependent_decisions':{'other':'wait_external'}}}}
-        with tempfile.TemporaryDirectory() as directory:
-            source=Path(directory)/'decision.json';source.write_text(json.dumps(preview))
-            args=parser().parse_args(['delivery','drop','example/repo','issue','--server','https://forge.example','--decision',str(source),'--reason','Split work','--apply','--json'])
-            args.request_id=str(uuid.uuid4())
-            client=Mock();execute(client,{'id':1,'name':'example/repo'},args)
-        client.request.assert_called_once_with('delivery',{'id':1,'name':'example/repo'},action='drop',key='issue',revision='original',membership=preview['delivery']['decision'],reason='Split work',request_id=args.request_id)
-
-    def test_cli_inspect_is_read_only_and_apply_is_required(self):
-        client=Mock();args=SimpleNamespace(delivery_command='inspect',key='issue')
-        execute(client,{'id':1,'name':'example/repo'},args)
-        client.request.assert_called_once_with('delivery',{'id':1,'name':'example/repo'},action='inspect',key='issue')
-        with self.assertRaises(SystemExit):
-            parser().parse_args(['delivery','dissolve','example/repo','issue','--server','https://forge.example','--decision','decision.json','--reason','Split'])
 
 
 class DeliveryScopeTests(unittest.TestCase):

@@ -7,7 +7,7 @@ import random
 import tempfile
 import unittest
 
-from forge.machines import disk, inventory, usage
+from forge.machines import disk, inventory, models, usage
 from forge.machines.allocate import capacity, decide, problems
 
 GB = 1024
@@ -155,6 +155,17 @@ class Facts(unittest.TestCase):
             (self.dir / name).write_text(text)
         self.assertEqual(usage.read(self.dir), usage.Use(310, 310, 900, 1, 2.5, 7))
         self.assertIsNone(usage.read(self.dir / 'gone'))
+
+    def test_what_an_answer_says_about_a_model(self):
+        says = lambda *a, **k: tuple(models.learn(*a, **k).values())
+        self.assertEqual(says(200), ('ok', 0))
+        self.assertEqual([says(429, n)[1] for n in range(4)], [300, 900, 3600, 3600])
+        self.assertEqual(says(429, resets_at=8000, now=1000), ('limit', 7030))
+        self.assertEqual(says(429, resets_at=900, now=1000), ('limit', 300))                  # already over: a mistake
+        self.assertEqual(says(429, retry_after=1), ('limit', 60))
+        self.assertEqual((says(401), says(401, 1)), (('limit', 60), ('signed out', 0)))
+        self.assertEqual(says(529), ('limit', 60))
+        self.assertIsNone(models.learn(400))
 
     def test_only_named_and_unused_work_is_removed(self):
         for w in 'w1', 'w2', 'w3', 'other':

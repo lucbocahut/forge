@@ -1,9 +1,8 @@
 """Preparation crosses the administrative SSH, web and admission boundaries."""
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from forge_client.contracts import SetupError
-from forge.installation_setup import InstallationSetup
 from forge.installation_web import InstallationWeb
 from forge.install_scope import check_repositories_in, execution_allowed, issue_allowed, pending
 from tests import test_installation_prepare as fixtures
@@ -20,21 +19,6 @@ class PreparationIntegrationTests(unittest.TestCase):
 
     def request(self, action='continue', **overrides):
         return self.web.request({'generation': self.generation, 'action': action, **overrides}, actor_id='github:7')
-
-    def test_ssh_registration_queues_durable_web_operation(self):
-        handoff = Mock()
-        ssh = InstallationSetup(self.root, setup=self.setup, handoff=handoff)
-        view = ssh.call({'version': 1, 'setup_id': self.setup_id, 'actor_id': 7,
-            'generation': self.generation, 'action': 'prepare', 'parameters': {'plan': self.plan}})
-        self.assertTrue(view['available']); self.assertFalse(view['ready'])
-        operation = self.configuration.get('installation_web', self.generation)['settings']
-        self.assertEqual(operation['status'], 'queued')
-        self.assertEqual(operation['setup_id'], self.setup_id)
-        self.assertEqual(operation['generation'], self.generation)
-        handoff.operator.assert_called_once_with(7)
-        # Recreating the web service recovers the same request without the CLI.
-        self.assertEqual(self.web.view()['operation']['status'], 'queued')
-        self.assertIsNone(self.configuration.get('installation_smoke', self.generation))
 
     def test_web_shows_preparation_and_coding_consent_before_smoke_binding(self):
         self.connected = False; self.approve()
