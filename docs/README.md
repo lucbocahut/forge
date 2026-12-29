@@ -1,7 +1,9 @@
 # Documentation
 
 Forge is being rebuilt; see the [README](../README.md) for what works now.
-These pages describe the old server. They stay only while its code is still on
+Two pages describe new parts: [the engine](engine.md) and [the connection to GitHub](github.md).
+
+All others describe the old server. They stay only while its code is still on
 `main`. The complete old version, with all its documentation, is on the
 [`old-forge`](https://github.com/lucbocahut/forge/tree/old-forge) branch.
 Commands that start with `forge install` belong to the old client and exist only there.

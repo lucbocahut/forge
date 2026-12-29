@@ -15,7 +15,9 @@ branch. It is no longer developed.
 
 | Directory | What it is |
 | --- | --- |
-| `forge/` | The old server, which leaves piece by piece. New parts are packages of their own beside it |
+| `forge/engine`, `forge/agents`, `forge/box`, `forge/github`, `forge/machines` | The new Forge, not yet joined together: what happens next, who does it, the locked room it happens in, GitHub, and room on each machine |
+| `simulation/` | A made-up world in which the new parts are tried out |
+| `forge/`, everything else | The old server, which leaves piece by piece. It cannot be installed from here |
 | `forge_client/` | One file of shared checks that the old server still uses |
 | `ui/` | What is left of the old web app (Nuxt): sign-in and repository settings. The new screens will be built here |
 | `deploy/` | The old worker image and its isolation policies |
@@ -29,7 +31,8 @@ Open issues say what is being built.
 The Python code uses only the standard library:
 
 ```sh
-python3 -m unittest discover -s tests
+python3 tools/run_tests.py             # everything, side by side
+python3 -m unittest tests.test_store_db  # one file
 ```
 
 The web app has unit tests and browser tests; see [`ui/README.md`](ui/README.md):
