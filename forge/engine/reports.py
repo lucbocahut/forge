@@ -95,6 +95,8 @@ class Reports:
         used = f.get('used')
         if s and used and s['tokens_out'] is None:         # spent is spent, also when the result comes too late
             self.db.write('UPDATE session SET model = ?, tokens_in = ?, tokens_cached = ?, tokens_out = ? WHERE id = ?', used.get('model', s['model']), used['in'], used.get('cached', 0), used['out'], s['id'])
+        if not s and f['fence'].startswith('mac:'):
+            return self.mac_beside(f['result'])
         if not s or s['ended_at'] is not None:
             return 'known' if s and s['ending'] == 'done' else 'gone'
         if f.get('away'):                  # the model refused: nobody's failure
@@ -103,6 +105,8 @@ class Reports:
         if isinstance(f['result'], dict) and f['result'].get('failed'):
             self.end(s, 'failed')
             self.note(f'It failed: {str(f["result"]["failed"])[:600]}', s['project'], s['work'])
+            if f['result'].get('cannot') is True and s['task'] == 'check' and s['work'] and self.rule('cannot'):
+                self.cannot(s, str(f['result']['failed'])[:600])
             return 'taken'
         try:
             with self.db.attempt():
@@ -145,6 +149,48 @@ class Reports:
         else:
             self.db.add('verdict', work=s['work'], head=s['head'], name='mac', passed=int(state == 'passed'), session=s['id'], finding=words(result['finding'], 12000) if state == 'failed' else '')
 
+    def mac_beside(self, result):
+        """The answer came while other checks run on that commit. Only a failure counts now; the rest is asked again when it is the Mac's turn.
+        It has no session, because a job has one at a time, so it stands with the other checks that GitHub runs."""
+        db = self.db
+        w = db.row("SELECT w.* FROM work w JOIN stage g ON g.work = w.id WHERE w.head = ? AND g.stage = 'inspection'", result['head'])
+        if not w or result['state'] != 'failed' or 'mac' not in json.loads(w['checks']):
+            return 'known'
+        db.write('''INSERT INTO public VALUES (?, ?, 'failed', ?, (SELECT coalesce(max(id), 0) FROM session)) ON CONFLICT DO UPDATE SET state = 'failed', failed = excluded.failed, after = excluded.after''',
+                 w['id'], w['head'], json.dumps({'mac': words(result['finding'], 12000)}))
+        s = self.open_session(w['id'])
+        if s:
+            self.end(s, 'dropped')         # whatever it would say, there will be another commit
+        self.note('The Mac build failed, so it goes back at once.', w['project'], w['id'])
+        return 'taken'
+
+    def cannot(self, s, why):
+        """Not a finding: this agent cannot do this check. Another one may try, then the manager decides."""
+        db, w, name = self.db, self.db.row('SELECT * FROM work WHERE id = ?', s['work']), s['about']
+        if w['head'] != s['head'] or w['merged'] or w['dropped']:
+            return
+        extra = self.may_go(w, name)
+        if extra and db.value('SELECT 1 FROM verdict WHERE work = ? AND name = ? AND passed AND NOT counts', w['id'], name):
+            return self.leave_out(w, name, 'as decided before')          # the same check on a newer commit
+        by = db.value("SELECT a.model FROM session x JOIN agent a ON a.id = x.agent WHERE x.work = ? AND x.task = 'build' AND x.ending = 'done' ORDER BY x.id DESC LIMIT 1", w['id'])
+        crew = db.all('SELECT a.id, a.model FROM agent a JOIN allowed l ON l.agent = a.id WHERE l.project = ? AND a.role = ? AND a.active', w['project'], name)
+        tried = {r[0] for r in db.all("SELECT agent FROM session WHERE work = ? AND head = ? AND about = ? AND ending = 'failed'", w['id'], w['head'], name)}
+        if len(tried) < 2 and [a for a in [a for a in crew if a['model'] != by] or crew if a['id'] not in tried]:
+            return
+        self.wake(w['project'], 'cannot', f'cannot:{s["id"]}', work=w['id'], data={'check': name, 'why': why, 'may_be_left_out': extra, 'otherwise': 'The same check is tried once more.'})
+
+    def may_go(self, w, name):
+        """Only what a manager added. What the project always wants, or wants for such files, stays."""
+        p = self.db.row('SELECT checks, checks_when FROM project WHERE id = ?', w['project'])
+        return name in EXTRA and name in json.loads(w['checks']) and name not in json.loads(p['checks']) and name not in json.loads(p['checks_when'])
+
+    def leave_out(self, w, name, why):
+        """Written down as decided, not as checked: `passed` and not `counts`."""
+        s = self.db.value("SELECT max(id) FROM session WHERE work = ? AND head = ? AND task = 'check' AND about = ?", w['id'], w['head'], name)
+        if s and not self.db.value('SELECT 1 FROM verdict WHERE work = ? AND head = ? AND name = ?', w['id'], w['head'], name):
+            self.db.add('verdict', work=w['id'], head=w['head'], name=name, passed=1, counts=0, session=s, finding=f'Left out by the manager: {why}'[:4000])
+            self.note(f'The check {name} is left out: {why}', w['project'], w['id'])
+
     def mac_trouble(self, s, why):
         """Twice the manager may say what to do. After that somebody has to look at the Mac."""
         db, p, cause = self.db, s['project'], f'mac:{s["project"]}'
@@ -182,6 +228,12 @@ class Reports:
             w = db.row('SELECT * FROM work WHERE id = ? AND project = ?', number, p['id'])
             need(w and not w['repairs'], 'that is not its work')
             self.drop(w, 'the manager planned it differently')
+        for x in result.get('leave_out', []):
+            w = db.row('SELECT * FROM work WHERE id = ? AND project = ? AND merged IS NULL AND dropped IS NULL', x['work'], p['id'])
+            if w and self.may_go(w, x['check']):
+                self.leave_out(w, x['check'], words(x['why'], 1000))
+            else:
+                self.note(f'The check {str(x["check"])[:40]} cannot be left out.', p['id'], w and w['id'])
         before = {r[0] for r in db.all('''SELECT x.number FROM work_issue x JOIN work w ON w.id = x.work WHERE x.project = ? AND w.merged IS NULL AND w.dropped IS NULL''', p['id'])}
         before -= {r[0] for r in db.all("SELECT number FROM event WHERE session = ? AND kind IN ('split', 'again')", s['id'])}     # this replaces a part that was dropped; other parts may go on
         for x in result.get('works', []):
@@ -297,6 +349,8 @@ class Reports:
         w = self.unfinished(f)
         if not w or w['head'] != f['head']:
             return 'gone'
+        if self.db.value("SELECT 1 FROM public WHERE work = ? AND head = ? AND json_type(failed) = 'object'", w['id'], f['head']):
+            return 'known'                 # the Mac already sent it back, with a reason
         failed, state = [n for n in f['failed'] if n != 'mac' or 'mac' not in json.loads(w['checks'])], f['state']
         if state == 'failed' and f['failed'] and not failed:
             state = 'running'              # only the Mac: its own check says whose fault that is

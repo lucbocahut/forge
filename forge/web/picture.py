@@ -274,7 +274,7 @@ class Picture:
     def past(self, w):
         """What happened to this job, in order."""
         db, out, built = self.db, [], 0
-        for s in db.all('''SELECT s.*, a.name, a.model, t.result, v.passed, v.finding FROM session s JOIN agent a ON a.id = s.agent LEFT JOIN trial t ON t.session = s.id
+        for s in db.all('''SELECT s.*, a.name, a.model, t.result, v.passed, v.counts, v.finding FROM session s JOIN agent a ON a.id = s.agent LEFT JOIN trial t ON t.session = s.id
                 LEFT JOIN verdict v ON v.session = s.id AND v.name <> 'test' WHERE s.work = ? AND s.ended_at IS NOT NULL ORDER BY s.ended_at''', w['id']):
             n = shown(s['name'])
             if s['ending'] == 'done' and s['task'] == 'build':
@@ -283,7 +283,7 @@ class Picture:
             elif s['ending'] == 'done' and s['result']:
                 text = {'passed': 'The tests passed', 'failed': 'The tests failed', 'conflict': 'It no longer fitted the main version'}[s['result']]
             elif s['ending'] == 'done':
-                text = f'{n} passed it' if s['passed'] else f'{n} sent it back: {s["finding"] or "something is missing"}'
+                text = f'{n} could not check it, and it was left out' if s['passed'] and not s['counts'] else f'{n} passed it' if s['passed'] else f'{n} sent it back: {s["finding"] or "something is missing"}'
             else:
                 text = {'paused': f'{n} made room for something urgent', 'away': f'{n} had to stop: {called(s["model"] or "the machine")} was not there', 'dropped': f'{n} stopped'}.get(s['ending'], f'{n} stopped without a result')
             out.append((s['ended_at'], text))
@@ -369,7 +369,7 @@ class Picture:
         """The newest events, each as who and what."""
         db, out = self.db, []
         name = lambda p: called(self.projects[p]['name'])
-        for s in db.all('''SELECT s.*, a.name, w.title, t.result, v.passed, v.finding FROM session s JOIN agent a ON a.id = s.agent LEFT JOIN work w ON w.id = s.work LEFT JOIN trial t ON t.session = s.id
+        for s in db.all('''SELECT s.*, a.name, w.title, t.result, v.passed, v.counts, v.finding FROM session s JOIN agent a ON a.id = s.agent LEFT JOIN work w ON w.id = s.work LEFT JOIN trial t ON t.session = s.id
                 LEFT JOIN verdict v ON v.session = s.id AND v.name <> 'test' WHERE s.id > (SELECT coalesce(max(id), 0) - 60 FROM session) AND s.ended_at IS NOT NULL AND s.work IS NOT NULL'''):
             if s['ending'] in FAILED:
                 did = f'stopped without a result on {s["title"]}. Somebody goes on with it.'
@@ -382,7 +382,7 @@ class Picture:
             elif s['result']:
                 did = {'passed': f'ran the tests of {s["title"]}: they pass.', 'failed': f'ran the tests of {s["title"]}: they fail.', 'conflict': f'found that {s["title"]} no longer fits the main version.'}[s['result']]
             else:
-                did = f'passed {s["title"]}.' if s['passed'] else f'sent {s["title"]} back: {s["finding"] or "something is missing"}.'
+                did = f'could not check {s["title"]}, and it was left out.' if s['passed'] and not s['counts'] else f'passed {s["title"]}.' if s['passed'] else f'sent {s["title"]} back: {s["finding"] or "something is missing"}.'
             out.append((s['ended_at'], 1, s['id'], shown(s['name']), did))
         made = {}
         for w in db.all('SELECT * FROM work ORDER BY id DESC LIMIT 25'):

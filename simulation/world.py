@@ -80,6 +80,7 @@ class World:
         self.public_fails, self.install_fails, self.takes = 0.0, False, True
         self.vague = False                    # a model at its limit does not say until when
         self.builds, self.mac_free, self.mac_silent = {}, 0.0, 0.0     # what GitHub's runner on the Mac did with each commit; how often the Mac itself fails
+        self.left_out = set()                 # checks that a manager left out, for each work
         self.kept, self.packages = {}, []                             # results on the machines; packages made: (machine, project, lock)
         self.passed = set()                   # (head, tip) for tests, (head, name) for inspectors
         # how bad it is
@@ -464,6 +465,8 @@ class World:
     def do_check(self, c):
         p, head = c['project'], self.heads.get(c['head'])
         if c['about'] != 'test':
+            if self.spec(c).get('cannot') == c['about']:
+                return {'failed': 'It needs a real phone, and there is none.', 'cannot': True}
             ok = c['about'] not in head['bugs']
             if ok:
                 self.passed.add((c['head'], c['about']))
@@ -488,9 +491,12 @@ class World:
 
     def do_manage(self, c):
         """A manager that reads its events. It knows the issue, not what other sessions knew."""
-        out, p = {'works': [], 'ask': [], 'drop': [], 'nothing': []}, c['project']
+        out, p = {'works': [], 'ask': [], 'drop': [], 'leave_out': [], 'nothing': []}, c['project']
         for e in c['events']:
             i, data = self.issues[p].get(e['number']), json.loads(e['data'])
+            if e['kind'] == 'cannot' and data['may_be_left_out']:
+                out['leave_out'].append({'work': e['work'], 'check': data['check'], 'why': data['why']})
+                self.left_out.add((e['work'], data['check']))
             if not i or not i['open']:
                 continue
             if i['parts'][0].get('puzzle'):
@@ -584,7 +590,7 @@ class World:
             return {'ok': False}
         if h['work'] in self.merged:
             self.wrong('merged twice')
-        if (c['head'], c['tip']) not in self.passed or any((c['head'], n) not in self.passed for n in h['needs']):
+        if (c['head'], c['tip']) not in self.passed or any((c['head'], n) not in self.passed and (c['work'], n) not in self.left_out for n in h['needs']):
             self.wrong('merged without every check on that commit')
         if 'mac' in h['needs'] and h['on'] != on:
             self.wrong('merged a Mac build of something else')
