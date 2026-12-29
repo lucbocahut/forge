@@ -3,4 +3,4 @@ kind = "inspector"
 looks_at = "use"
 model = "claude"
 needs = ["web", "database", "browser", "images"]
-memory = 4
+memory = 3

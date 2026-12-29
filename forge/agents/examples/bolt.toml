@@ -2,4 +2,4 @@ name = "bolt"
 kind = "builder"
 model = "codex"
 needs = ["web", "database"]
-memory = 8
+memory = 6
