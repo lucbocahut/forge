@@ -24,8 +24,8 @@ def option(agent, memory, machine='linux', needs=(), model=None):
     return {'agent': agent, 'memory_mb': memory * GB, 'needs': list(needs), 'model': model, 'machine': machine}
 
 
-def request(id, *options, writes=False):
-    return {'id': id, 'writes': writes, 'options': list(options)}
+def request(id, *options, writes=False, no_room_since=None):
+    return {'id': id, 'writes': writes, 'no_room_since': no_room_since, 'options': list(options)}
 
 
 class Allocate(unittest.TestCase):
@@ -74,6 +74,14 @@ class Allocate(unittest.TestCase):
         again = self.one(request(1, option('A', 8)), bookings=[booking('s1', a['agent'], 8, since=100)])
         self.assertEqual((again['answer'], again['for']), ('wait', ['s1']))
 
+    def test_room_is_kept_for_who_found_none_for_three_hours(self):
+        live = [booking('s1', 'A', 20), booking('s2', 'B', 10)]
+        ask = lambda now, live: decide(now, [machine()], live, [], [request(1, option('Small', 4)), request(2, option('Large', 12), no_room_since=0)])
+        self.assertEqual([a['answer'] for a in ask(10799, live)], ['grant', 'wait'])
+        small, large = ask(10800, live)
+        self.assertEqual((small['why'], small['no_room'], large['for']), ('linux keeps its free memory for a job that has waited for hours', True, ['s1', 's2']))
+        self.assertEqual([a['answer'] for a in ask(10800, live[:1])], ['grant', 'grant'])       # there is room for both now
+
     def test_promises_hold_for_any_facts(self):
         for seed in range(3000):
             r = random.Random(seed)
@@ -81,7 +89,7 @@ class Allocate(unittest.TestCase):
                         machine('linux', r.choice([8, 24, 44]), offers={'browser': r.choice([None, 1, 2]), 'database': None}, inside=r.choice([None, 'mac']), disk=r.random())]
             agents = {f'a{i}': option(f'a{i}', r.randint(1, 14), r.choice(['mac', 'linux', None]), r.sample(['xcode', 'browser', 'database'], r.choice([0, 0, 1, 2])), r.choice([None, 'm', 'n'])) for i in range(9)}
             models = [{'name': n, 'state': r.choice(['ok', 'ok', 'limit', 'signed out']), 'until': r.randint(0, 200)} for n in 'mn']
-            requests = [request(i, *r.sample(list(agents.values()), r.randint(0, 4)), writes=r.random() < .5) for i in range(8)]
+            requests = [request(i, *r.sample(list(agents.values()), r.randint(0, 4)), writes=r.random() < .5, no_room_since=r.choice([None, -20000, -5000])) for i in range(8)]
             live = []
             for now in (0, 100, 200):                 # what is granted stays booked, some of it ends
                 facts = machines, live, models, requests

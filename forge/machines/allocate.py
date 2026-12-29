@@ -7,15 +7,17 @@ machine   name, size_mb (all its memory), fixed_mb (never given to agents), insi
 booking   id, agent, machine, memory_mb, needs [capabilities], since. It counts in full until the work engine removes it, which
           it does only when the container is proven gone.
 model     name, state ('ok', 'limit', 'signed out'), until
-request   id, writes (needs disk), options [{agent, memory_mb, needs, model, machine (None: any that offers what it needs)}],
+request   id, writes (needs disk), no_room_since (since when its answers were `no_room`, or None), options [{agent, memory_mb, needs, model, machine (None: any that offers what it needs)}],
           the preferred one first
 
 answer    grant:  agent, machine, limits (what the container gets, exactly what was booked)
           wait:   why (for a person), for (the sessions, machine or model it waits for), until (when that is known),
-                  never (waiting does not help: a person must change something)
+                  never (waiting does not help: a person must change something), no_room (only memory is missing)
 
-The order of the requests is the work engine's. The rule is the simplest one: the first who fits, starts.
+The order of the requests is the work engine's, and the first who fits, starts. One exception: a request that has found no room
+for three hours is answered first, and the room it needs is kept for it. Otherwise small jobs can keep a large one out for days.
 """
+PATIENCE = 3 * 3600
 FULL = .97               # of the disk: nothing that writes much may begin
 
 
@@ -42,12 +44,13 @@ class Table:
         self.models = {m['name']: m for m in models}
         self.live = sorted((dict(b) for b in bookings), key=lambda b: (b['since'], str(b['id'])))
         self.room = {n: capacity(m, machines) for n, m in self.machines.items()}
+        self.kept = dict.fromkeys(self.machines, 0)
 
     def on(self, name):
         return [b for b in self.live if b['machine'] == name]
 
     def free(self, name):
-        return self.room[name] - sum(b['memory_mb'] for b in self.on(name))
+        return self.room[name] - self.kept[name] - sum(b['memory_mb'] for b in self.on(name))
 
     def places(self, option):
         """The machines where this option could ever run."""
@@ -58,8 +61,8 @@ class Table:
 NEAR = ('agent', 'room', 'alone', 'model', 'disk', 'off', 'never')       # of several reasons, the one that ends soonest is told
 
 
-def blocked(kind, why, waits_for=(), until=None):
-    return {'kind': kind, 'why': why, 'for': list(waits_for), 'until': until}
+def blocked(kind, why, waits_for=(), until=None, place=None):
+    return {'kind': kind, 'why': why, 'for': list(waits_for), 'until': until, 'place': place}
 
 
 def look(table, request, option, name):
@@ -86,11 +89,13 @@ def look(table, request, option, name):
         if at_once is not None and len(users) >= at_once:
             return blocked('alone', f'{what} on {name} is in use', users)
     if need > table.free(name):
-        return blocked('room', f'{option["agent"]} needs {gb(need)}, and {gb(max(0, table.free(name)))} is free on {name}', [b['id'] for b in table.on(name)])
+        if table.kept[name]:
+            return blocked('room', f'{name} keeps its free memory for a job that has waited for hours', place=(name, need))
+        return blocked('room', f'{option["agent"]} needs {gb(need)}, and {gb(max(0, table.free(name)))} is free on {name}', [b['id'] for b in table.on(name)], place=(name, need))
     return None
 
 
-def answer(table, request):
+def answer(table, request, keep=False):
     reasons = []
     for option in request['options']:
         places = table.places(option)
@@ -103,9 +108,15 @@ def answer(table, request):
                 return {'request': request['id'], 'answer': 'grant', 'agent': option['agent'], 'machine': name, 'limits': limits(option['memory_mb'], table.machines[name]['processors'])}
             reasons.append(trouble)
     near = min(reasons, key=lambda r: NEAR.index(r['kind'])) if reasons else blocked('never', 'nobody can do this')
-    return {'request': request['id'], 'answer': 'wait', 'why': near['why'], 'for': near['for'], 'until': near['until'], 'never': near['kind'] == 'never'}
+    if keep and near['kind'] == 'room':
+        name, need = near['place']
+        table.kept[name] += need
+    return {'request': request['id'], 'answer': 'wait', 'why': near['why'], 'for': near['for'], 'until': near['until'], 'never': near['kind'] == 'never', 'no_room': near['kind'] == 'room'}
 
 
-def decide(now, machines, bookings, models, requests):
+def decide(now, machines, bookings, models, requests, patience=PATIENCE):
     table = Table(now, machines, bookings, models)
-    return [answer(table, r) for r in requests]
+    late = [r for r in requests if r['no_room_since'] is not None and now - r['no_room_since'] >= patience]
+    first = min(late, key=lambda r: r['no_room_since']) if late else None      # one at a time: keeping room costs the others time
+    answers = {first['id']: answer(table, first, keep=True)} if first else {}
+    return [answers.get(r['id']) or answer(table, r) for r in requests]
