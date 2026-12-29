@@ -1,5 +1,6 @@
 """The resource engine: promises that hold for any facts, and the plain cases."""
 import copy
+import json
 import os
 from pathlib import Path
 import random
@@ -7,7 +8,7 @@ import tempfile
 import unittest
 
 from forge.machines import disk, inventory, usage
-from forge.machines.allocate import capacity, decide
+from forge.machines.allocate import capacity, decide, problems
 
 GB = 1024
 
@@ -47,6 +48,15 @@ class Allocate(unittest.TestCase):
         self.assertEqual(capacity(both[0], both), 8 * GB)
         a = decide(0, both, [], [], [request(1, option('Ember', 8, None, ['xcode'])), request(2, option('Pixel', 4, None, ['xcode'])), request(3, option('Large', 10, 'mac'))])
         self.assertEqual((a[0]['machine'], a[1]['why'], a[2]['never']), ('mac', 'xcode on mac is in use', True))
+
+    def test_memory_promised_twice_is_found_before_anything_starts(self):
+        mac = machine('mac', 64, 12, offers={'xcode': 1})
+        ember = [option('Ember', 14, None, ['xcode'])]
+        self.assertEqual(problems([mac, machine('linux', 32, inside='mac')], ember), [])
+        self.assertEqual(problems([mac, machine('linux', 44, inside='mac')], ember), ['Ember needs 14 GB, and at most 8 GB can be given'])
+        three = [mac, machine('old', 44, inside='mac'), machine('new', 20, inside='mac'), machine('lab', 8, inside='mac')]
+        self.assertEqual(problems(three, []), ['mac has 64 GB, but its system, old, new, lab may take 20 GB more than that'])
+        self.assertEqual(problems([mac], [option('Kit', 1, None, ['phone'])]), ['no machine offers what Kit needs: phone'])
 
     def test_every_wait_says_what_it_waits_for(self):
         off, full = machine(up=False), machine(disk=.98)
@@ -123,6 +133,14 @@ class Facts(unittest.TestCase):
     def test_this_machine_can_be_read(self):
         m = inventory.read('here')
         self.assertTrue(m.boot and m.processors and m.memory_mb > 500 and 0 < m.disk_used <= 1)
+
+    def test_vms_that_run_are_counted(self):
+        tool, out = self.dir / 'limactl', self.dir / 'out'
+        out.write_text(''.join(json.dumps({'name': n, 'status': s, 'memory': gb * 2 ** 30}) + '\n' for n, s, gb in (('a', 'Running', 44), ('b', 'Stopped', 8), ('c', 'Broken', 20))))
+        tool.write_text(f'#!/bin/sh\ncat {out}\n')
+        tool.chmod(0o755)
+        self.assertEqual(inventory.linux_vms(tool), {'a': 44 * GB, 'c': 20 * GB})       # a broken one may still hold its memory
+        self.assertEqual(inventory.linux_vms(self.dir / 'none'), {})
 
     def test_only_a_passed_proof_counts(self):
         m = inventory.Machine('Mac', 'mac', 1, 1, 1, .1, 'b', (inventory.Offer('xcode', 'Xcode', 5, 'built an app', True, 1),

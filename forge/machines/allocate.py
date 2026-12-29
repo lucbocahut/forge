@@ -26,6 +26,24 @@ def capacity(machine, machines):
     return max(0, machine['size_mb'] - machine['fixed_mb'] - sum(m['size_mb'] for m in machines if m['inside'] == machine['name']))
 
 
+def problems(machines, agents):
+    """What can never work with these machines and agents ({agent, memory_mb, machine, needs}), in plain words. Ask before switching anything on."""
+    out = []
+    for m in machines:
+        inside = [x for x in machines if x['inside'] == m['name']]
+        over = m['fixed_mb'] + sum(x['size_mb'] for x in inside) - m['size_mb']
+        if over > 0:
+            out.append(f'{m["name"]} has {gb(m["size_mb"])}, but {", ".join(["its system", *(x["name"] for x in inside)])} may take {gb(over)} more than that')
+    for a in agents:
+        places = [m for m in machines if a['machine'] in (None, m['name']) and set(a['needs']) <= set(m['offers'])]
+        most = max((capacity(m, machines) for m in places), default=0)
+        if not places:
+            out.append(f'no machine offers what {a["agent"]} needs: {", ".join(sorted(a["needs"])) or a["machine"]}')
+        elif a['memory_mb'] > most:
+            out.append(f'{a["agent"]} needs {gb(a["memory_mb"])}, and at most {gb(most)} can be given')
+    return out
+
+
 def limits(memory_mb, processors):
     """The hard limits of one container. Swap is off: `memory_swap_mb` is the total of both."""
     return {'memory_mb': memory_mb, 'memory_swap_mb': memory_mb, 'processors': max(1, processors - 1), 'processes': 2048}
