@@ -11,7 +11,7 @@ from .store import Store
 from .wire import Away, No, Wire
 from .writing import Later, Writing
 
-KINDS = {'publish', 'merge', 'issue', 'comment', 'close', 'sync'}
+KINDS = {'publish', 'merge', 'issue', 'comment', 'close', 'sync', 'again'}
 SLOWEST = 900                                # seconds: the longest pause during an outage
 
 
