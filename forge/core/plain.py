@@ -25,6 +25,11 @@ def clean(text, lines=False):
     return '\n'.join(map(shown, text.splitlines())) if lines else ' '.join(shown(text).split())
 
 
+def uncoded(text):
+    """The same words without the marks that only say "this is code": `greet()` is greet."""
+    return re.sub(r'(?<=\w)\(\)', '', str(text or '').replace('`', ''))
+
+
 def quote(text):
     """Words Forge did not write always stand between quotation marks, and nothing in them can close these."""
     return '"' + re.sub("'{2,}", "'", QUOTES.sub("'", clean(text))) + '"'

@@ -13,7 +13,7 @@ import re
 from dataclasses import replace
 
 from forge.core.forms import MAX_DIFFERENCE, RISK_QUESTIONS, risk_list
-from forge.core.plain import clean, quote, technical
+from forge.core.plain import clean, quote, technical, uncoded
 from forge.core.types import ANSWER_ACTIONS, QUESTION_KINDS, Answer, Question
 
 MAX_ABOUT, MAX_QUESTION, MAX_LABEL, MAX_SENTENCE = 200, 160, 40, 200
@@ -282,7 +282,7 @@ def _context(work, why):
 
 def _readable(text, limit):
     """A person's own words with only the technical ones left out."""
-    text = ' '.join('…' if technical(word) else word for word in clean(text).split())
+    text = ' '.join('…' if technical(word) else word for word in clean(uncoded(text)).split())
     text = _shorten(text, limit)
     return '' if technical(text) or not re.search(r'\w', text) else text
 

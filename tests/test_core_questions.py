@@ -112,7 +112,9 @@ class Builders(unittest.TestCase):
             issue = Issue(7, 'T', old, 'a', 'b', None, 'T', new)
             return questions.issue_changed(work(issues=(issue,)), {}).about
         self.assertEqual(about('One. Two.', 'Two. One.'), 'It has the same sentences, in another order.')
-        self.assertEqual(about('Same. `a`.', 'Same. `b`.'), 'The new part is too technical to show here.')
+        self.assertEqual(about('Same. a/b.', 'Same. a/c.'), 'The new part is too technical to show here.')
+        self.assertEqual(about('`greet()` gives `Hello, World!`.', '`greet()` gives `Hello, everyone!`.'),
+                         'Before: "greet gives Hello, World!." Now: "greet gives Hello, everyone!."')
         self.assertEqual(about('Same.', 'Same. Red. Blue. Green.'), 'Now: "Red." More sentences changed: 2.')
 
     def test_several_changed_requests_are_shown_in_full_or_asked_about_next(self):

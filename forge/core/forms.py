@@ -4,7 +4,7 @@ import re
 import textwrap
 
 from ..harnesses.schema import schema_check
-from .plain import clean, quote, technical
+from .plain import clean, quote, technical, uncoded
 from .types import MISSING, OTHER_RISK, RISKS, Concern, Finding, Missing, Result
 from .work import asks_own_tests
 
@@ -82,7 +82,8 @@ def _payload(returns, work):
         return _obj(commit=_text('git rev-parse HEAD'))
     if returns == 'plan' and work is not None:
         return _obj(difference=_list(_obj(issue={'type': 'integer'}, sentence=_text(
-            'What the new text changes: one everyday sentence, at most 120 characters, with the title of the request in it')),
+            'What the new text changes: one everyday sentence, at most 120 characters, that has the title of the request in it and ends with a full stop. '
+            'Say what a person will notice. No code, code marks, file names, links or issue numbers')),
             'One entry for each changed request'))
     if returns == 'plan':
         return _obj(works=_list(_obj(issues=_list({'type': 'integer'}), goal=_text(), done_when=_list(_text()), risk=_enum(*RISKS),
@@ -179,7 +180,7 @@ def _concern(risks, words, work):
 def _difference(entries, work):
     """For each changed request exactly one sentence a person can read, naming it by its old or new title."""
     changed = [issue for issue in work.issues if issue.changed]
-    given = {entry['issue']: clean(entry['sentence']) for entry in entries}
+    given = {entry['issue']: clean(uncoded(entry['sentence'])) for entry in entries}
     _need(len(entries) == len(given) and set(given) == {issue.number for issue in changed}, 'Each changed request has one sentence')
     for issue in changed:
         text = given[issue.number]
