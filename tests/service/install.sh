@@ -63,6 +63,34 @@ echo 'raise SystemExit("broken")' >> /tmp/box-second/forge/service/service.py
 sed -i '$d' /tmp/box-second/forge/service/service.py; echo 'CREATE TABLE another (id INTEGER PRIMARY KEY);' >> /tmp/box-second/forge/engine/schema.sql
 /tmp/box-second/install/install.sh >> /tmp/box-install.log 2>&1 && bad 'a version with another database was taken'
 sleep 12; [ "$(readlink /opt/$n/current)" = "$new" ] && $n status | grep -q allowed || bad 'the database is as before'; ok 'a version that cannot read the database is refused'
+# Versions that give the store a new form and then fail. What was written meanwhile must be there afterwards.
+db=/var/lib/$n/engine.sqlite
+ask() { python3 -c 'import sqlite3, sys; d = sqlite3.connect(sys.argv[1]); print(*[r[0] for r in d.execute(sys.argv[2])]); d.commit()' "$db" "$1"; }
+fails() {                                                      # $1: a mark that this version writes; $2: the way back it knows
+    rm -rf /tmp/box-second; cp -r "$here" /tmp/box-second; rm -rf /tmp/box-second/.git
+    (cd /tmp/box-second && python3 - "$1" "$2" <<'P'
+import re, sys
+def change(path, a, b):
+    text = open(path).read(); assert text.count(a) == 1, (path, a); open(path, 'w').write(text.replace(a, b))
+change('forge/engine/schema.sql', 'power TEXT);', 'power TEXT, another TEXT);')
+change('forge/engine/store.py', "    'ALTER TABLE machine ADD COLUMN power TEXT',\n", "    'ALTER TABLE machine ADD COLUMN power TEXT',\n    'ALTER TABLE machine ADD COLUMN another TEXT',\n")
+change('forge/engine/store.py', "    'ALTER TABLE machine DROP COLUMN power',\n", f"    'ALTER TABLE machine DROP COLUMN power',\n    '{sys.argv[2]}',\n")
+change('forge/service/__main__.py', '            forge.start()\n', f"            forge.start()\n            s_ = Store(forge.path); s_.set('{sys.argv[1]}', 'x'); s_.db.close(); raise SystemExit('broken')\n")
+P
+    )
+    form=$(ask 'SELECT sql FROM sqlite_master ORDER BY name'); was=$(readlink /opt/$n/current)
+    /tmp/box-second/install/install.sh > /tmp/box-fails.log 2>&1 && bad 'a version that fails was taken'
+    [ "$(readlink /opt/$n/current)" = "$was" ] && [ "$form" = "$(ask 'SELECT sql FROM sqlite_master ORDER BY name')" ] && [ "$(ask 'PRAGMA integrity_check')" = ok ] || { cat /tmp/box-fails.log; bad 'the earlier version with its own form'; }
+    $n status | grep -q allowed || { cat /tmp/box-fails.log; bad 'the earlier version runs'; }
+}
+fails mark-one 'ALTER TABLE machine DROP COLUMN another'
+[ "$(ask "SELECT name FROM setting WHERE name = 'mark-one'")" = mark-one ] || bad 'what was written during a failed update is lost'
+grep -q 'takes the place' /tmp/box-fails.log && bad 'the copy was used without need'
+ok 'a version that fails after it changed the database goes back by itself, and nothing written is lost'
+fails mark-two 'SELECT nothing'
+[ -z "$(ask "SELECT name FROM setting WHERE name = 'mark-two'")" ] && [ "$(ask "SELECT name FROM setting WHERE name = 'mark-one'")" = mark-one ] && grep -q 'takes the place' /tmp/box-fails.log || bad 'the copy as the last way'
+ok 'when there is no way back for the database, the copy made just before is used'
+rm -f /tmp/box-fails.log
 "$here/install/remove.sh" > /dev/null; [ -e /var/lib/$n/engine.sqlite ] && [ ! -e /opt/$n ] || bad 'removing keeps the data'
 "$here/install/install.sh" >> /tmp/box-install.log 2>&1; systemctl start $n; sleep 12; $n status | grep -q allowed || bad 'installing again goes on'; ok 'removed, and installed again with the same data'
 clean

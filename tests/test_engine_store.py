@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from forge.engine import Store, store
 from forge.service.__main__ import other_form
@@ -123,6 +124,41 @@ store.Store(sys.argv[1])
         self.assertEqual((form(db), db.execute('PRAGMA user_version').fetchone()[0]), (was, 0))
         db.execute('CREATE TABLE another (id INTEGER)')
         self.assertEqual(other_form(self.path.parent), [str(self.path)])
+        db.close()
+
+    def test_the_way_back_keeps_everything_and_gives_exactly_the_earlier_form(self):
+        """An update failed after the store had changed: the earlier version finds its own form, with what was written since."""
+        self.assertEqual(len(store.BACK), len(store.STEPS))
+        db = old_store(self.path)
+        was = form(db)
+        db.close()
+        s = Store(str(self.path))
+        s.set('since', 'written by the new version')
+        s.write("UPDATE machine SET power = 'full'")
+        before = rows(s.db)
+        s.db.close()
+        store.back(self.path, 0)
+        db = sqlite3.connect(self.path)
+        self.assertEqual((form(db), rows(db), db.execute('PRAGMA user_version').fetchone()[0]), (was, before, 0))
+        db.close()
+        Store(str(self.path)).db.close()           # and the next update can come
+        db = sqlite3.connect(self.path)
+        self.assertEqual((form(db), rows(db)), (form(self.new.db), before))
+        db.close()
+        for wrong in (99, -1):
+            with self.assertRaises(store.Newer):
+                store.back(self.path, wrong)
+
+    def test_a_way_back_that_does_not_work_changes_nothing(self):
+        s = Store(str(self.path))
+        was = form(s.db)
+        s.db.close()
+        with patch.object(store, 'BACK', ('ALTER TABLE machine DROP COLUMN power', 'ALTER TABLE machine DROP COLUMN nobody')), patch.object(store, 'STEPS', store.STEPS * 2):
+            db = sqlite3.connect(self.path); db.execute('PRAGMA user_version = 2'); db.close()
+            with self.assertRaises(sqlite3.Error):
+                store.back(self.path, 0)
+        db = sqlite3.connect(self.path)
+        self.assertEqual((form(db), db.execute('PRAGMA user_version').fetchone()[0]), (was, 2))
         db.close()
 
     def test_a_store_from_a_later_version_is_left_alone(self):

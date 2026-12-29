@@ -52,6 +52,7 @@ sudo forge start
 
 ```sh
 sudo forge update OLD-COMMIT               # another version; it goes back by itself when that does not run
+#   after an update that changed the database, see "When a version keeps its data in another form" in service.md
 sudo forge restore /var/lib/forge/backups/WHICH    # an earlier copy; only with the program stopped
 sudo install/remove.sh                     # take Forge off; settings, data and sign-ins stay
 sudo install/remove.sh --everything        # those too
@@ -61,7 +62,6 @@ Merged pull requests and released versions stay as they are: undo those on GitHu
 
 ## What it cannot do yet
 
-- **Change the form of its database.** An update that needs that is refused, and the version you had goes on.
 - **Let builders work on a Mac.** A project can have its commits built on a Mac by GitHub, and [an inspector can use the app there](phone.md), but builders that need an iPhone get no work.
 - **Read logs.** Nobody looks for errors by itself.
 - **Use API keys.** Only sign-ins of Claude Code and Codex that can be renewed. See [why](../forge/box/PROTECTIONS.md).

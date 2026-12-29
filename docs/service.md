@@ -39,11 +39,13 @@ The Mac check (`forge/mac`) is connected: with `mac` set, each commit of that pr
 | `forge device` | A link that signs in one phone or computer, once, within ten minutes |
 | `forge devices`, `forge forget ID` | Which ones there are; sign one out |
 | `forge backup`, `forge restore FOLDER` | Copy; go back to a copy. There is one every night, and the last 14 stay |
-| `sudo forge update [version]` | A copy first, then the new version. If that does not run within 90 seconds, the old one comes back with its data |
+| `sudo forge update [version]` | Ends the program, makes a copy, starts the new version. If that does not run within 90 seconds, the old one comes back, with what was written meanwhile. Agents at work go on |
 
 **When a version keeps its data in another form.** The new version changes the store by itself when it first opens it: numbered steps in `forge/engine/store.py`, only forward, all in one transaction. A crash leaves the old form or the new one, and the next start goes on from there. The update tries this on a copy first and refuses a version that cannot do it.
 
-An older version cannot run on a store that was changed. It says so and does not start; it damages nothing. When a new version fails during the update, this is no problem: the old version comes back together with the copy made just before, so with the old form. To go back later, put the copy from before that update back with `forge restore`. What happened since then is lost to Forge.
+An older version does not start on a store that was changed; it damages nothing. When a new version fails during the update, the store gets its earlier form again: each step also has a way back, and what was written since stays. Only when that does not work, or the old version does not run on it, the copy made just before takes its place. Then what was written since is lost to Forge, but kept in a folder `before-…`.
+
+To go back later: `sudo systemctl stop forge`, `sudo forge unform` with the copy from before that update, `sudo forge update OLD-COMMIT`, `sudo systemctl start forge`.
 
 ## The screens
 
