@@ -78,6 +78,7 @@ class World:
         self.heads, self.saved, self.merged, self.effects = {}, {}, {}, {}
         self.results, self.pulls, self.by_person = {}, {}, set()      # what agents hold ready; pull requests; merged by a person
         self.public_fails, self.install_fails, self.takes = 0.0, False, True
+        self.vague = False                    # a model at its limit does not say until when
         self.builds, self.mac_free, self.mac_silent = {}, 0.0, 0.0     # what GitHub's runner on the Mac did with each commit; how often the Mac itself fails
         self.kept, self.packages = {}, []                             # results on the machines; packages made: (machine, project, lock)
         self.passed = set()                   # (head, tip) for tests, (head, name) for inspectors
@@ -330,7 +331,7 @@ class World:
         m = self.models[name]
         m['version'] += 1
         limit = m['until'] is not None
-        self.tell(kind='model', name=name, version=m['version'], state='ok' if m['ok'] else 'limit' if limit else 'signed out', seconds=max(60, (m['until'] - self.now) * 60) if limit and not m['ok'] else 0)
+        self.tell(kind='model', name=name, version=m['version'], state='ok' if m['ok'] else 'limit' if limit else 'signed out', seconds=max(60, (m['until'] - self.now) * 60) if limit and not m['ok'] and not self.vague else None)
 
     def model_away(self, name, minutes=None):
         """With minutes: a limit that ends by itself. Without: signed out until the person signs in."""

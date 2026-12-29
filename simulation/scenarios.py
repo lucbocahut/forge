@@ -647,6 +647,43 @@ def _(w):
     return lambda: say(not_two=count(w, "event WHERE kind = 'comment'") != 2)
 
 
+@scenario('A model is used up and does not say until when')
+def _(w):
+    w.vague = True
+    day(w, 8)
+    w.at(9 * H, w.model_away, 'claude', 180)
+    seen = []
+    w.at(10 * H, lambda: seen.append(w.db.value("SELECT sure FROM model WHERE name = 'claude'")))
+    return lambda: say(claims_to_know=seen != [0], asked_something=asked(w))
+
+
+@scenario('Work without Xcode comes first, then an iPhone job')
+def _(w):
+    for _ in range(16):
+        w.at(8 * H, lambda: w.issue('atlas', 60, fail=0))
+    w.at(9 * H, lambda: w.issue('pocket', 20, fail=0, needs=['ios']))
+    taken = '''session s JOIN agent a ON a.id = s.agent JOIN project p ON p.id = s.project, work w JOIN project q ON q.id = w.project WHERE a.name = 'Ember' AND s.task = 'build' AND p.name = 'atlas'
+        AND q.name = 'pocket' AND s.started_at > w.made_at AND s.started_at < (SELECT min(started_at) FROM session WHERE work = w.id AND task = 'build')'''
+    return lambda: say(xcode_was_taken=count(w, taken))
+
+
+@scenario('The person stops one job')
+def _(w):
+    w.at(8 * H, lambda: w.issue('atlas', 60))
+    w.at(8 * H, lambda: w.issue('atlas', 60))
+    stopped = []
+
+    def stop():
+        work = w.issues['atlas'][1]['works'][0]
+        w.issues['atlas'][1]['declined'] = True
+        stopped.append(work)
+        w.tell(kind='stop', work=work)
+        w.tell(.5, kind='stop', work=work)
+    w.at(8 * H + 30, stop)
+    return lambda: say(not_stopped=w.db.value('SELECT dropped FROM work WHERE id = ?', *stopped) != 'you stopped it', went_on=stopped[0] in w.merged, planned_again=len(w.issues['atlas'][1]['works']) > 1,
+                       issue_closed=not w.issues['atlas'][1]['open'], asked_something=asked(w))
+
+
 # ---- the person
 
 @scenario('Five product questions on one morning')

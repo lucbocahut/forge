@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from forge.machines import disk, inventory, models, usage
-from forge.machines.allocate import capacity, decide, problems
+from forge.machines.allocate import CODES, capacity, decide, problems
 
 GB = 1024
 
@@ -72,6 +72,8 @@ class Allocate(unittest.TestCase):
                 (('nobody can do this', None, True), request(1), {})):
             a = self.one(r, **more)
             self.assertEqual((a['why'], a['until'], a['never']), want)
+            self.assertIn(a["code"], CODES)
+            self.assertTrue(all(str(x) in a['why'] or a['code'] == 'not offered' for x in a['about'].values()), a)
         self.assertEqual(self.one(request(1, option('A', 1, model='m')), models=[limit | {'until': 100}])['answer'], 'grant')
         self.assertEqual(self.one(request(1, option('A', 1)), [full])['answer'], 'grant')       # a tester writes little
 

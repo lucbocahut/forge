@@ -11,7 +11,7 @@ request   id, writes (needs disk), no_room_since (since when its answers were `n
           the preferred one first
 
 answer    grant:  agent, machine, limits (what the container gets, exactly what was booked)
-          wait:   why (for a person), for (the sessions, machine or model it waits for), until (when that is known),
+          wait:   why (in words), code and about (the same for programs: about names the agent, machine, model or thing), for (the sessions, machine or model it waits for), until (when that is known),
                   never (waiting does not help: a person must change something), no_room (only memory is missing)
 
 The order of the requests is the work engine's, and the first who fits, starts. One exception: a request that has found no room
@@ -76,40 +76,41 @@ class Table:
         return [n for n in names if n in self.machines and set(option['needs']) <= set(self.machines[n]['offers'])]
 
 
+CODES = ('at work', 'no room', 'room kept', 'in use', 'used up', 'signed out', 'disk full', 'machine off', 'too large', 'not connected', 'not offered', 'nobody')
 NEAR = ('agent', 'room', 'alone', 'model', 'disk', 'off', 'never')       # of several reasons, the one that ends soonest is told
 
 
-def blocked(kind, why, waits_for=(), until=None, place=None):
-    return {'kind': kind, 'why': why, 'for': list(waits_for), 'until': until, 'place': place}
+def blocked(kind, code, why, waits_for=(), until=None, place=None, **about):
+    return {'kind': kind, 'code': code, 'about': about, 'why': why, 'for': list(waits_for), 'until': until, 'place': place}
 
 
 def look(table, request, option, name):
     """What keeps this option from starting on this machine now, or None."""
     m, need = table.machines[name], option['memory_mb']
     if need > table.room[name]:
-        return blocked('never', f'{option["agent"]} needs {gb(need)}, and {name} can only give {gb(table.room[name])}')
+        return blocked('never', 'too large', f'{option["agent"]} needs {gb(need)}, and {name} can only give {gb(table.room[name])}', agent=option['agent'], machine=name)
     if not m['up']:
-        return blocked('off', f'{name} is off', [name])
+        return blocked('off', 'machine off', f'{name} is off', [name], machine=name)
     model = table.models.get(option['model'])
     if option['model'] and not model:
-        return blocked('never', f'{option["model"]} is not connected')
+        return blocked('never', 'not connected', f'{option["model"]} is not connected', model=option['model'])
     if model and model['state'] == 'signed out':
-        return blocked('model', f'{option["model"]} needs a person to sign in', [option['model']])
+        return blocked('model', 'signed out', f'{option["model"]} needs a person to sign in', [option['model']], model=option['model'])
     if model and model['state'] == 'limit' and table.now < model['until']:
-        return blocked('model', f'{option["model"]} is used up for now', [option['model']], model['until'])
+        return blocked('model', 'used up', f'{option["model"]} is used up for now', [option['model']], model['until'], model=option['model'])
     if request['writes'] and m['disk'] >= FULL:
-        return blocked('disk', f'the disk of {name} is full', [name])
+        return blocked('disk', 'disk full', f'the disk of {name} is full', [name], machine=name)
     busy = [b['id'] for b in table.live if b['agent'] == option['agent']]
     if busy:
-        return blocked('agent', f'{option["agent"]} is at work', busy)
+        return blocked('agent', 'at work', f'{option["agent"]} is at work', busy, agent=option['agent'])
     for what in sorted(option['needs']):
         at_once, users = m['offers'][what], [b['id'] for b in table.on(name) if what in b['needs']]
         if at_once is not None and len(users) >= at_once:
-            return blocked('alone', f'{what} on {name} is in use', users)
+            return blocked('alone', 'in use', f'{what} on {name} is in use', users, thing=what, machine=name)
     if need > table.free(name):
         if table.kept[name]:
-            return blocked('room', f'{name} keeps its free memory for a job that has waited for hours', place=(name, need))
-        return blocked('room', f'{option["agent"]} needs {gb(need)}, and {gb(max(0, table.free(name)))} is free on {name}', [b['id'] for b in table.on(name)], place=(name, need))
+            return blocked('room', 'room kept', f'{name} keeps its free memory for a job that has waited for hours', place=(name, need), machine=name)
+        return blocked('room', 'no room', f'{option["agent"]} needs {gb(need)}, and {gb(max(0, table.free(name)))} is free on {name}', [b['id'] for b in table.on(name)], place=(name, need), agent=option['agent'], machine=name)
     return None
 
 
@@ -118,18 +119,18 @@ def answer(table, request, keep=False):
     for option in request['options']:
         places = table.places(option)
         if not places:
-            reasons.append(blocked('never', f'no machine offers {" and ".join(sorted(option["needs"])) or option["machine"]}'))
+            reasons.append(blocked('never', 'not offered', f'no machine offers {" and ".join(sorted(option["needs"])) or option["machine"]}', agent=option['agent']))
         for name in places:
             trouble = look(table, request, option, name)
             if not trouble:
                 table.live.append({'id': request['id'], 'agent': option['agent'], 'machine': name, 'memory_mb': option['memory_mb'], 'needs': option['needs'], 'since': table.now})
                 return {'request': request['id'], 'answer': 'grant', 'agent': option['agent'], 'machine': name, 'limits': limits(option['memory_mb'], table.machines[name]['processors'])}
             reasons.append(trouble)
-    near = min(reasons, key=lambda r: NEAR.index(r['kind'])) if reasons else blocked('never', 'nobody can do this')
+    near = min(reasons, key=lambda r: NEAR.index(r['kind'])) if reasons else blocked('never', 'nobody', 'nobody can do this')
     if keep and near['kind'] == 'room':
         name, need = near['place']
         table.kept[name] += need
-    return {'request': request['id'], 'answer': 'wait', 'why': near['why'], 'for': near['for'], 'until': near['until'], 'never': near['kind'] == 'never', 'no_room': near['kind'] == 'room'}
+    return {'request': request['id'], 'answer': 'wait', 'why': near['why'], 'code': near['code'], 'about': near['about'], 'for': near['for'], 'until': near['until'], 'never': near['kind'] == 'never', 'no_room': near['kind'] == 'room'}
 
 
 def decide(now, machines, bookings, models, requests, patience=PATIENCE):

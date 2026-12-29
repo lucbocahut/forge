@@ -41,6 +41,7 @@ RULES = {
     'clean': 'a disk fills up: remove the copies of finished work',
     'mac': 'a build fails because of the Mac: once more, then the manager, then the person; never the builder',
     'line': 'the main branch moved: only the next to merge is brought up to date and built again',
+    'scarce': 'an agent that holds what only one can use takes other work only when nobody waits for it',
     'ready': 'installed packages are made once for each lock file of the main branch',
     'close': 'signs of a break-in: close and stop first, then call the person',
     'default': 'a day without an answer: the advice is followed, if it can be undone',
@@ -628,8 +629,10 @@ class Engine(Reports):
         used = 0 if budget is None else db.value("""SELECT coalesce(sum(CASE WHEN s.ended_at IS NULL THEN max((?1 - s.started_at) / 60, CASE s.task WHEN 'build' THEN 40 ELSE 10 END) ELSE s.minutes END), 0)
             FROM session s JOIN agent a ON a.id = s.agent WHERE a.model IS NOT NULL AND s.started_at > ?1 - 86400""", self.t)
         spent = lambda t: budget is not None and used >= budget * (1 if t[0][0] == 0 or t[1] == 'manage' or not self.rule('keep') else .8)     # only its manager can tell that something is urgent
+        wanted = {x for t in turns for x in self.scarce(t)} if self.rule('scarce') else set()
         for t in turns:
             order, task, p, w, about, head, agents, goes_on = t
+            agents = [a for a in agents if not wanted & set(a['needs'])] or agents
             key = f'{task}:{w["id"] if w else p["name"]}:{about}'
             old = before.get(key)
             by[key] = t
@@ -640,7 +643,7 @@ class Engine(Reports):
         for r, got in zip(requests, ask(bookings, requests)):
             t, old = by[r['id']], before.pop(r['id'], None)
             order, task, p, w, about, head, agents, goes_on = t
-            why, until = got.get('why'), got.get('until')
+            why, about_what, until = got.get('code'), json.dumps(got.get('about') or {}, sort_keys=True), got.get('until')
             if got['answer'] == 'grant':
                 a = next(a for a in agents if a['id'] == got['agent'])
                 if a['model'] is None or not spent(t):
@@ -650,16 +653,21 @@ class Engine(Reports):
                         db.write('DELETE FROM waiting WHERE turn = ?', r['id'])
                     continue
             if got['answer'] == 'grant' or not r['options']:
-                why, until = 'the minutes of this day are used up; the rest is kept for repairs', None
+                why, about_what, until = ('day used up' if t[6] else 'nobody'), '{}', None
             no_room = old['no_room_since'] if old and old['no_room_since'] is not None else self.t if got.get('no_room') else None      # until it starts: a busy agent in between changes nothing
             if not old:
-                db.add('waiting', turn=r['id'], project=p['id'], work=w and w['id'], task=task, about=about, since=self.t, no_room_since=no_room, why=why, until=until)
-            elif (old['why'], old['until'], old['no_room_since']) != (why, until, no_room):
-                db.write('UPDATE waiting SET why = ?, until = ?, no_room_since = ? WHERE turn = ?', why, until, no_room, r['id'])
+                db.add('waiting', turn=r['id'], project=p['id'], work=w and w['id'], task=task, about=about, since=self.t, no_room_since=no_room, code=why, data=about_what, until=until)
+            elif (old['code'], old['data'], old['until'], old['no_room_since']) != (why, about_what, until, no_room):
+                db.write('UPDATE waiting SET code = ?, data = ?, until = ?, no_room_since = ? WHERE turn = ?', why, about_what, until, no_room, r['id'])
             if w and w['urgent'] and r['options'] and self.rule('pause'):
                 self.pause(r, bookings, ask)
         for key in before:
             db.write('DELETE FROM waiting WHERE turn = ?', key)
+
+    def scarce(self, turn):
+        """What only one agent at a time can use, and everybody who could take this turn needs. Such as Xcode."""
+        alone = {x for m in self.machines.values() for x, n in json.loads(m['offers']).items() if n == 1}
+        return set.intersection(*(alone & set(a['needs']) for a in turn[6])) if turn[6] else set()
 
     def look(self):
         db = self.db
