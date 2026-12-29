@@ -9,6 +9,7 @@
 | `ship.py` | Releases, through programs of the owner |
 | `logins.py` | Keeps and renews the sign-ins; signs in as the GitHub App |
 | `sandbox.py` | Proves that the model programs' own sandbox holds on this machine |
+| `proofs.py` | Keeps for some hours which images passed, also over a restart |
 | `settings.py` | Reads the settings and brings the engine's store in line |
 | `backup.py` | Copies what cannot be made again |
 

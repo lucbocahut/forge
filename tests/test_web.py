@@ -309,6 +309,11 @@ class Real(unittest.TestCase):
             host.publish()
             seen = json.loads(host.text)
             self.assertIsNone(seen['sim'])
+            self.assertIsNone(seen['ready'])
+            host.tick(); n, host.progress = host.number, lambda: [3, 9]     # nothing in the store changed
+            host.tick()
+            self.assertEqual((host.number, json.loads(host.text)['ready']), (n + 1, [3, 9]))
+            host.progress = lambda: None
             self.assertEqual(essence(seen), essence(take(shop.db)))
             q = seen['questions'][0]
             self.assertEqual(host.do({'do': 'answer', 'question': q['id'], 'choice': q['advice']}), 'taken')

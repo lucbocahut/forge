@@ -52,7 +52,11 @@ def settle(folder):
 
 
 class NotYet(Exception):
-    """Something this session needs is still being made or fetched. Nobody's failure: it is asked for again at the next pass."""
+    """Something this session needs is still being made or fetched. Nobody's failure: it is asked for again at the next pass.
+    `free`: Forge itself is getting it ready, so this waiting takes nothing from the session's time."""
+    def __init__(self, why, free=False):
+        super().__init__(why)
+        self.free = free
 
 
 def plain(command, answer):
@@ -89,6 +93,7 @@ class Runner:
         self.root, self.machine, self.place, self.source = Path(root), machine, place, source
         self.prepare, self.login, self.clock = prepare, login, clock
         self.form, self.offers, self.load, self.counting = form, offers, load, threading.Lock()
+        self.said = {}
         self.boot = boot or (lambda: Path('/proc/sys/kernel/random/boot_id').read_text().strip())
         self.sessions, self.packages, self.looked = self.root / 'sessions', self.root / 'packages', clock()
         for folder in (self.sessions, self.packages):
@@ -124,13 +129,16 @@ class Runner:
                 shutil.rmtree(old)
             there, sure = self.place.look(), True
             mine = [c for c in commands if c.get('machine') == self.machine]
+            self.said = {f: why for f, why in self.said.items() if any(c.get('fence') == f for c in mine)}
             stops = {c['fence'] for c in mine if c['do'] == 'stop'}
             for c in mine:
                 if c['do'] == 'start' and c['fence'] not in stops and not self.folder(c['fence']).exists():
                     try:
                         self.receive(c)
                     except NotYet as why:
-                        LOG.info('%s waits: %s', c['fence'], why)
+                        self.waits(c['fence'], why)
+                        if why.free:
+                            report({'kind': 'waits', 'fence': c['fence']})
             for s in self.all():
                 try:
                     self.advance(s, there.get(s.fence), s.fence in stops, report)
@@ -145,6 +153,12 @@ class Runner:
                     self.clean(c, report)
             if sure:
                 self.say_machine(report)
+
+    def waits(self, fence, why):
+        """Said once, not at every pass."""
+        if self.said.get(fence) != str(why):
+            self.said[fence] = str(why)
+            LOG.info('%s waits: %s', fence, why)
 
     # ---- a new session
 
@@ -273,7 +287,7 @@ class Runner:
                 try:
                     login = self.login(s.settings['program'], s.task['deadline'])
                 except NotYet as why:
-                    return LOG.info('%s waits: %s', s.fence, why)
+                    return self.waits(s.fence, why)
                 s.mark('secrets', package.leaves(login))        # what must never be seen again is known here before the agent can see it
                 self.place.hand(s.fence, login)
         except Refused as error:
