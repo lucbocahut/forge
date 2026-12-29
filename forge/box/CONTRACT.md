@@ -8,6 +8,7 @@ One session of one agent. Only these two packages cross; there is no shared fold
 - start settings: `image` (by its exact number), `program` (`claude`, `codex` or none), `model`, `network` (`packages` or `none`), `code` (`write`, `read` or `none`)
 - limits: `memory_mb` (everything together, also the two helpers and the work folder), `processor`, `processes`, `disk_mb`, `minutes`
 - the login for its own model, handed over last
+- where there are any: the project's ready packages, as one read-only file
 
 **Out**
 - a report: how it ended and its answer, `{"outcome": "done", "result": {...}}` or why not
@@ -18,7 +19,7 @@ The image needs Python at `/usr/local/bin/python3`, Git, the files of `forge/box
 
 **A package is used only when** its session number is right, it fits how the container really ended, it is complete and within its size, its commit is the one it names and stands on the commit it started from, no link leaves the project, and no login is in it. Anything else is no result, and never a pass. A package that comes after its session was ended is not used.
 
-**Where it runs** is behind eight calls (`look`, `put`, `hand`, `start`, `beat`, `ask`, `take`, `remove` of `boundary.py`). Everything else does not know that it is a container of this machine.
+**Where it runs** is behind ten calls (`look`, `put`, `hand`, `start`, `beat`, `ask`, `ended`, `take`, `ready`, `remove` of `boundary.py`). Everything else does not know that it is a container of this machine.
 
 ## With the engine
 
@@ -32,11 +33,21 @@ The image needs Python at `/usr/local/bin/python3`, Git, the files of `forge/box
 | `gone` | when nothing of it is left: proven, not assumed |
 | `effect` | when finished work was cleaned |
 
+`Runner.wait(10)` comes back at once when a container ends, also when it ended during the last step. The ten seconds are only for the case that this is missed.
+
 What the engine does not have yet, and what is done instead:
 - **"It failed" has no form.** The result is then `{"failed": "why"}`. It has nothing the engine needs, so the engine counts it as failed. A real form would keep the reason.
 - **The engine's time limit is not in the command.** The one in the settings is used, and it should be the shorter one.
 - **`used` is not read by the engine.** It is there for dividing the machine.
 - **After a restart of the machine** the sessions that ran are left out of the first machine report, so they count as the machine's trouble.
+
+## Ready packages
+
+`prepare` may say which file locks a project's packages and which folder they are installed in: `ready: {"lock": "package-lock.json", "folder": "node_modules"}`.
+
+A session with the task `ready` makes them. It gets the newest commit of the main branch and never a job's code, has no model, and installs. The runner keeps that folder as one file that it never unpacks itself, named by project, lock file, image and place. Any other session of that project with the same lock file gets a copy of its own; what it does to it stays with it. A job that changes the lock file installs for itself, and that is never kept. Nothing is shared between projects, and no build results are shared at all.
+
+**The engine does not order a `ready` session yet.** Until it does, there are none, and everyone installs for themselves.
 
 ## Going on
 
