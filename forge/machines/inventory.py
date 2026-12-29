@@ -1,5 +1,6 @@
 """What one machine has. Any machine: a Linux server, a Linux VM on a Mac, or the Mac itself."""
 from dataclasses import dataclass, field
+import json
 import os
 from pathlib import Path
 import shutil
@@ -65,3 +66,11 @@ def read(name, disk_path='/', offers=(), proc=Path('/proc')):
         lines = dict(line.split(':', 1) for line in (proc / 'meminfo').read_text().splitlines())
         memory, boot, kind = int(lines['MemTotal'].split()[0]) // 1024, (proc / 'sys/kernel/random/boot_id').read_text().strip(), 'server'
     return Machine(name, kind, memory, os.cpu_count() or 1, size, used, boot, tuple(offers))
+
+
+def linux_vms(limactl='/opt/homebrew/bin/limactl'):
+    """The Linux VMs that run on this Mac, as {name: memory_mb}. Each may take all of its memory, and keeps it until it is stopped."""
+    if not Path(limactl).exists():
+        return {}
+    out = subprocess.run([limactl, 'list', '--format', 'json'], capture_output=True, text=True, check=True, timeout=30).stdout
+    return {vm['name']: vm['memory'] // MB for vm in map(json.loads, out.splitlines()) if vm['status'] != 'Stopped'}

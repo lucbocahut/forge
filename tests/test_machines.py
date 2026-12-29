@@ -1,5 +1,6 @@
 """The resource engine: promises that hold for any facts, and the plain cases."""
 import copy
+import json
 import os
 from pathlib import Path
 import random
@@ -7,7 +8,7 @@ import tempfile
 import unittest
 
 from forge.machines import disk, inventory, usage
-from forge.machines.allocate import capacity, decide
+from forge.machines.allocate import capacity, decide, problems
 
 GB = 1024
 
@@ -24,8 +25,8 @@ def option(agent, memory, machine='linux', needs=(), model=None):
     return {'agent': agent, 'memory_mb': memory * GB, 'needs': list(needs), 'model': model, 'machine': machine}
 
 
-def request(id, *options, writes=False):
-    return {'id': id, 'writes': writes, 'options': list(options)}
+def request(id, *options, writes=False, no_room_since=None):
+    return {'id': id, 'writes': writes, 'no_room_since': no_room_since, 'options': list(options)}
 
 
 class Allocate(unittest.TestCase):
@@ -47,6 +48,15 @@ class Allocate(unittest.TestCase):
         self.assertEqual(capacity(both[0], both), 8 * GB)
         a = decide(0, both, [], [], [request(1, option('Ember', 8, None, ['xcode'])), request(2, option('Pixel', 4, None, ['xcode'])), request(3, option('Large', 10, 'mac'))])
         self.assertEqual((a[0]['machine'], a[1]['why'], a[2]['never']), ('mac', 'xcode on mac is in use', True))
+
+    def test_memory_promised_twice_is_found_before_anything_starts(self):
+        mac = machine('mac', 64, 12, offers={'xcode': 1})
+        ember = [option('Ember', 14, None, ['xcode'])]
+        self.assertEqual(problems([mac, machine('linux', 32, inside='mac')], ember), [])
+        self.assertEqual(problems([mac, machine('linux', 44, inside='mac')], ember), ['Ember needs 14 GB, and at most 8 GB can be given'])
+        three = [mac, machine('old', 44, inside='mac'), machine('new', 20, inside='mac'), machine('lab', 8, inside='mac')]
+        self.assertEqual(problems(three, []), ['mac has 64 GB, but its system, old, new, lab may take 20 GB more than that'])
+        self.assertEqual(problems([mac], [option('Kit', 1, None, ['phone'])]), ['no machine offers what Kit needs: phone'])
 
     def test_every_wait_says_what_it_waits_for(self):
         off, full = machine(up=False), machine(disk=.98)
@@ -74,6 +84,14 @@ class Allocate(unittest.TestCase):
         again = self.one(request(1, option('A', 8)), bookings=[booking('s1', a['agent'], 8, since=100)])
         self.assertEqual((again['answer'], again['for']), ('wait', ['s1']))
 
+    def test_room_is_kept_for_who_found_none_for_three_hours(self):
+        live = [booking('s1', 'A', 20), booking('s2', 'B', 10)]
+        ask = lambda now, live: decide(now, [machine()], live, [], [request(1, option('Small', 4)), request(2, option('Large', 12), no_room_since=0)])
+        self.assertEqual([a['answer'] for a in ask(10799, live)], ['grant', 'wait'])
+        small, large = ask(10800, live)
+        self.assertEqual((small['why'], small['no_room'], large['for']), ('linux keeps its free memory for a job that has waited for hours', True, ['s1', 's2']))
+        self.assertEqual([a['answer'] for a in ask(10800, live[:1])], ['grant', 'grant'])       # there is room for both now
+
     def test_promises_hold_for_any_facts(self):
         for seed in range(3000):
             r = random.Random(seed)
@@ -81,7 +99,7 @@ class Allocate(unittest.TestCase):
                         machine('linux', r.choice([8, 24, 44]), offers={'browser': r.choice([None, 1, 2]), 'database': None}, inside=r.choice([None, 'mac']), disk=r.random())]
             agents = {f'a{i}': option(f'a{i}', r.randint(1, 14), r.choice(['mac', 'linux', None]), r.sample(['xcode', 'browser', 'database'], r.choice([0, 0, 1, 2])), r.choice([None, 'm', 'n'])) for i in range(9)}
             models = [{'name': n, 'state': r.choice(['ok', 'ok', 'limit', 'signed out']), 'until': r.randint(0, 200)} for n in 'mn']
-            requests = [request(i, *r.sample(list(agents.values()), r.randint(0, 4)), writes=r.random() < .5) for i in range(8)]
+            requests = [request(i, *r.sample(list(agents.values()), r.randint(0, 4)), writes=r.random() < .5, no_room_since=r.choice([None, -20000, -5000])) for i in range(8)]
             live = []
             for now in (0, 100, 200):                 # what is granted stays booked, some of it ends
                 facts = machines, live, models, requests
@@ -115,6 +133,14 @@ class Facts(unittest.TestCase):
     def test_this_machine_can_be_read(self):
         m = inventory.read('here')
         self.assertTrue(m.boot and m.processors and m.memory_mb > 500 and 0 < m.disk_used <= 1)
+
+    def test_vms_that_run_are_counted(self):
+        tool, out = self.dir / 'limactl', self.dir / 'out'
+        out.write_text(''.join(json.dumps({'name': n, 'status': s, 'memory': gb * 2 ** 30}) + '\n' for n, s, gb in (('a', 'Running', 44), ('b', 'Stopped', 8), ('c', 'Broken', 20))))
+        tool.write_text(f'#!/bin/sh\ncat {out}\n')
+        tool.chmod(0o755)
+        self.assertEqual(inventory.linux_vms(tool), {'a': 44 * GB, 'c': 20 * GB})       # a broken one may still hold its memory
+        self.assertEqual(inventory.linux_vms(self.dir / 'none'), {})
 
     def test_only_a_passed_proof_counts(self):
         m = inventory.Machine('Mac', 'mac', 1, 1, 1, .1, 'b', (inventory.Offer('xcode', 'Xcode', 5, 'built an app', True, 1),
