@@ -147,7 +147,7 @@ class Reports:
         n = db.value('''SELECT count(*) FROM event WHERE work = ?1 AND kind = 'machine' AND json_extract(data, '$.head') = ?2
             AND at > coalesce((SELECT max(ended_at) FROM question WHERE cause = ?3), -1)''', s['work'], s['head'], cause)
         if n < 2 or not self.rule('mac'):
-            return self.wake(p, 'machine', f'machine:{s["id"]}', work=s['work'], data={'head': s['head'], 'why': why})
+            return self.wake(p, 'machine', f'machine:{s["id"]}', work=s['work'], data={'head': s['head'], 'why': why, 'otherwise': 'The same commit is built once more, unless you drop this work.'})
         self.ask(cause, 'mac', p, 'The Mac cannot finish a build.', why, [{**TRY, 'then': 'The same commit is built once more.'}, DROP], 0, 'After a day it is built once more.', works=[s['work']])
 
     def build_again(self, w, key):

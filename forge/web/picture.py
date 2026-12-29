@@ -11,11 +11,11 @@ from forge.engine import Engine
 
 ROOM = {'waiting': 0, 'workshop': 1, 'inspection': 2, 'dock': 3}
 TRADE = {'manager': 'Manager', 'builder': 'Builder', 'watch': 'Night and day watch', 'test': 'Test runner', 'code': 'Code inspector', 'tryout': 'Tester',
-         'privacy': 'Privacy inspector', 'security': 'Security inspector', 'simulator': 'iPhone tester'}
-DOES = {'test': 'runs the tests', 'code': 'reads the code', 'tryout': 'tries it out', 'privacy': 'checks privacy', 'security': 'checks security', 'simulator': 'tries it in the simulator'}
+         'privacy': 'Privacy inspector', 'security': 'Security inspector', 'simulator': 'iPhone tester', 'mac': 'Mac builder'}
+DOES = {'test': 'runs the tests', 'code': 'reads the code', 'tryout': 'tries it out', 'privacy': 'checks privacy', 'security': 'checks security', 'simulator': 'tries it in the simulator', 'mac': 'builds it on the Mac'}
 ACCESS = {'manager': 'Can plan work and ask you, not change code', 'builder': 'Can change code, in a copy of their own', 'watch': 'Can read logs, not code', 'test': 'Runs the tests on a copy, and decides nothing else',
           'code': 'Can read code, not change it', 'tryout': 'Can use a test copy, not the code', 'privacy': 'Can read code, not change it', 'security': 'Can read code, and attack a test copy',
-          'simulator': 'Can use the app in the simulator, not the code'}
+          'simulator': 'Can use the app in the simulator, not the code', 'mac': 'Reads what GitHub built on the Mac, and changes nothing'}
 SHIPS = {'merge': 'Merging is shipping. Nothing else runs.', 'script': 'Forge runs the release and looks whether it works. If not, the old version comes back and a repair is made.',
          'iphone': 'Forge makes an iPhone build of what was merged. If it does not work, the old version comes back and a repair is made.'}
 FAILED = ('lost', 'quiet', 'late', 'failed')

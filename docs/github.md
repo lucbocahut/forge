@@ -22,6 +22,7 @@ for id, fact in p.facts():
 |---|---|---|
 | `publish` | One commit from an agent's result, on `forge/work-<work>`, with a pull request | `published`: `head`, `pull`, changed `files` |
 | `merge` | Merges `head`, if the main branch still ends at `tip` | `effect`, with the new `tip`, and `on`: what it was really merged onto |
+| `update` | One commit that joins the branch of `work` at `head` with the main version `tip`, made by Forge itself | `published`, with the new `head` |
 | `again` | Closes the pull request of `work` at `head` and opens it again, so that GitHub builds the same commit once more | `effect` |
 | `issue`, `close` | A new issue; closes one that did not change since | `effect` |
 | `comment` | A comment | `commented` |

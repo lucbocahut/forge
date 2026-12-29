@@ -110,12 +110,14 @@ class Engine(Reports):
         if running:
             out += [dict(do='release', **r) for r in db.all('''SELECT r.id AS release, r.kind, r.target, p.name AS project FROM release r JOIN project p ON p.id = r.project
                 WHERE r.state = 'running' AND p.state = 'on' ''')]
-            for r in db.all('''SELECT s.id, s.fence, s.task, s.about, s.work, s.head, s.tip, s.reason, s.memory_mb, m.processors, w.title, a.name AS agent, a.model, m.name AS machine, p.name AS project, c.fence AS continues
+            for r in db.all('''SELECT s.id, s.fence, s.task, s.about, s.work, s.head, s.tip, s.reason, s.memory_mb, m.processors, w.title, w.why, a.name AS agent, a.model, m.name AS machine, p.name AS project, c.fence AS continues
                     FROM session s JOIN agent a ON a.id = s.agent JOIN machine m ON m.id = s.machine JOIN project p ON p.id = s.project LEFT JOIN session c ON c.id = s.continues LEFT JOIN work w ON w.id = s.work
                     WHERE s.ended_at IS NULL AND s.seen IS NULL AND p.state = 'on' AND NOT s.on_mac ORDER BY +s.id'''):
                 row = dict(r)
                 row['limits'] = allocate.limits(row.pop('memory_mb'), row.pop('processors'))
                 row['events'] = [dict(e) for e in db.all('SELECT id, kind, work, number, data FROM event WHERE session = ? ORDER BY id', row.pop('id'))]
+                row['issues'] = [dict(i, trusted=bool(i['trusted'])) for i in db.all('''SELECT i.number, i.title, i.trusted FROM work_issue x JOIN issue i ON i.project = x.project AND i.number = x.number
+                    WHERE x.work = ? ORDER BY i.number''', row['work'])]
                 row['findings'] = [dict(f) for f in db.all('SELECT v.head AS "commit", v.name AS "check", v.finding FROM verdict v WHERE v.work = ? AND NOT v.passed ORDER BY v.session', row['work'])] \
                     + [{'commit': f['head'], 'check': 'public', 'finding': 'These checks on GitHub failed: ' + ', '.join(json.loads(f['failed']))} for f in db.all("SELECT * FROM public WHERE work = ? AND state = 'failed' ORDER BY after", row['work'])]
                 out.append(dict(do='start', **row))
