@@ -39,6 +39,16 @@ export default async function (page, { base, scenario, requests }) {
     })
     assert.equal(whole, true, `the whole question shows at ${width}`)
     if (process.env.FORGE_E2E_SHOTS) await page.screenshot({ path: `${process.env.FORGE_E2E_SHOTS}/board-${width}-${colorScheme}.png`, fullPage: true })
+    // The answers are in a dialog that fits the screen, and closing it answers nothing.
+    await page.locator('[data-open-answers]').dblclick()
+    await page.locator('[data-answer="drop"]').waitFor()
+    await page.locator('[role="dialog"]').evaluate(dialog => Promise.all(dialog.getAnimations().map(animation => animation.finished)))
+    const box = await page.locator('[role="dialog"]').boundingBox()
+    assert.ok(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= 900, `the dialog fits at ${width}`)
+    if (process.env.FORGE_E2E_SHOTS) await page.screenshot({ path: `${process.env.FORGE_E2E_SHOTS}/answer-${width}-${colorScheme}.png` })
+    await page.locator('[data-dialog-footer] button').click()
+    await page.locator('[role="dialog"]').waitFor({ state: 'detached' })
+    assert.equal((await requests()).filter(request => request.path.endsWith('/answer')).length, 0)
   }
 
   // With motion allowed the frame glides, and the keyboard stays with it.
@@ -51,6 +61,9 @@ export default async function (page, { base, scenario, requests }) {
     Element.prototype.animate = function (...input) { window.glides.push(this.dataset.work); return animate.apply(this, input) }
   })
   const before = (await requests()).length
+  await page.locator('[data-open-answers]').press('Enter')
+  await page.waitForFunction(() => document.activeElement?.hasAttribute('data-dialog-question'))
+  await page.waitForTimeout(450) // The second half of a double click is no answer.
   await page.locator('[data-answer="new"]').focus()
   await page.keyboard.press('Enter')
   await page.locator('[data-place="building"] [data-work="w-4"]').waitFor()

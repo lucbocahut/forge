@@ -1,8 +1,8 @@
 // @vitest-environment nuxt
 import { readFileSync } from 'node:fs'
-import { flushPromises } from '@vue/test-utils'
+import { DOMWrapper, enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import BoardFrame from '../../../app/components/BoardFrame.vue'
 import BoardPage from '../../../app/pages/index.vue'
 import type { Board } from '../../../app/utils/board'
@@ -14,6 +14,14 @@ mockNuxtImport('useForgeApi', () => () => ({ get, act, token: { value: '' } }))
 const frame = (id: string, props = {}) => mountSuspended(BoardFrame, {
   props: { work: sample().works.find(work => work.id === id)!, now: 1790000060, ...props },
 })
+
+// The dialog is drawn at the end of the page, outside its frame.
+const page = () => new DOMWrapper(document.body)
+async function ask(wrapper: VueWrapper<any>) {
+  await wrapper.get('[data-open-answers]').trigger('click')
+  await flushPromises()
+}
+enableAutoUnmount(afterEach)
 
 describe('one Work', () => {
   it('names a group, and leaves a single issue as just its box', async () => {
@@ -55,14 +63,25 @@ describe('one Work', () => {
   })
   it('asks one question, the recommended answer first, details folded', async () => {
     const wrapper = await frame('w-4')
-    expect(wrapper.findAll('[data-answer]').map(button => button.attributes('data-answer'))).toEqual(['new', 'old', 'drop'])
+    expect(page().find('[data-answer]').exists()).toBe(false)
+    await ask(wrapper)
+    expect(page().get('[role="dialog"]').text()).toContain('“Pause warnings at night” now also covers weekends. Build it that way?')
+    expect(page().findAll('[data-answer]').map(button => button.attributes('data-answer'))).toEqual(['new', 'old', 'drop'])
     expect(wrapper.get('[data-question]').text()).toBe('“Pause warnings at night” now also covers weekends. Build it that way?')
-    expect(wrapper.findAll('[data-answer] > span:first-child').map(label => label.text()))
+    expect(page().findAll('[data-answer] > span:first-child').map(label => label.text()))
       .toEqual(['Yes, build the new version (recommended)', 'No, keep what I approved', 'Drop this work'])
     expect(wrapper.findAll('[data-box]').map(box => box.text().endsWith('changed'))).toEqual([false, false, true])
-    expect(wrapper.get('details').attributes('open')).toBeUndefined()
-    await wrapper.get('[data-answer="old"]').trigger('click')
+    expect(page().get('details').attributes('open')).toBeUndefined()
+    await page().get('[data-answer="old"]').trigger('click')
     expect(wrapper.emitted('answer')).toEqual([['ask-1', 'old']])
+  })
+  it('closes without an answer', async () => {
+    const wrapper = await frame('w-4')
+    await ask(wrapper)
+    expect(document.activeElement).toBe(page().get('[data-dialog-question]').element)
+    await page().get('[data-dialog-footer] button').trigger('click'); await flushPromises()
+    expect(page().find('[data-answer]').exists()).toBe(false)
+    expect(wrapper.emitted('answer')).toBeUndefined()
   })
 })
 
@@ -80,7 +99,8 @@ describe('what a Work is about', () => {
       expect((await frame('w-1', { work: work({ approved }) })).get('[data-frame-line]').text()).toBe(words)
   })
   it('keeps the spaces of the details', async () => {
-    expect((await frame('w-4')).get('[data-details]').classes()).toContain('whitespace-pre-wrap')
+    await ask(await frame('w-4'))
+    expect(page().get('[data-details]').classes()).toContain('whitespace-pre-wrap')
   })
 })
 
@@ -96,13 +116,13 @@ describe('the board', () => {
     const wrapper = await mountSuspended(BoardPage)
     await flushPromises()
     expect(wrapper.findAll('h2').map(title => title.text())).toEqual(['Planned', 'Building', 'Checking', 'Waiting for you', 'Finished'])
-    await wrapper.get('[data-answer="new"]').trigger('click')
-    await wrapper.get('[data-answer="old"]').trigger('click')
+    await ask(wrapper)
+    await page().get('[data-answer="new"]').trigger('click')
+    await page().get('[data-answer="old"]').trigger('click')
     expect(act.mock.calls).toEqual([['/api/works/w-4/answer', { ask_id: 'ask-1', answer_id: 'new' }]])
     done(); await flushPromises(); await flushPromises()
     expect(wrapper.find('[data-place="building"] [data-work="w-4"]').exists()).toBe(true)
     expect(wrapper.get('[aria-live]').text()).toBe('Stock warnings: Building')
-    wrapper.unmount()
   })
   it('names the repository only when there are several', async () => {
     const two = sample(); two.works[0]!.repository = 'example/other'
@@ -113,22 +133,23 @@ describe('the board', () => {
     await useResources().load('/api/board', async () => two); await flushPromises()
     expect(wrapper.findAll('[data-repository]').map(name => name.text())).toHaveLength(two.works.length)
     expect(wrapper.get('[data-work="w-90"] [data-repository]').text()).toBe('example/other')
-    wrapper.unmount()
   })
   it('never lets a tap begun on one question answer the next', async () => {
     const next = sample(); next.works.find(work => work.id === 'w-4')!.ask!.id = 'constructor'
     get.mockResolvedValue(sample()); act.mockResolvedValue({ ok: true })
     const wrapper = await mountSuspended(BoardPage)
     await flushPromises()
-    const old = wrapper.get('[data-answer="new"]').element as HTMLElement
+    await ask(wrapper)
+    const old = page().get('[data-answer="new"]').element as HTMLElement
     await useResources().load('/api/board', async () => next); await flushPromises()
     expect(old.isConnected).toBe(false)
     old.click()
     expect(act).not.toHaveBeenCalled()
     // An id that every plain object already has must work like any other.
-    await wrapper.get('[data-answer="new"]').trigger('click')
+    expect(page().find('[data-answer]').exists()).toBe(false)
+    await ask(wrapper)
+    await page().get('[data-answer="new"]').trigger('click')
     expect(act.mock.calls).toEqual([['/api/works/w-4/answer', { ask_id: 'constructor', answer_id: 'new' }]])
-    wrapper.unmount()
   })
   it('reads the next question to the keyboard instead of offering its answer', async () => {
     for (const state of ['waiting', 'building'] as const) {
@@ -139,7 +160,8 @@ describe('the board', () => {
       useResources().invalidate(() => true, true)
       const wrapper = await mountSuspended(BoardPage, { attachTo: document.body })
       await flushPromises()
-      ;(wrapper.get('[data-answer="new"]').element as HTMLElement).focus()
+      await ask(wrapper)
+      ;(page().get('[data-answer="new"]').element as HTMLElement).focus()
       await useResources().load('/api/board', async () => next); await flushPromises()
       expect(document.activeElement).toBe(wrapper.get('[data-question]').element)
       wrapper.unmount()
@@ -153,7 +175,8 @@ describe('the board', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
     wrapper.get('a').element.dispatchEvent(new FocusEvent('blur')) // Focus moving is no release.
     await useResources().load('/api/board', async () => next); await flushPromises()
-    const button = wrapper.get('[data-answer="new"]').element as HTMLElement
+    ;(wrapper.get('[data-open-answers]').element as HTMLElement).click(); await flushPromises()
+    const button = page().get('[data-answer="new"]').element as HTMLElement
     const repeat = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true })
     button.dispatchEvent(repeat)
     expect(repeat.defaultPrevented).toBe(true)
@@ -163,17 +186,16 @@ describe('the board', () => {
     await new Promise(resolve => setTimeout(resolve, 5))
     button.click()
     expect(act).toHaveBeenCalledTimes(1)
-    wrapper.unmount()
   })
   it('keeps a sent answer locked while an old board still shows its question', async () => {
     get.mockResolvedValue(sample()); act.mockResolvedValue({ ok: true })
     const wrapper = await mountSuspended(BoardPage)
     await flushPromises()
-    await wrapper.get('[data-answer="new"]').trigger('click'); await flushPromises()
-    expect(wrapper.get('[data-answer="old"]').attributes('aria-disabled')).toBe('true')
-    await wrapper.get('[data-answer="old"]').trigger('click')
+    await ask(wrapper)
+    await page().get('[data-answer="new"]').trigger('click'); await flushPromises()
+    expect(page().get('[data-answer="old"]').attributes('aria-disabled')).toBe('true')
+    await page().get('[data-answer="old"]').trigger('click')
     expect(act).toHaveBeenCalledTimes(1)
-    wrapper.unmount()
   })
   it('reads the board every five seconds', async () => {
     get.mockResolvedValue(sample())
@@ -187,10 +209,10 @@ describe('the board', () => {
     get.mockResolvedValue(sample()); act.mockRejectedValue(new Error('Try again.'))
     const wrapper = await mountSuspended(BoardPage)
     await flushPromises()
-    await wrapper.get('[data-answer="new"]').trigger('click')
+    await ask(wrapper)
+    await page().get('[data-answer="new"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[role="alert"]').text()).toBe('Try again.')
-    expect(wrapper.get('[data-answer="new"]').attributes('aria-disabled')).toBe('false')
-    wrapper.unmount()
+    expect(page().get('[role="dialog"] [role="alert"]').text()).toBe('Try again.')
+    expect(page().get('[data-answer="new"]').attributes('aria-disabled')).toBe('false')
   })
 })

@@ -29,8 +29,9 @@ async function show(next: BoardWork[]) {
   const targets = [...moves.works.map(id => ['work', id] as const), ...moves.boxes.map(id => ['box', id] as const)]
   const from = targets.map(([kind, id]) => find(kind, id)?.getBoundingClientRect())
   const active = document.activeElement as HTMLElement | null
-  const frame = active?.closest<HTMLElement>('[data-work]')?.dataset.work
-  const asked = !!active?.closest('[data-ask]')
+  const dialog = active?.closest<HTMLElement>('[data-answers]')?.dataset.answers  // Drawn outside its frame.
+  const frame = dialog ?? active?.closest<HTMLElement>('[data-work]')?.dataset.work
+  const asked = !!dialog || !!active?.closest('[data-ask]')
   const controls = () => [...find('work', frame!)?.querySelectorAll<HTMLElement>('a,button,summary') ?? []].filter(control => !control.closest('[data-ask]'))
   const place = frame && !asked ? controls().indexOf(active!) : -1
   held.value = next
