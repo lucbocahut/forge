@@ -113,11 +113,13 @@ class OnAMac(Case):
 
     def test_a_commit_is_also_built_on_the_mac(self):
         """The Mac fails once by itself, which costs the builder nothing. Then it finds something in two commits, whether it is its turn or not."""
-        asked = []                                             # (commit, since when, runner)
+        asked = []                                             # (commit, runner)
         def look(project, now, head, base, since, runner):
-            asked.append((head, since, runner))
-            heads, times = list(dict.fromkeys(h for h, _, _ in asked)), {t for h, t, _ in asked if h == head}
-            if head == heads[0] and len(times) == 1:
+            asked.append((head, runner))
+            heads, db = list(dict.fromkeys(h for h, _ in asked)), Store(str(self.root / 'forge/data/engine.sqlite'))
+            built_again = db.value("SELECT 1 FROM effect WHERE kind = 'again' AND state = 'done'")
+            db.db.close()
+            if head == heads[0] and not built_again:
                 return {'head': head, 'state': 'machine', 'again': True, 'why': 'No space.'}
             return {'head': head, 'state': 'failed', 'finding': f'The app ends when it starts, {heads.index(head) + 1}.'} if head in heads[:2] else {'head': head, 'state': 'passed'}
         self.enterContext(patch('forge.service.service.mac.look', look)), self.enterContext(patch('forge.service.service.READ', 1))
@@ -128,7 +130,7 @@ class OnAMac(Case):
         self.assertEqual([[b['found'] for b in told['facts']['sent_back']] for told in self.told('build')],
                          [[], ['The app ends when it starts, 1.'], ['The app ends when it starts, 1.', 'The app ends when it starts, 2.']])
         self.assertEqual(self.db.value("SELECT count(*) FROM effect WHERE kind = 'again'"), 1)
-        self.assertEqual({runner for _, _, runner in asked}, {17})
+        self.assertEqual({runner for _, runner in asked}, {17})
 
 
 RELEASE = """#!/bin/sh

@@ -252,7 +252,7 @@ class Sessions(Case):
     def test_an_agent_that_says_it_cannot_is_told_apart(self):
         w = self.world
         for fence, answer in (('f1', {'outcome': 'failed', 'why': 'There is no phone.'}), ('f2', {'outcome': 'blocked', 'summary': 'It needs a key.'})):
-            w.start(fence, [], answer=answer)
+            w.start(fence, task='check', about='code', head=w.commits[0], answer=answer)
         w.finish('f1', 'f2')
         self.assertEqual([w.sessions[f]['done']['result'] for f in ('f1', 'f2')],
                          [{'failed': 'There is no phone.', 'cannot': True}, {'failed': 'It needs a key.', 'cannot': True}])

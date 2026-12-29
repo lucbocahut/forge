@@ -490,7 +490,9 @@ def _(w):
 def _(w):
     day(w, 18, 8 * H, 20)
     w.at(10 * H, w.model_away, 'claude')
-    return lambda: say(asked_more_than_once=len(asked(w, 'signed out')) > 2, blamed_the_work=asked(w, 'stuck'))
+    # The person may say "not now". Then it asks again, but a day later and never twice at a time.
+    soon = lambda: w.db.value('''SELECT 1 FROM question a JOIN question b ON b.id > a.id AND b.cause = a.cause WHERE a.kind = 'signed out' AND (a.ended_at IS NULL OR b.asked_at < a.ended_at + 86400)''')
+    return lambda: say(not_asked=not count(w, "question WHERE kind = 'signed out'"), asked_again_too_soon=soon(), blamed_the_work=asked(w, 'stuck'))
 
 
 @scenario('Claude is signed out and comes back by itself')
