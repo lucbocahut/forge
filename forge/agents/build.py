@@ -78,7 +78,8 @@ def start(agent, image):
     """What the runner needs, and nothing about the host. `image` is the exact ID, never a name that could move."""
     memory, busy = agent.memory * 1024, bool(set(agent.needs) & set(ORDER))
     return {'image': image, 'program': agent.program, 'model': agent.model or None, 'code': agent.code, 'network': agent.network,
-            'limits': {'memory_mb': memory, 'disk_mb': memory // 2, 'processes': 1024 if busy else 256, 'processor': 2 if busy else 1}}
+            'limits': {'memory_mb': memory, 'disk_mb': memory // 2, 'processes': 1024 if busy else 256, 'processor': 2 if busy else 1,
+                       'minutes': agent.minutes}}
 
 
 def docker(*argv, **more):
