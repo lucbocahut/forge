@@ -2,7 +2,9 @@
 ARG PARENT
 FROM ${PARENT} AS program
 USER root
-RUN npm install --global @openai/codex@0.163.0 && ln -sf ../lib/node_modules/@openai/codex/bin/codex.js /usr/local/bin/codex && codex --version
+RUN npm install --global @openai/codex@0.163.0 && mkdir -p /out/usr/local/bin /out/usr/local/lib/node_modules \
+    && mv /usr/local/lib/node_modules/@openai /out/usr/local/lib/node_modules/ \
+    && ln -s ../lib/node_modules/@openai/codex/bin/codex.js /out/usr/local/bin/codex
 FROM scratch
-COPY --from=program /usr/local/lib/node_modules/@openai /usr/local/lib/node_modules/@openai
-COPY --from=program /usr/local/bin/codex /usr/local/bin/codex
+# The whole folder: copying a link by its own name would copy the file behind it.
+COPY --from=program /out/ /

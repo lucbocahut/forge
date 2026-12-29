@@ -49,6 +49,8 @@ def offers(agents, run=docker, now=lambda: datetime.now(timezone.utc)):
         if on_a_mac(agent):
             continue
         image = plan(agent)[-1][0]
+        if ('program', image) not in seconds:          # every image: the model program with its rules
+            seconds['program', image] = prove('program', image, run)
         for name in agent.needs:
             if name in ORDER and (name, image) not in seconds:
                 seconds[name, image] = prove(name, image, run)
