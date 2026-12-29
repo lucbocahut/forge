@@ -1,5 +1,5 @@
 name = "pixel"
 kind = "inspector"
 looks_at = "simulator"
-model = "codex"
+model = "claude"                # found more on real screens than Codex, see docs/phone.md
 memory = 2

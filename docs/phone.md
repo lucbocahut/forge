@@ -17,6 +17,12 @@ Nothing is built twice, and the build keeps the Mac's one place all the time. A 
 
 `look`, `tap`, `hold`, `swipe`, `type`, `erase`, `back`, `restart`, `dark`, `large_text`. Each answers with a picture and a list of what is on the screen. `forge/mac/actions.py` is the list; Forge checks every action against it, and the driver (`forge/mac/driver/Phone.swift`) knows no others.
 
+Measured on a real simulator on 29 and 30 December 2026, in the account that builds: a look takes about half a second, a tap with its picture 2 to 3 seconds (1 second in a signed-in account), a new start of the app 8. From "tests passed" to the first picture: about 30 seconds.
+
+- **Dark mode goes on once and stays on.** After the first switch a simulator can keep its old look while it reports the new one, and only a new simulator helps. A build that takes pictures itself has the same trouble: compare the light ones with each other too.
+- **A question of the system**, such as for the camera, is in the picture but not in the list. Asking the system for it takes a minute in an account without a screen.
+- **Which model.** On the same real screens with known faults Claude named all of them and Codex, twice, only some. So `pixel` runs on Claude.
+
 ## What keeps it closed
 
 - **The agent** has no way to the Mac. Its gateway has one more door, only for a session with a phone: one address, one kind of request, 4 KB. Behind it is a socket that only this gateway sees. Forge decides which phone that is; the agent cannot name one.

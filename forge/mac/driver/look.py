@@ -68,24 +68,15 @@ def run(argv, seconds, each=None, **more):
             signal.signal(s, what)
 
 
-def style(simulator, file, env):
-    """The driver wishes for a dark or a light screen: two words, nothing else. It hears what the simulator says afterwards."""
-    wish, done = Path(f'{file}.wish'), Path(f'{file}.done')
-    try:
-        want = wish.read_text()
+def darken(simulator, file, env):
+    """The driver can wish for a dark screen: one word, nothing else. It sees for itself whether it came."""
+    wish = Path(f'{file}.wish')
+    if wish.exists():
         wish.unlink()
-    except (OSError, ValueError):
-        return
-    if want not in ('dark', 'light'):
-        return
-    ask = ['/usr/bin/xcrun', 'simctl', 'ui', simulator, 'appearance']
-    try:
-        subprocess.run([*ask, want], env=env, timeout=15, capture_output=True)
-        said = subprocess.run(ask, env=env, timeout=5, capture_output=True, text=True).stdout.strip()
-    except subprocess.TimeoutExpired:
-        return
-    Path(f'{done}.new').write_text(said)
-    Path(f'{done}.new').replace(done)
+        try:
+            subprocess.run(['/usr/bin/xcrun', 'simctl', 'ui', simulator, 'appearance', 'dark'], env=env, timeout=15, capture_output=True)
+        except subprocess.TimeoutExpired:
+            pass
 
 
 def main():
@@ -108,11 +99,11 @@ def main():
         with os.fdopen(os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), 'w') as stream:
             stream.write(key)
         print('Forge may use the app now.', flush=True)
-        run([*base, '-parallel-testing-enabled', 'NO', 'test-without-building'], LONGEST, lambda: style(simulator, file, clean),
+        run([*base, '-parallel-testing-enabled', 'NO', 'test-without-building'], LONGEST, lambda: darken(simulator, file, clean),
             env={**clean, 'TEST_RUNNER_FORGE_APP': bundle, 'TEST_RUNNER_FORGE_PORT': port, 'TEST_RUNNER_FORGE_KEY_FILE': str(file)})
         print('Forge is done.')
     finally:
-        for left in (file, Path(f'{file}.wish'), Path(f'{file}.done')):
+        for left in (file, Path(f'{file}.wish')):
             left.unlink(missing_ok=True)
 
 

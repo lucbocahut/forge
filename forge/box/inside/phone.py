@@ -18,7 +18,7 @@ TOOLS = {
     'erase': ('Delete 60 characters before the cursor.', {}),
     'back': ('Go back with a swipe from the left edge.', {}),
     'restart': ('End the app and start it again.', {}),
-    'dark': ('Switch dark mode on or off.', ON),
+    'dark': ('Switch to dark mode. It stays on until the end, so look at everything in light first.', {}),
     'large_text': ('Switch the largest text size on or off. The app starts again.', ON),
 }
 

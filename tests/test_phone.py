@@ -114,7 +114,7 @@ class Bridge(Case):
         got = self.phones.act('s1', {'act': 'tap', 'x': 140, 'y': 220})
         self.assertEqual(got['picture'], JPEG)
         self.assertIn('- button "Add" at 100,200 size 80x40, middle 140,220', got['text'])
-        for a in ({'act': 'look'}, {'act': 'type', 'text': 'Hej 👋\n'}, {'act': 'dark', 'on': True}, {'act': 'swipe', 'x': 1, 'y': 2.5, 'tox': 3, 'toy': 4}):
+        for a in ({'act': 'look'}, {'act': 'type', 'text': 'Hej 👋\n'}, {'act': 'dark'}, {'act': 'swipe', 'x': 1, 'y': 2.5, 'tox': 3, 'toy': 4}):
             self.phones.act('s1', a)
         self.assertEqual([a['act'] for a in driver.did], ['tap', 'look', 'type', 'dark', 'swipe'])
         self.phones.leave(())
@@ -125,7 +125,7 @@ class Bridge(Case):
         driver = self.ready()
         for bad in ({'act': 'run', 'text': 'ls'}, {'act': 'look', 'simulator': 'other'}, {'act': 'tap', 'x': 1}, {'act': 'tap', 'x': '1; ls', 'y': 2}, {'act': 'tap', 'x': float('nan'), 'y': 2},
                     {'act': 'tap', 'x': -1, 'y': 2}, {'act': 'tap', 'x': True, 'y': 2}, {'act': 'type', 'text': 'a' * 501}, {'act': 'type', 'text': 'a\x1b[0m'}, {'act': 'type', 'text': ['ls']},
-                    {'act': 'dark', 'on': 'yes'}, {'act': 'open', 'text': '/etc/passwd'}, {'act': ['look']}, {}, [], None, {'act': 'look', 'n': 5}):
+                    {'act': 'large_text', 'on': 'yes'}, {'act': 'dark', 'on': False}, {'act': 'open', 'text': '/etc/passwd'}, {'act': ['look']}, {}, [], None, {'act': 'look', 'n': 5}):
             with self.subTest(bad), self.assertRaises(actions.Wrong):
                 self.phones.act('s1', bad)
         text = '$(touch /tmp/x); `id` | sh && "../../etc/passwd"'
@@ -325,19 +325,12 @@ class Step(Case):
 
     def test_the_driver_can_wish_for_a_dark_screen_and_for_nothing_else(self):
         file, asked = self.root / 'k', []
-
-        def simctl(argv, **_):
-            asked.append(argv[2:])
-            return subprocess.CompletedProcess(argv, 0, 'light\n' if len(argv) == 5 else '')              # it did not work
-        with patch.object(self.look.subprocess, 'run', simctl):
-            for wish in ('dark; ls', '', 'on'):
-                Path(f'{file}.wish').write_text(wish)
-                self.look.style('U', file, {})
-            self.assertEqual((asked, Path(f'{file}.done').exists()), ([], False))
-            Path(f'{file}.wish').write_text('dark')
-            self.look.style('U', file, {})
-        self.assertEqual((asked, Path(f'{file}.done').read_text()), ([['ui', 'U', 'appearance', 'dark'], ['ui', 'U', 'appearance']], 'light'))
-        self.assertFalse(Path(f'{file}.wish').exists())
+        with patch.object(self.look.subprocess, 'run', lambda argv, **_: asked.append(argv[2:])):
+            self.look.darken('U', file, {})
+            self.assertEqual(asked, [])
+            Path(f'{file}.wish').write_text('light; ls')                      # its words are not read
+            self.look.darken('U', file, {}), self.look.darken('U', file, {})
+        self.assertEqual(asked, [['ui', 'U', 'appearance', 'dark']])
 
     def test_a_program_that_takes_too_long_is_ended(self):
         done = []
