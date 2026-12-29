@@ -103,6 +103,8 @@ class Runner:
         """One pass. `report(fact)` hands a fact to the engine; when it returns, the fact was heard."""
         with self.alone():
             self.looked = self.clock()
+            for old in self.sessions.glob('.old-*'):
+                shutil.rmtree(old)
             there, sure = self.place.look(), True
             mine = [c for c in commands if c.get('machine') == self.machine]
             stops = {c['fence'] for c in mine if c['do'] == 'stop'}
@@ -216,6 +218,8 @@ class Runner:
             if not s.has('heard'):
                 report({'kind': 'gone', 'fence': s.fence})
                 s.mark('heard')
+            if s.has('finished') and not self.held(s):         # cleaned before, all but its result
+                self.drop(s)
             return
         if self.restarted(s):
             return self.remove(s)                               # the machine's report says it, so that it counts as the machine's trouble
@@ -322,8 +326,30 @@ class Runner:
         done = [s for s in self.all() if s.command.get('work') is not None and s.command['work'] in c['works']]
         if all(s.has('gone') for s in done):
             for s in done:
-                shutil.rmtree(s.folder)
+                if self.held(s):
+                    s.mark('finished')                         # the engine asks once for each work, and others must not wait for this one
+                    (s.folder / 'kept/conversation').unlink(missing_ok=True)
+                else:
+                    self.drop(s)
             report({'kind': 'effect', 'key': c['key'], 'ok': True})
+
+    def held(self, s):
+        """A builder's accepted result is kept until it is on GitHub: until then this may be the only copy."""
+        return s.command['task'] == 'build' and s.read('outcome', {}).get('status') == 'ok' and not s.has('published')
+
+    def published(self, fence):
+        """Call this once the engine has the `published` fact, and before that fact is ticked off, so that it is repeated after a crash.
+        The commit in that fact has another number than the one here, because GitHub signs it. So it goes by session, never by commit."""
+        with self.alone():
+            if self.folder(fence).exists():
+                Session(self.folder(fence)).mark('published')
+
+    def drop(self, s):
+        """Out of sight in one move, so that a half-deleted session is never read."""
+        away = self.sessions / ('.old-' + s.folder.name)
+        os.rename(s.folder, away)
+        settle(self.sessions)
+        shutil.rmtree(away)
 
     def count(self, name):
         """A number that only grows, also over restarts."""

@@ -6,6 +6,7 @@ import shutil
 from tempfile import mkdtemp
 import time
 import unittest
+from unittest.mock import patch
 
 from forge.box.docker import Docker, Unclear
 from forge.box.package import read, scrub
@@ -149,7 +150,7 @@ class Sessions(Case):
     def test_only_finished_work_is_cleaned(self):
         w = self.world
         w.start('f1', ['commit'], work=1); w.start('f2', ['hang'], work=2)
-        w.finish('f1')
+        w.finish('f1'); w.runner.published('f1')
         w.extra = [{'do': 'clean', 'key': 'c1', 'machine': 'server', 'works': [1]}, {'do': 'clean', 'key': 'c2', 'machine': 'server', 'works': [2]}]
         w.step()
         self.assertFalse(w.runner.folder('f1').exists())
@@ -157,6 +158,34 @@ class Sessions(Case):
         self.assertEqual([c['key'] for c in w.extra], ['c2'])
         w.stop('f2'); w.finish('f2'); w.step()
         self.assertEqual(w.extra, [])
+
+
+    def test_a_result_is_kept_until_it_is_on_github(self):
+        w = self.world
+        w.start('f1', ['commit'], work=1); w.start('f2', ['crash'], work=1)
+        w.finish('f1', 'f2')
+        file = w.runner.folder('f1') / 'kept/changes'
+        saved = file.read_bytes()
+        w.extra = [{'do': 'clean', 'key': 'c1', 'machine': 'server', 'works': [1]}]
+        w.step()
+        self.assertEqual(w.extra, [])                                  # the engine can go on cleaning
+        self.assertFalse(w.runner.folder('f2').exists())               # there is no result in it to wait for
+        for _ in range(3):
+            w.new_runner(); w.step()                                   # a crash and a new start change nothing
+            self.assertEqual(file.read_bytes(), saved)
+        w.runner.published('f1'); w.new_runner(); w.step()
+        self.assertFalse(w.runner.folder('f1').exists())
+        w.runner.published('f1'); w.step()                             # heard twice: nothing happens
+        self.assertEqual(w.runner.all(), [])
+
+    def test_killed_while_deleting_it_goes_on(self):
+        w = self.world
+        w.start('f1', ['commit'], work=1); w.finish('f1'); w.runner.published('f1')
+        w.extra = [{'do': 'clean', 'key': 'c1', 'machine': 'server', 'works': [1]}]
+        with patch('forge.box.runner.shutil.rmtree', side_effect=OSError('killed')), self.assertRaises(OSError):
+            w.step()
+        w.new_runner(); w.step()
+        self.assertEqual((w.extra, list(w.runner.sessions.iterdir())), ([], []))
 
 
 class Speed(Case):

@@ -35,7 +35,12 @@ The image needs Python at `/usr/local/bin/python3`, Git, the files of `forge/box
 
 `Runner.wait(10)` comes back at once when a container ends, also when it ended during the last step. The ten seconds are only for the case that this is missed.
 
+**A builder's result is kept until it is on GitHub.** It is the file `kept/changes` in the session's folder. For each `published` fact: give it to the engine, call `Runner.published(session)`, and only then tick it off. A crash in between repeats it, which is harmless. If the work is cleaned earlier, everything goes but this result; it goes once it is published. A result that is never published, because its work was dropped, therefore stays.
+
+GitHub signs the commit, so it gets another number there. The one in `done` only says which commit in the file is meant. What is checked, merged and built on next is the one in `published`.
+
 What the engine does not have yet, and what is done instead:
+- **It does not read `published`.** Until it does, nothing may use this runner for real work.
 - **"It failed" has no form.** The result is then `{"failed": "why"}`. It has nothing the engine needs, so the engine counts it as failed. A real form would keep the reason.
 - **The engine's time limit is not in the command.** The one in the settings is used, and it should be the shorter one.
 - **`used` is not read by the engine.** It is there for dividing the machine.
