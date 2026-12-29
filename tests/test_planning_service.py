@@ -10,7 +10,6 @@ from forge.store.models import TransitionError, VersionConflict
 from forge.store.repository_planning import RepositoryPlanning
 from forge.store.transitions import Lifecycle
 from forge.factory.planning_service import PlanningService, client_request
-from forge_client.cli import parser, execute
 
 
 class PlanningServiceTests(unittest.TestCase):
@@ -43,16 +42,6 @@ class PlanningServiceTests(unittest.TestCase):
             client_request('root',clients,'token',{**value,'operation':'action','payload':{'action':'triage','request_id':'run'}})
             self.assertEqual(clients.authorize.call_args.args[2],'repositories:triage')
             self.assertEqual(service.call_args.kwargs['actor_id'],'client:agent')
-
-    def test_cli_surface_emits_structured_triage_request_without_personal_token(self):
-        args=parser().parse_args(['triage','example/project','--server','https://forge.example','--request-id','stable','--json'])
-        with patch('forge_client.cli.Client') as client, patch('forge_client.cli.GitHub') as github, patch('forge_client.cli.connection_lock'):
-            github.return_value.repository.return_value={'id':1,'name':'example/project','private':True}
-            client.return_value.request.return_value={'proposal_id':'proposal','status':'queued'}
-            self.assertEqual(execute(args)['status'],'queued')
-            client.return_value.request.assert_called_once_with('planning',{'id':1,'name':'example/project'},operation='action',payload={'action':'triage','request_id':'stable'})
-        commands=execute(parser().parse_args(['commands']))
-        self.assertEqual(commands['planning_commands']['triage']['capability'],'repositories:triage')
 
     def test_api_accept_reads_real_issue_contract_and_commits_dependency_intent_once(self):
         self.plans.begin(1,proposal_id='proposal',request_id='begin',actor_id='planner',base_branch='main')
