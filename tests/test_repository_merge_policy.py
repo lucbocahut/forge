@@ -1,11 +1,9 @@
 from copy import deepcopy
 import unittest
-from unittest.mock import Mock,patch
 
 from forge.factory.config import validate,policy,merge_mode,legacy_merge_policies,load
 from forge.repository_merge_policy import ClientMergePolicy
 from forge.settings import Settings,DEFAULT as SETTINGS_DEFAULT,digest
-from forge_client.merge_policy import execute
 from tests import test_client_connections as connections
 
 
@@ -33,29 +31,6 @@ class PolicyModelTests(unittest.TestCase):
         self.assertEqual(merge_mode(config,3),'human')
         for old in ({},{'merge_enabled':False,'human_required':False},{'merge_enabled':True,'human_required':True}):
             self.assertEqual(legacy_merge_policies(old,repos)['repository_merge_policies'],{'1':'human','2':'human'})
-
-    def test_cli_write_pins_read_revision_and_explicit_request_identity(self):
-        client=Mock();client.request.side_effect=[{'revision':'a'*64},{'mode':'auto'}]
-        target={'id':1,'name':'one/repo'}
-        self.assertEqual(execute(client,target,'auto',request_id='b'*32),{'mode':'auto'})
-        self.assertEqual(client.request.call_args.kwargs,{'action':'set','mode':'auto','revision':'a'*64,'request_id':'b'*32})
-        from forge_client.cli import parser,repository_commands
-        args=parser().parse_args(['repo','policy','one/repo','human','--server','https://forge.example','--json'])
-        self.assertEqual(args.mode,'human')
-        self.assertIn('policy',repository_commands())
-
-    def test_cli_default_connection_does_not_request_policy_capability(self):
-        from forge_client.cli import parser,execute as cli_execute
-        from contextlib import nullcontext
-        with patch('forge_client.cli.Client') as constructor,patch('forge_client.cli.GitHub') as github,patch('forge_client.cli.connection_lock',return_value=nullcontext()):
-            constructor.return_value.begin.return_value={}
-            github.return_value.repository.return_value={'id':1,'name':'one/repo'}
-            args=parser().parse_args(['--json','connect','https://forge.example','--repo','one/repo'])
-            cli_execute(args)
-            self.assertEqual(constructor.return_value.begin.call_args.args[1],['repositories:read','repositories:prepare','repositories:activate'])
-            args.policy=True; cli_execute(args)
-            self.assertIn('repositories:policy',constructor.return_value.begin.call_args.args[1])
-
 
 class PolicyAuthorityTests(connections.Fixture):
     def setUp(self):
@@ -106,5 +81,3 @@ class PolicyAuthorityTests(connections.Fixture):
         self.policy.request(self.bearer,self.decision(request_id='b'*32))
         with self.database.read_snapshot() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM configuration WHERE domain='runtime.json'").fetchone()[0],1)
-
-

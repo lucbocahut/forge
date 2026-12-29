@@ -10,7 +10,7 @@ forge self-update
 forge install --ssh anvil
 ```
 
-The [installation guide](cli-fresh-host.md) lists prerequisites and walks through
+The installation guide lists prerequisites and walks through
 preflight, private HTTPS, one Forge GitHub App, operator identity, coding-account
 login and repository qualification. The CLI performs remote commands and file
 transfers. The same App supports GitHub sign-in fallback. Database requirements
@@ -83,7 +83,7 @@ Ordinary `--resume` never retries an exhausted proposal automatically. Agents ca
 read the structured recovery command in the pending stage's `next_action.command`.
 
 For a clean Forge reinstall, use the CLI's explicit
-[reset plan and apply operation](cli-fresh-host.md#clean-reinstall-on-a-test-vm).
+reset plan and apply operation.
 It archives the owned installation and preserves SSH, Tailscale, the OS and
 GitHub registrations. This does not rebuild the VM's operating system.
 
@@ -132,7 +132,7 @@ runs on; the services refuse to start without it.
 `bin/forge setup install` prepares the host without offering coding-account logins.
 Use a published prepared release: setup downloads its checksum-verified worker
 image and UI, then qualifies the worker on this host. See
-[prepared releases](prepared-releases.md) for the publication and development-build paths.
+prepared releases for the publication and development-build paths.
 
 Keep this checkout in place: the installed services run its reviewed source.
 Setup loads the pinned runner image containing Codex, Claude Code and Grok Build, installs
@@ -235,7 +235,7 @@ may apply. An unavailable account is excluded while other verified accounts rema
 If none pass, the factory stays stopped. Cleanup intent is always retained.
 
 For a manually managed installation, configure [operator sign-in](operator-sign-in.md)
-before opening browser onboarding. The local [`forge server setup` command](cli-server-setup.md)
+before opening browser onboarding. The local `forge server setup` command
 configures sign-in and private HTTPS on an existing Tailscale host. Sign in at
 the configured HTTPS origin and open `/onboarding` to configure GitHub access,
 choose repositories, verify repository protection, and start Forge.
@@ -243,7 +243,7 @@ choose repositories, verify repository protection, and start Forge.
 Port 8787 is served by the Nuxt/Nitro operator UI (`ui/`). It proxies the Python
 status API, which listens only on `127.0.0.1:8788`. Update keeps the `--bind`
 address you chose at setup; pass `--bind` to `bin/forge update` to change it. See
-[the operator UI deployment notes](ui-deployment.md).
+the operator UI deployment notes.
 
 ### Move to the new store
 

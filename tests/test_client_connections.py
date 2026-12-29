@@ -1,6 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-import io
 import json
 from pathlib import Path
 import tempfile
@@ -11,7 +10,6 @@ from urllib.parse import parse_qs, urlsplit
 
 from forge.client_connections import ClientConnections, ConnectionError, CAPABILITIES, ACCESS_SECONDS, IDLE_SECONDS
 from forge.operator_auth import OperatorAuth, read_cookie, SESSION_COOKIE, FLOW_COOKIE
-from forge_client.connection import Client, Vault, Transport, public_connection, connection_lock, origin
 from forge_client.contracts import SetupError
 from tests import test_settings_http
 from tests.sqlite_fixture import selected_store
@@ -199,108 +197,6 @@ class MemoryVault:
     def get(self, key): return deepcopy(self.values.get(key))
     def set(self, key, value): self.values[key] = deepcopy(value)
     def delete(self, key): self.values.pop(key, None)
-
-
-class ClientTests(Fixture):
-    def create_store(self):
-        from forge.store.fresh import initialize
-        return initialize(self.root)
-
-    def setUp(self):
-        super().setUp()
-        self.vault = MemoryVault()
-        self.requests = []
-        def call(operation, value, token=None):
-            self.requests.append((operation, deepcopy(value), token))
-            try:
-                if operation == 'device': result = self.service.begin(value)
-                elif operation == 'token': result = self.service.poll(value)
-                elif operation == 'refresh': result = self.service.refresh(value['refresh_token'])
-                elif operation == 'status': result = self.service.status(token)
-                elif operation == 'disconnect': self.service.disconnect(token); result = {'disconnected': True}
-                return {'ok': True, **result}
-            except ConnectionError as error:
-                raise SetupError(error.code, str(error)) from None
-        self.transport = Mock(call=Mock(side_effect=call))
-        self.client = Client('https://forge.example', vault=self.vault, transport=self.transport,
-                             clock=lambda: self.now, sleep=lambda delay: setattr(self, 'now', self.now + delay))
-
-    def connect(self):
-        display = self.client.begin('Local agent', self.request['capabilities'], self.request['scope'])
-        self.approve({'user_code': display['user_code']})
-        return display, self.client.resume(wait=5)
-
-    def test_fresh_pairing_preserves_store_identity_and_separate_credential_format(self):
-        import uuid
-        from forge.store.fresh import initialize
-        identity = self.database.instance_id
-        self.assertEqual(str(uuid.UUID(identity)), identity)
-        _, connected = self.connect()
-        self.assertEqual(connected['instance'], identity)
-        self.assertEqual(self.vault.get(self.client.key)['instance'], identity)
-        self.assertEqual(initialize(self.root).instance_id, identity)
-        self.now += ACCESS_SECONDS
-        self.assertEqual(self.client.status()['instance'], identity)
-        # Existing token-shaped instance identities remain valid too.
-        legacy = {**connected, 'instance': 'i' * 43}
-        self.assertEqual(public_connection(legacy, self.client.base)['instance'], 'i' * 43)
-        with self.assertRaises(SetupError) as changed:
-            public_connection(connected, self.client.base, str(uuid.uuid4()))
-        self.assertEqual(changed.exception.code, 'connection_changed')
-        transport = Transport(self.client.base)
-        transport.opener = Mock()
-        with self.assertRaises(SetupError):
-            transport.call('status', {}, token=identity)
-        transport.opener.open.assert_not_called()
-
-    def test_connect_resume_refresh_status_and_disconnect_without_secret_output(self):
-        display, connected = self.connect()
-        self.assertEqual(connected['status'], 'active')
-        self.now += ACCESS_SECONDS
-        status = self.client.status()
-        saved = self.vault.get(self.client.key)
-        for token in (saved['access_token'], saved['refresh_token']):
-            self.assertNotIn(token, json.dumps([display, connected, status]))
-        self.client.disconnect()
-        self.assertIsNone(self.vault.get(self.client.key))
-        self.assertError('invalid_token', lambda: self.service.status(saved['access_token']))
-
-    def test_pending_poll_respects_interval_and_noninteractive_resume(self):
-        self.client.begin('Local agent', self.request['capabilities'], self.request['scope'])
-        self.assertEqual(self.client.resume()['status'], 'authorization_pending')
-        self.assertEqual(len(self.requests), 1)
-        self.client.resume(wait=16)
-        polls = [r for r in self.requests if r[0] == 'token']
-        self.assertEqual(len(polls), 3)
-
-    def test_redirect_and_host_substitution_never_receive_credentials(self):
-        for url in ('http://forge.example', 'https://user:secret@forge.example', 'https://forge.example/path', 'https://forge.example?x=1'):
-            self.assertError('invalid_server', lambda: origin(url))
-        self.transport.call.side_effect = None
-        self.transport.call.return_value = {'ok': True, 'device_code': 'a' * 43, 'user_code': 'BCDF-2345',
-            'verification_uri': 'https://evil.example/settings/agents', 'verification_uri_complete': 'https://evil.example/settings/agents?code=BCDF-2345',
-            'expires_in': 600, 'interval': 5, 'instance': 'b' * 43, 'generation': 'g'}
-        with self.assertRaises(SetupError): self.client.begin('Local agent', self.request['capabilities'], self.request['scope'])
-        self.assertIsNone(self.vault.get(self.client.key))
-
-    def test_failed_keyring_never_falls_back_to_a_file(self):
-        fake = Mock()
-        fake.get_keyring.return_value = object()
-        with patch.dict('sys.modules', {'keyring': fake}):
-            self.assertError('credential_store_unavailable', Vault)
-
-    def test_lock_serializes_refreshes_and_contains_no_credentials(self):
-        with connection_lock(self.client.key, self.root / 'client'):
-            with self.assertRaises(SetupError):
-                with connection_lock(self.client.key, self.root / 'client'): pass
-        self.assertEqual(next((self.root / 'client').iterdir()).read_text(), '')
-
-    def test_cli_sanitizes_unexpected_exceptions(self):
-        from forge_client.cli import main
-        output = io.StringIO()
-        with patch('forge_client.cli.execute', side_effect=OSError('synthetic-secret')), patch('sys.stdout', output):
-            self.assertEqual(main(['--json', 'commands']), 1)
-        self.assertNotIn('synthetic-secret', output.getvalue())
 
 
 class ClientHTTPTests(Fixture):
