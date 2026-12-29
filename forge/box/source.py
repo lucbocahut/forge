@@ -1,0 +1,79 @@
+"""Code in, work out. Both are Git bundles, so an agent never sees another project and never speaks to a Git server."""
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+OID = re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
+MAX_BUNDLE, MAX_CONTENT = 16 * 1024**2, 512 * 1024**2
+
+
+class Unusable(ValueError):
+    pass
+
+
+class Source:
+    """`root` has one bare copy for each project, `<project>.git`, which someone else keeps up to date."""
+    def __init__(self, root):
+        self.root = Path(root)
+
+    def path(self, project):
+        if not re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,99}', project):
+            raise Unusable('not the name of a project')
+        return self.root / (project + '.git')
+
+    @staticmethod
+    def git(path, *args, check=True, input=None, timeout=300):
+        env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': '/nonexistent', 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null',
+               'GIT_TERMINAL_PROMPT': '0', 'GIT_NO_REPLACE_OBJECTS': '1', 'LC_ALL': 'C'}
+        try:
+            done = subprocess.run(['git', '-c', 'core.hooksPath=/dev/null', '--git-dir', str(path), *args], env=env, input=input, capture_output=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise Unusable('git took too long') from None
+        if check and done.returncode:
+            raise Unusable(f'git {next(a for a in args if a.islower() and a.isalpha() or a.count("-") == 1 and a[0] != "-")} did not work')
+        return done.stdout if check else done
+
+    def apart(self, project, folder):
+        """An empty copy that can read the project's objects and write none of them."""
+        self.git(folder, 'init', '-q', '--bare', folder)
+        (Path(folder) / 'objects/info/alternates').write_text(str((self.path(project) / 'objects').resolve()) + '\n')
+
+    def pack(self, project, commits, target):
+        """Only what these commits contain, in one file."""
+        commits = sorted(set(commits))
+        if not commits or any(not OID.fullmatch(c) for c in commits):
+            raise Unusable('not a commit')
+        with tempfile.TemporaryDirectory(dir=Path(target).parent, prefix='.pack-') as folder:
+            self.apart(project, folder)
+            for commit in commits:
+                self.git(folder, 'update-ref', 'refs/forge/in/' + commit, commit)
+            self.git(folder, 'bundle', 'create', '-q', str(target), *('refs/forge/in/' + c for c in commits))
+
+    def accept(self, project, bundle, fence, head, base, secrets):
+        """Checks the work in a copy apart, and only then adds it to the project. An agent's word is never taken for it."""
+        if not OID.fullmatch(head or '') or not Path(bundle).exists() or not 0 < Path(bundle).stat().st_size <= MAX_BUNDLE:
+            raise Unusable('its work is missing or too big')
+        with tempfile.TemporaryDirectory(dir=Path(bundle).parent, prefix='.look-') as folder:
+            self.apart(project, folder)
+            self.git(folder, '-c', 'transfer.fsckObjects=true', '-c', 'transfer.unpackLimit=1', '-c', 'protocol.file.allow=always',
+                     'fetch', '-q', '--no-tags', str(bundle), 'refs/forge/kept/head:refs/forge/kept/head')
+            if self.git(folder, 'rev-parse', 'refs/forge/kept/head').decode().strip() != head:
+                raise Unusable('its work is another commit than it said')
+            if head == base or self.git(folder, 'merge-base', '--is-ancestor', base, head, check=False).returncode:
+                raise Unusable('its work adds nothing to where it started')
+            self.search(folder, head, base, secrets)
+            self.git(self.path(project), '-c', 'protocol.file.allow=always', 'fetch', '-q', '--no-tags', folder,
+                     'refs/forge/kept/head:refs/forge/out/' + re.sub('[^A-Za-z0-9]', '-', fence))
+
+    def search(self, folder, head, base, secrets):
+        """No login may be in any new commit, file or file name."""
+        names = self.git(folder, 'rev-list', '--objects', head, '^' + base)
+        ids = b''.join(line.split(b' ')[0] + b'\n' for line in names.splitlines())
+        sizes = self.git(folder, 'cat-file', '--batch-check=%(objectsize)', input=ids).split()
+        if sum(map(int, sizes)) > MAX_CONTENT:
+            raise Unusable('its work is too big')
+        content = names + self.git(folder, 'cat-file', '--batch', input=ids)
+        if any(s.encode() in content for s in secrets):
+            raise Unusable('there is a login in its work')
