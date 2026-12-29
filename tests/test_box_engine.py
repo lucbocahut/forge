@@ -21,6 +21,7 @@ class Together(unittest.TestCase):
         self.world.prepare, self.commit = self.prepare, self.world.commits[1]
         self.world.new_runner()
         self.db, self.ahead, self.facts, self.refuse = Store(':memory:'), 0, [], set()
+        self.addCleanup(self.db.db.close)
         with self.db.together():
             self.db.set('mode', 'running')
             server = self.db.add('machine', name='server', kind='server', memory_mb=16000)
