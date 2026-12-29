@@ -341,7 +341,8 @@ class Engine(Reports):
                 if not self.drop(w, why):              # a merge is on its way: as soon as that is answered
                     db.write('UPDATE work SET stop = ? WHERE id = ?', why, w['id'])
                 for n in self.numbers(w) if do != 'drop' else ():
-                    self.wake(q['project'], do, f'{do}:{q["id"]}:{w["id"]}:{n}', number=n, data={'was': w['title']})
+                    self.wake(q['project'], do, f'{do}:{q["id"]}:{w["id"]}:{n}', number=n, data={'was': w['title'], 'others': [r[0] for r in db.all('''SELECT o.title FROM work o JOIN work_issue x ON x.work = o.id
+                        WHERE x.project = ? AND x.number = ? AND o.id <> ? AND o.dropped IS NULL ORDER BY o.id''', w['project'], n, w['id'])]})      # these parts stay: only the dropped one is planned again
         elif do == 'try':
             last = db.value('SELECT coalesce(max(id), 0) FROM session')
             for w in works:

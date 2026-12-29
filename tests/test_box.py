@@ -253,7 +253,7 @@ class Sessions(Case):
         w = self.world
         w.start('f1', ['commit'], work=1); w.start('f2', ['commit'], work=1)
         w.finish('f1', 'f2')
-        w.extra = [{'do': 'clean', 'key': 'c1', 'machine': 'server', 'works': [1], 'results': ['f1']}]
+        w.extra = [{'do': 'clean', 'key': 'c1', 'machine': 'server', 'works': [1], 'results': ['f1', 'never came here']}]
         w.step()
         self.assertFalse(w.runner.folder('f1').exists())
         self.assertTrue(w.runner.result('f2').exists())                # not named: this may be the only copy
