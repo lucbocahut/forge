@@ -252,6 +252,11 @@ class Reports:
         """A person merged or closed the pull request. That is their decision: it is done, or it stops."""
         w = self.unfinished(f)
         if not w:
+            old = self.db.row('SELECT w.* FROM work w JOIN project p ON p.id = w.project WHERE w.id = ? AND p.name = ? AND w.dropped IS NOT NULL', f['work'], f['project'])
+            if old and f['state'] == 'merged':     # work that was given up is in the main version after all: its manager looks again at what replaced it
+                for n in self.numbers(old):
+                    self.wake(old['project'], 'merged by hand', f'by hand:{old["id"]}:{n}', number=n, data={'was': old['title']})
+                self.note(f'A person merged "{old["title"]}", which was dropped.', old['project'], old['id'])
             return 'known'
         s = self.open_session(w['id'])
         if s:

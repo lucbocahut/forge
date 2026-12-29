@@ -434,7 +434,7 @@ class World:
                 return {'works': 'I do not know'}
             if data.get('said'):
                 i['heard'].append(data['said'])
-            if e['kind'] in ('freed', 'late answer', 'comment'):
+            if e['kind'] in ('freed', 'late answer', 'comment', 'merged by hand'):
                 out['nothing'].append(e['number'])
                 continue
             permit = None
@@ -685,7 +685,8 @@ class World:
             if db.value(sql):
                 out.append(f'stuck: {db.value(sql)} {name}')
         done = {r[0]: r[1] for r in db.all('SELECT w.id, w.merged FROM work w WHERE w.merged IS NOT NULL')}
-        if set(done) != set(self.merged):
+        after_all = {w for w in self.by_person if db.value('SELECT dropped FROM work WHERE id = ?', w)}
+        if set(done) != set(self.merged) - after_all:
             out.append('the store and GitHub disagree about what was merged')
         out += [f'down: {p}' for p, live in self.live.items() if live is None]
         out += [f'closed: {p}' for p in self.locked]

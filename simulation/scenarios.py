@@ -495,6 +495,21 @@ def _(w):
     return lambda: say(not_repaired=not count(w, "work WHERE repairs = 'main' AND merged IS NOT NULL"))
 
 
+@scenario('A person merges work that was already dropped', 4)
+def _(w):
+    w.at(8 * H, lambda: w.issue('atlas', 20, impossible=True))
+
+    def press():
+        old = w.issues['atlas'][1]['works'][:1]
+        if old and w.db.value('SELECT dropped FROM work WHERE id = ?', old[0]):
+            w.issues['atlas'][1]['works'].reverse()
+            w.person_merges('atlas', 1) if len(old) == 1 and w.pulls[old[0]]['state'] == 'open' else None
+        else:
+            w.at(w.now + 1, press)
+    w.at(9 * H, press)
+    return lambda: say(manager_not_told=not count(w, "event WHERE kind = 'merged by hand' AND handled_at IS NOT NULL"))
+
+
 @scenario('A person closes a pull request', 3)
 def _(w):
     w.at(8 * H, lambda: w.issue('atlas', 20, fail=0))
