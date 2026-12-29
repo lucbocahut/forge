@@ -352,7 +352,7 @@ class Picture:
             says = 'Nothing to do. I wake up for new issues.'
         scans = json.loads(p['scans'])
         every = lambda s: 'every day' if s['every'] == 86400 else 'every hour' if s['every'] == 3600 else f'every {long(s["every"] / 60)}'
-        return {'id': key, 'name': called(p['name']), 'send': p['name'], 'state': p['state'], 'boss': boss and f'a{boss["id"]}', 'manager': boss['name'] if boss else '', 'says': says, 'dark': not mine or not self.alive(p['id']),
+        return {'id': key, 'name': called(p['name']), 'send': p['name'], 'state': p['state'], 'hidden': bool(db.setting(f'hidden:{p["name"]}', 0)), 'boss': boss and f'a{boss["id"]}', 'manager': boss['name'] if boss else '', 'says': says, 'dark': not mine or not self.alive(p['id']),
                 'can': [{'what': 'Ships', 'text': SHIPS[p['ship']]}, {'what': 'Looks for work in', 'text': 'New issues and comments (at once)' + ''.join(f', {s["name"]} ({every(s)})' for s in scans)}]}
 
     # ---- what happened

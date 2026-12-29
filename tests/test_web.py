@@ -8,6 +8,7 @@ import threading
 import unittest
 
 from forge.engine import Store
+from forge.service.backup import copy
 from forge.web.door import Door
 from forge.machines.allocate import CODES
 from forge.web.picture import Picture, shown, take
@@ -215,6 +216,22 @@ class Wire(unittest.TestCase):
         self.host.tick()
         self.assertEqual(now, self.picture(self.ask('GET', '/events')))
 
+    def test_hiding_only_changes_what_is_seen_on_every_device(self):
+        one, two = self.ask('GET', '/events'), self.ask('GET', '/events')
+        first = self.picture(one)
+        self.picture(two)
+        name = first['projects'][0]['send']
+        self.assertEqual(json.load(self.act({'do': 'hide', 'project': name, 'on': True})), {'result': 'taken'})
+        then = self.picture(two)
+        self.assertEqual([p['hidden'] for p in then['projects']], [True, False, False])
+        for p in then['projects']:
+            p['hidden'] = False
+        self.assertEqual(first, then)                    # the work, the agents and the questions are the same
+        self.act({'do': 'hide', 'project': name, 'on': False})
+        self.assertFalse(any(p['hidden'] for p in self.picture(self.ask('GET', '/events'))['projects']))
+        self.assertEqual(json.load(self.act({'do': 'hide', 'project': 'nothing', 'on': True})), {'result': 'gone'})
+        self.assertEqual(self.act({'do': 'hide', 'project': name, 'on': 'yes'}).status, 400)
+
     def test_only_its_own_page_may_ask(self):
         self.assertEqual(self.ask('GET', '/', Host='evil.example').status, 403)
         self.assertEqual(self.act({'do': 'step'}, Origin='https://evil.example').status, 403)
@@ -296,6 +313,14 @@ class Real(unittest.TestCase):
             q = seen['questions'][0]
             self.assertEqual(host.do({'do': 'answer', 'question': q['id'], 'choice': q['advice']}), 'taken')
             self.assertNotIn(q['id'], [x['id'] for x in take(shop.db)['questions']])
+            host.do({'do': 'hide', 'project': 'atlas', 'on': True})
+            shop.run(OPENS + 30)                         # the engine goes on as before
+            again = Live(path)                           # after a restart it is still hidden
+            again.open()
+            self.assertEqual([p['send'] for p in take(again.db)['projects'] if p['hidden']], ['atlas'])
+            again.db.db.close()
+            copy(path, Path(folder, 'copy'))             # and in a backup
+            self.assertTrue(Store(str(Path(folder, 'copy'))).setting('hidden:atlas'))
             host.tick()
             n = host.number
             shop.db.write("UPDATE project SET state = 'stopped' WHERE name = 'atlas'")

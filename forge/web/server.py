@@ -115,7 +115,18 @@ class Host(threading.Thread):
         return {'sim': None}
 
     def do(self, ask):
+        if ask['do'] == 'hide':
+            return self.hide(ask['project'], ask['on'])
         return self.tell(fact(ask))
+
+    def hide(self, project, on):
+        """Only what is seen changes, on every device. The engine does not read this setting, and a backup keeps it."""
+        if not isinstance(project, str) or not isinstance(on, bool):
+            raise ValueError('hide')
+        if not self.db.value('SELECT 1 FROM project WHERE name = ?', project):
+            return 'gone'
+        self.db.set(f'hidden:{project}', int(on))
+        return 'taken'
 
 
 class Live(Host):
