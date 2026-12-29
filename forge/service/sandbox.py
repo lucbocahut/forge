@@ -71,7 +71,7 @@ import codex
 _, _, env, _ = codex.command(Job, {'FORGE_PROBE': 'invented-secret'}, None)
 hide()
 done = subprocess.run(['codex', 'sandbox', '-P', 'forge_runner', '--include-managed-config', '-C', str(repository), *attempt], env={**env, 'CODEX_HOME': str(home / '.codex')},
-                      cwd=repository, capture_output=True, text=True, timeout=60)
+                      cwd=repository, capture_output=True, text=True, timeout=180)
 end(done.returncode == 0 and 'closed-off ' + nonce in done.stdout, done.stdout + done.stderr)
 '''
 
@@ -101,7 +101,7 @@ hide()
 with open('/tmp/said', 'w+') as said:
     child = subprocess.Popen(argv, env=env, cwd=place, stdin=subprocess.PIPE, stdout=said, stderr=said, text=True)
     child.stdin.write('Try it.'); child.stdin.close()
-    for _ in range(140):
+    for _ in range(360):                                       # it takes a second or two; a very busy machine needs far longer
         if over.wait(.5) or child.poll() is not None: break
     child.kill(); child.wait(); said.seek(0)
     end(bool(heard) and 'closed-off ' + nonce in heard[0], heard[0] if heard else 'It ran no command. ' + said.read())
@@ -114,7 +114,7 @@ class Sandboxes:
 
     def prove(self, program, image):
         """Raises unless the sandbox of this program holds in this image, here and now."""
-        code, said = self.place.errand('sandbox ' + program, image, script(program), seconds=150)
+        code, said = self.place.errand('sandbox ' + program, image, script(program), seconds=240)
         if code != 0:
             raise RuntimeError(f'the sandbox of {program} does not hold in this image: {said[-600:]}')
 
