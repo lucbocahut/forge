@@ -7,7 +7,7 @@ For lifecycle diagrams, waiting reasons and operator actions, see the
 
 The implementation lives in `forge/factory`; it is Forge's only operating mode. The operator UI is a separate
 `forge-ui` service on the tailnet address, and `forge-status` serves only the JSON
-API on localhost; see [UI deployment](ui-deployment.md). Settings edits versioned
+API on localhost; see UI deployment. Settings edits versioned
 configuration through the selected storage authority, with validation and conflict
 detection. `factory.json` and `runtime.json` are logical configuration domain
 names in SQLite, not mutable files.
@@ -43,7 +43,7 @@ Existing evidence: [launcher routing](../bin/forge),
 
 Use guided Settings or the supported CLI to configure the instance. Fresh CLI installations
 initialize selected SQLite before starting services. Use
-[fresh-host setup](cli-fresh-host.md) for a new VM, or `forge server setup` to
+fresh-host setup for a new VM, or `forge server setup` to
 configure identity and HTTPS on an existing host.
 
 - GitHub connections and selected repository IDs belong to the `factory.json` domain.
@@ -229,7 +229,7 @@ digest for production as well.
 
 ## GitHub gates
 
-Set up the Forge App as described in [GitHub settings](github-settings.md).
+Set up the Forge App as described in GitHub settings.
 Administration read permits observing repository protections; setup does not
 request Administration write. Workers run without GitHub credentials. The
 supervisor publishes their verified output and performs merge requests.
@@ -467,8 +467,8 @@ Advanced sections contain dependency restrictions, test environment overrides an
 ### Measured worker resources
 
 The lazy delivery tree exposes timestamped CPU/current-memory samples and verified
-terminal wall duration per physical execution. See [measurement meanings and
-availability](execution-resources.md); configured limits are not measured usage.
+terminal wall duration per physical execution. See measurement meanings and
+availability; configured limits are not measured usage.
 
 ### Forge startup problems
 
