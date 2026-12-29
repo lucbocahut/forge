@@ -34,12 +34,13 @@ export function personWindow(pic, a, p) {
     h('div', { class: 'stand' }, h('div', { class: 'fig' }, picture(p ? p.art : a.art, p ? p.move : a.move), !p && !me ? h('div', { class: 'tool' }, picture(a.tool, a.swing)) : ''), job ? h('button', { class: 'theirs', onclick: open(job.id), 'aria-label': job.title }, box(job.art)) : '')),
   h('div', { class: 'inside' },
     p && p.asks.length ? h('button', { class: 'asks', onclick: ask(p.asks[0].id) }, `Answer ${many(p.asks.length, 'question')} about ${p.name}`) : '',
-    stages ? h('button', { class: 'stages', onclick: () => show({ open: null, view: 'board', find: p.name }), 'aria-label': `Show the jobs of ${p.name} on the board` }, stages) : '',
+    stages ? p.hidden ? h('div', { class: 'stages' }, stages) : h('button', { class: 'stages', onclick: () => show({ open: null, view: 'board', find: p.name }), 'aria-label': `Show the jobs of ${p.name} on the board` }, stages) : '',
     crew.length ? h('div', {}, h('h3', {}, `Working for ${name} now`), h('div', { class: 'chips' }, crew.map((x) => chip(head(x.art), x.name, open(x.id))))) : '',
     tiles(can),
     line.length ? h('div', {}, h('h3', {}, me ? (job ? 'Also waiting for you' : 'Waiting for you') : `Next for ${name}`), h('div', { class: 'chips' }, jobs(line.slice(0, 6), (j) => open(j.id)), line.length > 6 ? h('span', { class: 'soft' }, `+ ${line.length - 6} more`) : '')) : '',
     gives.length ? h('div', {}, h('h3', {}, `Give ${name} a job`), h('div', { class: 'chips' }, jobs(gives, (j) => () => { shut(); act({ do: 'give', work: +j.id.slice(1), agent: a.send }); }))) : ''),
-  h('div', { class: 'keys' }, p ? h('button', { class: 'pill quiet', onclick: () => act({ do: 'switch', project: p.send, on: p.state !== 'on' }) }, `${p.state === 'on' ? 'Stop' : 'Start'} ${p.name}`) : '', close(!me || !pic.questions.length),
+  h('div', { class: 'keys' }, p ? h('p', { class: 'soft small' }, p.hidden ? `${p.name} is hidden. Its work goes on, and its questions still reach you.` : `Hide only takes ${p.name} out of sight. Its work goes on, and its questions still reach you.`) : '',
+    p ? h('button', { class: 'pill quiet', onclick: () => act({ do: 'switch', project: p.send, on: p.state !== 'on' }) }, `${p.state === 'on' ? 'Stop' : 'Start'} ${p.name}`) : '', p ? h('button', { class: 'pill quiet', onclick: () => { shut(); act({ do: 'hide', project: p.send, on: !p.hidden }); } }, p.hidden ? 'Show' : 'Hide') : '', close(!me || !pic.questions.length),
     me && pic.questions.length ? h('button', { class: 'pill yellow', onclick: ask(null) }, `Answer ${many(pic.questions.length, 'question')}`) : ''));
 }
 
@@ -70,7 +71,7 @@ export function inboxWindow(pic) {
 }
 
 export function sentWindow(pic, project) {
-  const list = pic.shipped.filter((s) => !project || s.project === project);
+  const list = pic.shipped.filter((s) => project ? s.project === project : pic.inSight(s));
   return frame('Shipped today', '', h('div', { class: 'inside' }, h('div', {}, h('h2', {}, 'Shipped today'), h('span', { class: 'soft' }, project ? pic.projects.find((p) => p.id === project).name : 'All projects')),
     list.length ? list.map((s) => h('div', { class: 'sent' }, box(s.art), h('span', {}, h('strong', {}, s.title), h('br'), h('span', { class: 'soft small' }, project ? s.at : `${s.where}, ${s.at}`)))) : h('p', {}, 'Nothing yet.')), h('div', { class: 'keys' }, close(true)));
 }

@@ -57,6 +57,8 @@ function dress(p) {
     const mood = boss && boss.busy ? 'busy' : x.dark ? 'sleep' : x.asks.length ? 'worried' : 'open';
     x.art = worker(boss ? boss.look : lookOf({ name: x.name, role: 'manager' }), mood); x.move = { busy: 'busy', sleep: 'sleep' }[mood] || '';
   });
+  // What is hidden is only out of sight: its jobs, its agents and its questions are all still in the picture.
+  p.inSight = (x) => !projects.get(x.project).hidden;
   p.shipped.forEach((s) => { s.where = projects.get(s.project).name; s.art = cube(ROOMS[3][1], { going: true }); });
   // The person is on the floor too, next to work under way that waits for them.
   const mine = p.jobs.filter((j) => j.ask).sort((a, b) => b.room - a.room);
@@ -96,7 +98,7 @@ function room(p, i, sent) {
 const ELSEWHERE = { scan: 'Watch', check: 'Tests the main version', ready: 'Gets packages ready' };
 function floor() {
   const resting = pic.agents.filter((a) => !a.busy && a.role !== 'manager');
-  return h('div', { class: 'land' }, pic.projects.map((p) => h('article', { key: p.id, 'data-land': p.id },
+  return h('div', { class: 'land' }, pic.projects.filter((p) => !p.hidden).map((p) => h('article', { key: p.id, 'data-land': p.id },
     h('div', { class: 'strip', 'data-zone': p.id + 'desk' }, h('button', { class: 'boss', onclick: open(p.id), 'aria-haspopup': 'dialog' }, picture(p.art, p.move), h('span', {}, h('strong', {}, p.name), h('span', { class: 'soft small' }, p.manager ? `${p.manager}, manager` : 'No manager'))), h('p', {}, p.says),
       pic.agents.filter((a) => a.busy && !a.on && a.role !== 'manager' && a.project === p.id).map((a) => h('button', { key: a.id, class: 'post', 'data-move': a.id, 'data-walks': '', onclick: open(a.id), 'aria-haspopup': 'dialog' }, picture(a.whole, a.move), h('span', {}, h('strong', {}, a.name), h('br'), h('span', { class: 'soft' }, ELSEWHERE[a.task] || 'At work'))))),
     h('div', { class: 'floor' }, ROOMS.map((_, i) => room(p, i, i === 3 && pic.shipped.filter((s) => s.project === p.id).length))))),
@@ -109,9 +111,9 @@ function floor() {
 function board() {
   // Every word has to match somewhere: name, project, what happens now, who has it, issue number.
   const words = state.find.toLowerCase().split(/\s+/).filter(Boolean), fits = (...x) => { const all = x.join(' ').toLowerCase(); return words.every((w) => all.includes(w)); };
-  const sent = pic.shipped.filter((s) => fits(s.title, s.where)).length;
+  const sent = pic.shipped.filter((s) => pic.inSight(s) && fits(s.title, s.where)).length;
   const columns = ROOMS.map(([name, ink, wall], i) => {
-    const here = pic.jobs.filter((j) => j.room === i && fits(j.title, j.where, j.line, j.from)).sort((a, b) => a.rank - b.rank), long = !words.length && !i && here.length > 5 && !state.all;
+    const here = pic.jobs.filter((j) => j.room === i && pic.inSight(j) && fits(j.title, j.where, j.line, j.from)).sort((a, b) => a.rank - b.rank), long = !words.length && !i && here.length > 5 && !state.all;
     return { here: here.length || (i === 3 && sent), at: h('section', { key: name, 'data-zone': name, class: 'column' + (words.length && !here.length && !(i === 3 && sent) ? ' dim' : ''), style: `background:${wall}` },
       h('h2', { style: `color:${ink}` }, name, ' ', h('span', {}, String(here.length))),
       (long ? here.slice(0, 5) : here).map((j) => {
@@ -127,6 +129,11 @@ function board() {
 }
 
 // ---- the whole page
+
+function hidden() {
+  const away = pic.projects.filter((p) => p.hidden);
+  return away.length ? h('p', { class: 'hidden soft' }, 'Hidden:', away.map((p) => h('button', { class: 'link', onclick: () => act({ do: 'hide', project: p.send, on: false }), 'aria-label': `Show ${p.name} again`, title: 'Show again' }, p.name))) : '';
+}
 
 function player() {
   const { sim } = pic, told = pic.log[0];
@@ -147,7 +154,7 @@ function whole() {
         asks ? h('button', { class: 'pill yellow', onclick: open('inbox'), 'aria-haspopup': 'dialog' }, `Answer ${many(asks, 'question')}`) : '',
         pic.running ? '' : h('span', { class: 'soft' }, 'Everything is stopped until you start it again.'),
         state.view === 'board' ? h('input', { class: 'find', type: 'search', 'aria-label': 'Search jobs', placeholder: 'Search jobs', value: state.find, oninput: (e) => show({ find: e.target.value }) }) : ''),
-      player(), state.view === 'board' ? board() : floor(),
+      player(), state.view === 'board' ? board() : floor(), hidden(),
       h('section', { class: 'log' }, h('h2', {}, 'Decided without you'), pic.log.filter((l) => l.who !== 'You' && !l.did.startsWith('asks you')).slice(0, 4).map((l) => h('div', {}, h('span', { class: 'soft' }, l.at), h('span', {}, h('strong', {}, l.who), ' ', l.did))))),
     windows()];
 }
