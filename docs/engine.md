@@ -22,6 +22,7 @@ python3 -m simulation.run rules          # leave out one rule after another
 python3 -m simulation.run weeks 0 250    # random weeks of disasters, the engine dying at random writes
 python3 -m simulation.run crashes        # die before every single write of every scenario
 python3 -m simulation.record --scenario "A bad day" --out day.json   # one change at a time, for a screen to play back
+python3 -m simulation.timing day.json   # where the time went: working on what, or waiting for what
 ```
 
 In a recording, `start` is the picture at the first minute and each entry of `events` is one change; `simulation.record.apply` shows what each does to the picture. Besides the changes themselves, `stage` says that work moved because of something else, and `session_queued` / `session_unqueued` say that a turn waits, changes place, or no longer waits.
