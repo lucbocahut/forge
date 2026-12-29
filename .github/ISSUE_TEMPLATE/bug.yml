@@ -36,10 +36,11 @@ body:
     attributes:
       label: Area
       options:
-        - Installation or update
-        - Operator UI
-        - Workers and coding accounts
-        - GitHub publication and merging
+        - Engine
+        - Agents and their containers
+        - GitHub
+        - Machines and Mac builds
+        - Screens
         - Other
   - type: textarea
     id: logs
