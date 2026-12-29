@@ -87,6 +87,15 @@ def _(w):
     return lambda: say(urgent_waited_in_line=took(w, 'pocket', w.n) > 120)
 
 
+@scenario('Three urgent bugs that only one agent can repair')
+def _(w):
+    for k in range(16):
+        w.at(8 * H + k, w.issue, 'atlas', 100)
+    for k in range(3):
+        w.at(9 * H + k, lambda: w.issue('atlas', 20, urgent=True, needs=['big'], fail=0))
+    return lambda: say(paused_for_nothing=count(w, "session WHERE ending = 'paused'") > 3)
+
+
 @scenario('One big job needs a third of the memory')
 def _(w):
     day(w, 30, 8 * H, 12)
