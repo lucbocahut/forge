@@ -17,7 +17,7 @@ from ..mirror.policy import MirrorError
 from ..request_metrics import RequestBudgetExhausted
 from ..store.configuration import Configuration
 from ..store.db import StoreError
-from . import board, observe, questions, setup_issue, status, templates, work as works
+from . import board, observe, planner, questions, setup_issue, status, templates, work as works
 from .github_effects import MODES, STATUS_SECONDS, Paused, admit, announce, begun, mode_in
 from .types import AskNext, Available, MergeNext, ProblemNext, RunNext, WaitNext
 
@@ -299,6 +299,8 @@ class Engine:
                                   (item['repo_id'], *numbers)).fetchone()[0]
                 if last is not None and found.labeled_at <= last:
                     return  # This label already led to a Work that is over.
+                if found.parent is None and planner.in_group(db, item['repo_id'], number):
+                    return  # The planner's step says so on the board.
                 mine = [w for w in works.snapshot(db).works if w.state == 'planned' and w.repository_id == item['repo_id']]
                 lapsed = next((w for w in mine if w.lapsed and w.parent_number == number), None)
                 planned = next((w for w in mine if not w.lapsed and [i.number for i in w.issues] == numbers), None)
@@ -307,6 +309,8 @@ class Engine:
                                   risk=lapsed.risk, needs=lapsed.needs, base_branch=lapsed.base_branch, now=self.clock(), work_id=lapsed.id)
                 elif planned and sorted((i.number, i.title, i.body) for i in planned.issues) != sorted(found.issues):
                     return  # The text just changed. The next pass has it.
+                elif planned and found.parent and not planner.shows(db, planned, found.parent, found.title, found.body):
+                    return  # The same for a parent issue: what is approved is what a person sees there.
                 work_id = (lapsed or planned).id if lapsed or planned else works.propose(
                     db, repository_id=item['repo_id'], issues=found.issues, goal=found.title, done_when=(), risk='normal',
                     needs=(), base_branch=base_branch, now=self.clock())
@@ -486,17 +490,26 @@ class Engine:
             resting = {row[0] for row in db.execute('SELECT provider FROM provider_cooldowns WHERE retry_at>?', (self.clock(),))}
         return [e for e in self.providers() if e['provider'] in templates.PROVIDERS and e['provider'] not in resting]
 
-    def _start(self, item, work, checks, step, conflict=False):
-        template = next(t for t in self.templates if t.name == step.template)
-        pool = [e for e in self._pool() if e['provider'] != step.avoid_provider]
-        if not pool and template.returns not in ('verdict', 'security') and template.model != 'other':
-            pool = self._pool()  # For a build another provider is only a preference.
-        missing = ()
+    def choose(self, template, pool):
+        """The first of the pool whose worker image has what the template needs -> it, and what is missing when none has."""
+        entry, missing = None, ()
         for entry in pool:
             missing = templates.preflight(template, entry['provider'], templates.image_facts(
                 self.containers.image_facts(entry['provider'], entry['model'])))
             if not missing:
                 break
+        return entry, missing
+
+    @staticmethod
+    def container():
+        return 'forge-job-' + str(uuid.uuid4())
+
+    def _start(self, item, work, checks, step, conflict=False):
+        template = next(t for t in self.templates if t.name == step.template)
+        pool = [e for e in self._pool() if e['provider'] != step.avoid_provider]
+        if not pool and template.returns not in ('verdict', 'security') and template.model != 'other':
+            pool = self._pool()  # For a build another provider is only a preference.
+        entry, missing = self.choose(template, pool)
         if not pool:
             self._no_provider(work, step.avoid_provider)
             return
@@ -504,7 +517,7 @@ class Engine:
             self._problem(work.id, ProblemNext('missing:' + ','.join(sorted(m.name for m in missing)),
                                                'The worker image does not have what this work needs.'))
             return
-        slot = self._slot()
+        slot = next(iter(self.free_slots()), None)
         if slot is None or not self.containers.room(entry['provider'], entry['model']):
             raise Waiting('This computer has no room for another worker.')
         base, findings = work.base_oid, step.findings
@@ -531,7 +544,7 @@ class Engine:
             admit(db)
             run = works.start_run(db, work.id, version=work.version, template=template, provider=entry['provider'],
                                   model=entry['model'], input_oid=work.head_oid or base, base_oid=base, slot=slot,
-                                  container='forge-job-' + str(uuid.uuid4()), conflict=conflict, now=self.clock())
+                                  container=self.container(), conflict=conflict, now=self.clock())
             results = [c for c in checks if c.name in ('tests', 'mac') and (c.commit_oid, c.base_oid, c.scope_hash)
                        == (run.input_oid, run.base_oid, run.scope_hash)]
             self.containers.captures.begin(run.id, template, templates.launch(work, run, findings, results, self.templates))
@@ -548,10 +561,10 @@ class Engine:
         else:
             self._problem(work.id, ProblemNext('provider:none', 'Forge needs a second AI provider for this, and none is connected.'))
 
-    def _slot(self):
+    def free_slots(self):
         with self.store.read_snapshot() as db:
             taken = {row[0] for row in db.execute('SELECT slot FROM leases WHERE released_at IS NULL UNION SELECT slot FROM auxiliary_leases')}
-        return next((slot for slot in (f'build-{n + 1}' for n in range(self.config()['slots']['build'])) if slot not in taken), None)
+        return [slot for slot in (f'build-{n + 1}' for n in range(self.config()['slots']['build'])) if slot not in taken]
 
     # Merge, and tell people.
 

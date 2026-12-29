@@ -225,12 +225,12 @@ class ReviewTests(EngineCase):
     def test_a_pause_that_comes_late_still_starts_nothing(self):
         self.hub.issue_row(1)
         self.next = t.RunNext('builder')
-        real = self.engine._slot
+        real = self.engine.free_slots
 
         def pause():
             self.engine.set_mode('draining')
             return real()
-        with mock.patch.object(self.engine, '_slot', pause):
+        with mock.patch.object(self.engine, 'free_slots', pause):
             self.tick()
         self.assertEqual(self.snapshot().runs, ())
 

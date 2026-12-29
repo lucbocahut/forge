@@ -210,6 +210,7 @@ class Work:
     moved_at: float = 0
     decisions: tuple = ()  # Oldest first.
     parent_number: int | None = None  # The parent issue of an approved group.
+    why: str | None = None  # What a planned Work waits for, when a person must do something else first.
     members: tuple = ()    # Every issue below it when a person approved, open or closed.
     github_tests: int | None = None  # 0: GitHub runs no tests for this project, so the reviewer does. None: not known.
 

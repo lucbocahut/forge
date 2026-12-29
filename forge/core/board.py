@@ -25,6 +25,7 @@ def _work(work, snapshot):
         'repository': work.repository,
         'state': work.state,
         'approved': work.approval.source if work.approved else None,
+        'needs': list(work.needs),
         'issues': [{'number': issue.number, 'title': clean(issue.title), 'url': f'{page}/issues/{issue.number}',
                     'changed': issue.changed} for issue in work.issues],
         'run': live and {'template': live.template, 'ordinal': nth[live.id], 'started_at': live.started_at},
@@ -32,7 +33,7 @@ def _work(work, snapshot):
                   'started_at': run.started_at, 'ended_at': run.ended_at} for run in runs],
         'checks': _checks(work, snapshot.checks),
         'tests_note': tests_note(work, snapshot.checks),  # In the place of `tests` where GitHub runs none.
-        'why': LAPSED if work.lapsed else TO_MERGE if work.problem == TO_MERGE else None,
+        'why': LAPSED if work.lapsed else TO_MERGE if work.problem == TO_MERGE else clean(work.why) if work.why else None,
         'problem': clean(work.problem) if work.problem and work.problem != TO_MERGE else None,
         'ask': work.ask and _ask(work.ask),
         'pull_url': f'{page}/pull/{work.pull_number}' if work.pull_number else None,

@@ -9,6 +9,7 @@ import tomllib
 from . import forms
 from .forms import REQUIREMENT
 from .types import RETURNS, Missing, Template
+from .work import text_hash
 
 DIRECTORY = Path(__file__).resolve().parents[1] / 'templates'
 CHECKOUT = '/work/repository'
@@ -150,6 +151,9 @@ def assignment(work, run, findings=(), test_results=(), templates=None, *, repos
     template = _of(run, templates)
     if work is None and (template.returns != 'plan' or run.work_id is not None or repository is None):
         raise ValueError('Only a planner runs without a work, on a repository')
+    if work is None and (findings or test_results or not {(i.number, text_hash(i.title, i.body)) for i in issues} <= set(run.saw)):
+        # Its plan is written into an issue that anyone who can read the repository can read.
+        raise ValueError('A planner gets only the open issues it was started for')
     if work is not None and (run.work_id, run.scope_hash) != (work.id, work.scope_hash):
         raise ValueError('The run belongs to another work or scope')
     exact = (run.work_id, run.input_oid, run.base_oid, run.scope_hash)

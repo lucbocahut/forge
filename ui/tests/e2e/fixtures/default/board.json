@@ -8,6 +8,7 @@
    "repository": "example/shop",
    "state": "planned",
    "approved": null,
+   "needs": [],
    "issues": [
     {
      "number": 52,
@@ -44,6 +45,7 @@
    "repository": "example/shop",
    "state": "planned",
    "approved": "setup",
+   "needs": [],
    "issues": [
     {
      "number": 1,
@@ -74,6 +76,7 @@
    "repository": "example/shop",
    "state": "building",
    "approved": "ready",
+   "needs": [],
    "issues": [
     {
      "number": 33,
@@ -130,6 +133,7 @@
    "repository": "example/shop",
    "state": "checking",
    "approved": "ready",
+   "needs": [],
    "issues": [
     {
      "number": 31,
@@ -175,6 +179,7 @@
    "repository": "example/shop",
    "state": "waiting",
    "approved": "ready",
+   "needs": [],
    "issues": [
     {
      "number": 41,
@@ -248,6 +253,7 @@
    "repository": "example/shop",
    "state": "finished",
    "approved": "ready",
+   "needs": [],
    "issues": [
     {
      "number": 38,

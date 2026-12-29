@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from forge.core import templates
+from forge.core.work import text_hash
 from forge.core.types import Check, Decision, Finding, Issue, Missing, Run, Work
 from forge.factory import build_environment
 from forge.harnesses.registry import adapter
@@ -143,7 +144,7 @@ class AssignmentTests(unittest.TestCase):
             templates.assignment(work(), run(template_hash='old'))
 
     def test_a_planner_starts_from_a_repository_before_any_work(self):
-        planner = run('planner', work_id=None, scope_hash='')
+        planner = run('planner', work_id=None, scope_hash='', saw=((0, 'public'), (3, text_hash('Date', 'Add a date'))))
         given = dict(repository=(7, 'example/project'), issues=work().issues)
         note = templates.launch(None, planner, **given)
         self.assertEqual(json.loads(note['prompt']), {'repository': 'example/project', 'checkout': '/work/repository', 'commit': OID,
@@ -153,6 +154,17 @@ class AssignmentTests(unittest.TestCase):
         for name, other, inputs in (('builder', None, given), ('planner', 'w1', given), ('planner', None, {})):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 templates.launch(None, run(name, work_id=other, scope_hash=''), **inputs)
+
+    def test_a_planner_gets_nothing_that_a_reader_of_its_repository_cannot_read(self):
+        # What it writes goes into a parent issue, also in a public repository.
+        planner = run('planner', work_id=None, scope_hash='', saw=((0, 'public'), (3, text_hash('Date', 'Add a date'))))
+        given = dict(repository=(7, 'example/project'), issues=work().issues)
+        self.assertEqual(set(templates.assignment(None, planner, **given)), {'repository', 'issues', 'checkout', 'commit', 'minutes'})
+        foreign = Issue(4, 'Elsewhere', 'Not from here', 'h', 'h')
+        for more in (dict(findings=(Finding('src/a.py', 1, 'Broken'),)), dict(test_results=(Check('w1', 'tests', OID, BASE, 's1', 'pass', 1),)),
+                     dict(issues=(*work().issues, foreign)), dict(issues=(foreign,))):
+            with self.subTest(more=list(more)), self.assertRaisesRegex(ValueError, 'only the open issues'):
+                templates.assignment(None, planner, **{**given, **more})
 
     def test_a_planner_on_a_work_compares_the_changed_requests_only(self):
         edited = work(issues=(Issue(3, 'Date', 'Add a date', 'h', 'h2', None, 'Day', 'Add a day'), Issue(4, 'Other', 'Same', 'x', 'x')))

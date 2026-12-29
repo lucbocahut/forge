@@ -4,7 +4,7 @@ from urllib.parse import quote
 
 from ..factory.github import GitHubUnavailable
 from ..store.remote_time import instant
-from . import mac
+from . import mac, planner
 from .people import Actor, is_person
 from .types import Check, Finding, ProblemNext
 
@@ -18,6 +18,11 @@ GROUP = '''query IssueGroup($id: ID!) { node(id: $id) { ... on Issue {
   timelineItems(last: 1, itemTypes: [SUB_ISSUE_ADDED_EVENT, SUB_ISSUE_REMOVED_EVENT]) { nodes {
     ... on SubIssueAddedEvent { createdAt } ... on SubIssueRemovedEvent { createdAt } } } } } }'''
 
+OPEN_ISSUES = '''query OpenIssues($id: ID!, $after: String) { node(id: $id) { ... on Repository { databaseId
+  issues(states: OPEN, first: 100, after: $after, orderBy: {field: CREATED_AT, direction: ASC}) {
+    pageInfo { hasNextPage endCursor } nodes { number title body createdAt updatedAt author { login __typename }
+      labels(first: 50) { nodes { name } } parent { number repository { databaseId } } subIssuesSummary { total } } } } } }'''
+
 
 @dataclass(frozen=True)
 class Ready:
@@ -29,6 +34,7 @@ class Ready:
     edited_at: float | None
     parent: int | None = None  # The issue with the label, when it is a group.
     members: tuple = ()        # Every issue below it, open or closed.
+    body: str = ''             # The text of the issue with the label.
 
 
 def ready(github, item, issue, label):
@@ -48,7 +54,7 @@ def ready(github, item, issue, label):
     members, below, times = group
     times = [time for time in (approval['edited_at'], *times) if time is not None]
     return Ready(issue['title'], below or ((issue['number'], issue['title'], issue.get('body') or ''),),
-                 found[-1], approval['at'], max(times, default=None), issue['number'] if members else None, members)
+                 found[-1], approval['at'], max(times, default=None), issue['number'] if members else None, members, issue.get('body') or '')
 
 
 def actor(github, item, login, kind):
@@ -95,6 +101,30 @@ def members(github, item, parent):
     except (KeyError, TypeError):
         pass
     raise GitHubUnavailable('The list of a group could not be read')
+
+
+def open_issues(github, item, node_id):
+    """Every open issue, oldest first. Raises unless the list is complete."""
+    ours, issues, after = set(github.publishers('controller')), [], None
+    try:
+        while True:
+            node = github.graphql('controller', item, OPEN_ISSUES, {'id': node_id, 'after': after})['node']
+            if node['databaseId'] != item['repo_id']:
+                raise GitHubUnavailable('The repository could not be read')
+            for i in node['issues']['nodes']:
+                author, parent = i['author'] or {}, i['parent']
+                if parent:  # 0: below an issue of another repository.
+                    parent = parent['number'] if parent['repository']['databaseId'] == item['repo_id'] else 0
+                issues.append(planner.Open(
+                    i['number'], i['title'], i['body'] or '', instant(i['updatedAt']).timestamp(),
+                    tuple(label['name'] for label in i['labels']['nodes']), parent, i['subIssuesSummary']['total'] > 0,
+                    author.get('__typename') == 'Bot' and author['login'] + '[bot]' in ours, instant(i['createdAt']).timestamp()))
+            page = node['issues']['pageInfo']
+            if not page['hasNextPage']:
+                return tuple(issues)
+            after = page['endCursor']
+    except (KeyError, TypeError, ValueError):
+        raise GitHubUnavailable('The open issues could not be read') from None
 
 
 # Tests and Mac builds, read by workflow file and app. A name proves nothing.

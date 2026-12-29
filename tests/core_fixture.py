@@ -2,6 +2,7 @@
 over a Docker engine and a GitHub that live in memory and in one bare repository."""
 import base64
 from contextlib import ExitStack
+from datetime import datetime, timezone
 import hashlib
 import io
 import json
@@ -141,6 +142,7 @@ class Hub(GitHub):
         self.actions, self.labels, self.groups, self.writers = [], {}, {}, {'octo'}
         self.writes, self.lose, self.refuse, self.on_call = [], set(), {}, lambda method, path: None
         self.private, self.mergeable = True, True
+        self.made_at, self.page = lambda: 0, 2
         self.has_workflows, self.workflow = lambda oid: True, True  # A .github/workflows folder on a commit, and ci.yml.
         self.client = SimpleNamespace(jwt=lambda connection: 'app', request=lambda method, path, token: {
             'id': 43, 'app_id': 42, 'permissions': {'contents': 'write', 'pull_requests': 'write'}})
@@ -165,8 +167,8 @@ class Hub(GitHub):
         return value[key] if key else value
 
     def issue_row(self, number, title='Add alerts', body='An alert arrives.', labels=('ready',), at='2026-01-02T00:00:00Z', by='octo',
-                  kind='User', edited=None):
-        self.issue_rows[number] = dict(number=number, node_id=f'I_{number}', title=title, body=body, state='open',
+                  kind='User', edited=None, made_at=0):
+        self.issue_rows[number] = dict(number=number, id=1000 + number, made_at=made_at, by=by, node_id=f'I_{number}', title=title, body=body, state='open',
                                        labels=[{'name': label} for label in labels])
         self.labels[number] = dict(at=at, by=by, kind=kind, edited=edited)
 
@@ -279,6 +281,14 @@ class Hub(GitHub):
             if method == 'PATCH':
                 self.pull.update(payload)
             return self._pull()
+        if plain == '/issues' and method == 'POST':
+            number = max(self.issue_rows) + 1
+            self.issue_row(number, payload['title'], payload['body'], labels=(), by=BOT, made_at=self.made_at())
+            return self._done('issue', self.issue_rows[number])
+        if plain.endswith('/sub_issues'):
+            below = self.groups.setdefault(int(plain.split('/')[2]), dict(below=(), changed=None))
+            below['below'] += (payload['sub_issue_id'] - 1000,)
+            return {}
         if plain == '/issues':
             return [i for i in self.issue_rows.values() if i['state'] == 'open' and 'ready' in {x['name'] for x in i['labels']}]
         if plain.endswith('/comments') and method == 'GET':
@@ -290,7 +300,9 @@ class Hub(GitHub):
             self.comments[int(plain.rsplit('/', 1)[1]) - 1]['body'] = payload['body']
             return {}
         if plain.startswith('/issues/'):
-            return self.issue_rows[int(plain.rsplit('/', 1)[1])]
+            row = self.issue_rows[int(plain.rsplit('/', 1)[1])]
+            row.update(payload or {})
+            return row
         raise AssertionError((method, path))
 
     def object(self, *args, **values):
@@ -312,6 +324,18 @@ class Hub(GitHub):
                 pageInfo=dict(hasPreviousPage=False, startCursor=None), nodes=[dict(
                     __typename='LabeledEvent', createdAt=label['at'], label={'name': 'ready'},
                     actor={'__typename': label['kind'], 'login': label['by']})]))}
+        if 'OpenIssues' in query:
+            time = lambda seconds: datetime.fromtimestamp(seconds, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+            parents = {n: number for number, group in self.groups.items() for n in group['below']}
+            rows = [row for row in self.issue_rows.values() if row['state'] == 'open']
+            start = int(variables['after'] or 0)
+            return {'node': dict(databaseId=REPO, issues=dict(
+                pageInfo=dict(hasNextPage=start + self.page < len(rows), endCursor=str(start + self.page)), nodes=[dict(
+                    number=row['number'], title=row['title'], body=row['body'], createdAt=time(row['made_at']), updatedAt=time(row['made_at']),
+                    author=dict(login=row['by'].removesuffix('[bot]'), __typename='Bot' if row['by'] == BOT else 'User'),
+                    labels=dict(nodes=row['labels']), subIssuesSummary=dict(total=len(self.groups.get(row['number'], {'below': ()})['below'])),
+                    parent=dict(number=parents[row['number']], repository=dict(databaseId=REPO)) if row['number'] in parents else None)
+                    for row in rows[start:start + self.page]]))}
         if 'IssueGroup' in query:
             number = int(variables['id'][2:])
             group = self.groups.get(number, dict(below=(), changed=None))

@@ -933,7 +933,7 @@ class WorkTests(unittest.TestCase):
                     item = self.get(key)
                     self.assertEqual((item.state, item.approval, item.lapsed, item.ask, item.problem), ('planned', None, True, None, None))
                     self.assertEqual((item.branch, item.head_oid, item.pull_number), (before.branch, before.head_oid, before.pull_number))
-                    self.assertEqual(self.sql('SELECT moved_why FROM works WHERE id=?', key), [(work.LAPSED,)])
+                    self.assertEqual(item.why, 'The group changed. Set ready again to go on.')
                     self.assertEqual([issue.number for issue in item.issues], [n for n in (1, 2) if n in members])
                     self.no_start('not_approved', key)
                     if state == 'waiting':
@@ -990,7 +990,7 @@ class WorkTests(unittest.TestCase):
                 self.refused('edited_after_ready', work.approve, key, **self.label(key), parent=50, members=members)  # The old label.
                 self.ready(key, *members, labeled_at=30)
                 item = self.get(key)
-                self.assertEqual((item.approved, item.lapsed, item.members, item.builds_used, item.branch, item.head_oid, item.pull_number),
+                self.assertEqual((item.approved, item.why is not None, item.members, item.builds_used, item.branch, item.head_oid, item.pull_number),
                                  (True, False, members, 0, 'forge/1', oid('a'), 5))
                 self.assertNotEqual(item.scope_hash, before.scope_hash)
                 self.assertEqual(self.start(key).ordinal, 2)
