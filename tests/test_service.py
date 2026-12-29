@@ -27,7 +27,7 @@ class Case(unittest.TestCase):
     MORE = ''
 
     def setUp(self):
-        self.root = Path(mkdtemp(prefix='box-')).resolve()
+        self.root = Path(mkdtemp(prefix='box-', dir='/tmp')).resolve()          # the path of a socket may have about 100 characters
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         (self.root / 'hub').mkdir(), (self.root / 'docker').mkdir()
         self.hub = GitHub(self.root / 'hub', time.time, None)
