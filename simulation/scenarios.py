@@ -638,9 +638,11 @@ def _(w):
 
     def press():
         old = w.issues['atlas'][1]['works'][:1]
+        w.github = not asked(w)                                # Forge cannot reach GitHub, so it did not close that pull request yet
         if old and w.db.value('SELECT dropped FROM work WHERE id = ?', old[0]):
             w.issues['atlas'][1]['works'].reverse()
-            w.person_merges('atlas', 1) if len(old) == 1 and w.pulls[old[0]]['state'] == 'open' else None
+            w.person_merges('atlas', 1)
+            w.github = True
         else:
             w.at(w.now + 1, press)
     w.at(9 * H, press)
@@ -660,6 +662,29 @@ def _(w):
             w.at(w.now + 1, look)
     w.at(9 * H, look)
     return lambda: say(other_was_done_already=seen != [None], parts=len(w.issues['atlas'][1]['works']) != 4, shipped=len(w.merged) != 3)
+
+
+@scenario('The owner takes the label off a job that has a pull request', 3)
+def _(w):
+    w.at(8 * H, lambda: w.issue('atlas', 20, fail=0))
+
+    def first():                                               # its pull request is there
+        if w.pulls:
+            w.change('atlas', 1, trusted=False)
+            w.takes = False
+            w.issue('atlas', 20, fail=0)
+            w.at(w.now + 1, second)
+        else:
+            w.at(w.now + 1, first)
+
+    def second():                                              # its result is on its way to GitHub
+        if count(w, "effect WHERE kind = 'publish' AND state = 'open'"):
+            w.change('atlas', 2, trusted=False)
+            w.at(w.now + 30, setattr, w, 'takes', True)
+        else:
+            w.at(w.now + 1, second)
+    w.at(8 * H, first)
+    return lambda: say(not_both=len(w.pulls) != 2, left_open=any(p['state'] != 'closed' for p in w.pulls.values()), merged=w.merged, asked=asked(w))
 
 
 @scenario('A person closes a pull request', 3)

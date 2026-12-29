@@ -25,6 +25,7 @@ for id, fact in p.facts():
 | `update` | One commit that joins the branch of `work` at `head` with the main version `tip`, made by Forge itself | `published`, with the new `head` |
 | `again` | Closes the pull request of `work` at `head` and opens it again, so that GitHub builds the same commit once more | `effect` |
 | `issue`, `close` | A new issue; closes one that did not change since | `effect` |
+| `close` with `work` | Closes the pull request of dropped work with one line, `text`, and leaves the branch. Refused when anybody else changed that branch | `effect` |
 | `comment` | A comment | `commented` |
 | `sync` | Reads everything that was missed | `effect`, after the facts themselves |
 
