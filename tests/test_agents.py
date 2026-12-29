@@ -1,8 +1,10 @@
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -134,7 +136,7 @@ class Images(unittest.TestCase):
     def test_the_runner_gets_exactly_what_it_needs(self):
         self.assertEqual(build.start(self.agents['bolt'], 'sha256:1'), {
             'image': 'sha256:1', 'program': 'codex', 'model': None, 'code': 'write', 'network': 'packages',
-            'limits': {'memory_mb': 8192, 'disk_mb': 4096, 'processes': 1024, 'processor': 2}})
+            'limits': {'memory_mb': 8192, 'disk_mb': 4096, 'processes': 1024, 'processor': 2, 'minutes': 45}})
         with self.assertRaises(files.Refused):
             build.build(self.agents['pixel'], None)
 
@@ -165,9 +167,9 @@ class Capabilities(unittest.TestCase):
 
 
 class Forms(unittest.TestCase):
-    def answer(self, name='verdict', value=None, **changes):
+    def answer(self, value=None, **changes):
         value = value or {'passed': True, 'findings': [], 'looked_at': ['the difference']}
-        return {'outcome': 'done', 'summary': 'Fine.', 'missing': [], 'why': None, name: value, **changes}
+        return {'outcome': 'done', 'summary': 'Fine.', 'missing': [], 'why': None, 'result': value, **changes}
 
     def refused(self, kind, answer, **more):
         with self.assertRaises(forms.Wrong):
@@ -177,8 +179,8 @@ class Forms(unittest.TestCase):
         self.assertEqual(set(forms.RESULTS), {'inspector', *files.KINDS})
 
     def test_good_answers(self):
-        self.assertTrue(forms.check('inspector', json.dumps(self.answer()))['verdict']['passed'])
-        blocked = self.answer(outcome='blocked', verdict=None, missing=[{'kind': 'tool', 'name': 'psql', 'why': 'tests'}])
+        self.assertTrue(forms.check('inspector', json.dumps(self.answer()))['result']['passed'])
+        blocked = self.answer(outcome='blocked', result=None, missing=[{'kind': 'tool', 'name': 'psql', 'why': 'tests'}])
         self.assertEqual(forms.check('inspector', json.dumps(blocked))['outcome'], 'blocked')
         hidden = forms.check('inspector', json.dumps(self.answer(summary='Fi\u202ene\u200b.\x1b')))
         self.assertEqual(hidden['summary'], 'Fine.')
@@ -186,9 +188,9 @@ class Forms(unittest.TestCase):
     def test_bad_answers(self):
         seen, finding = ['all'], {'where': 'a:1', 'problem': 'b', 'happens_when': 'c'}
         for bad in ('', 'Sure! {}', '[]', '[' * 100000, b'\xff', 'x' * 70000, self.answer(extra=1), self.answer(summary=' '),
-                    self.answer(outcome='blocked'), self.answer(outcome='failed', verdict=None), self.answer(why='no'),
-                    self.answer(verdict=None), '{"outcome": "done", ' + json.dumps(self.answer())[1:],
-                    *(self.answer(verdict=v) for v in (
+                    self.answer(outcome='blocked'), self.answer(outcome='failed', result=None), self.answer(why='no'),
+                    self.answer(result=None), '{"outcome": "done", ' + json.dumps(self.answer())[1:],
+                    *(self.answer(result=v) for v in (
                         {'passed': True, 'findings': [finding], 'looked_at': seen}, {'passed': False, 'findings': [], 'looked_at': seen},
                         {'passed': 1, 'findings': [], 'looked_at': seen}, {'passed': True, 'findings': [], 'looked_at': []},
                         {'passed': False, 'findings': [{**finding, 'where': 1}], 'looked_at': seen}))):
@@ -197,46 +199,68 @@ class Forms(unittest.TestCase):
 
     def test_a_builder_says_what_changed(self):
         report = {'title': 't', 'changes': ['one'], 'how_tested': 'h'}
-        self.assertEqual(forms.check('builder', json.dumps(self.answer('report', report)))['report'], report)
-        self.refused('builder', self.answer('report', {**report, 'changes': []}))
-        self.refused('inspector', self.answer('report', report))
+        self.assertEqual(forms.check('builder', json.dumps(self.answer(report)))['result'], report)
+        self.refused('builder', self.answer({**report, 'changes': []}))
+        self.refused('inspector', self.answer(report))
 
     def test_what_is_live_is_what_was_asked(self):
-        live = self.answer('live', {'commit': 'a' * 40, 'where': 'the site', 'how_checked': 'asked for its version'})
+        live = self.answer({'commit': 'a' * 40, 'where': 'the site', 'how_checked': 'asked for its version'})
         self.assertTrue(forms.check('deployer', json.dumps(live), commit='a' * 40))
         self.refused('deployer', live, commit='b' * 40)
 
 
 class Trial(unittest.TestCase):
-    ANSWER = {'outcome': 'failed', 'summary': 'Something else is live.', 'missing': [], 'why': 'Another commit answers.', 'live': None}
+    ANSWER = {'outcome': 'failed', 'summary': 'Something else is live.', 'missing': [], 'why': 'Another commit answers.', 'result': None}
 
     def ask(self, program, answer, case='old'):
         seen = []
 
-        def run(argv, **more):
-            seen.append((argv, more))
+        def run(argv, text, folder, seconds):
+            seen.append((argv, text, folder))
             if program == 'claude':
-                return result(0, json.dumps({'structured_output': answer, 'usage': {'input_tokens': 5, 'cache_read_input_tokens': 2, 'output_tokens': 3}}))
-            return result(0, 'a warning\n' + '\n'.join(map(json.dumps, (
+                return (json.dumps({'structured_output': answer, 'usage': {'input_tokens': 5, 'cache_read_input_tokens': 2, 'output_tokens': 3}}))
+            return ('a warning\n' + '\n'.join(map(json.dumps, (
                 {'type': 'item.completed', 'item': {'type': 'agent_message', 'text': json.dumps(answer)}},
                 {'type': 'turn.completed', 'usage': {'input_tokens': 7, 'cached_input_tokens': 2, 'output_tokens': 3}}))))
         return trial.ask(program, 'small', case, run), seen[0]
 
     def test_a_fake_model_fills_in_the_form(self):
         for program in ('claude', 'codex'):
-            found, (argv, more) = self.ask(program, self.ANSWER)
+            found, (argv, text, folder) = self.ask(program, self.ANSWER)
             self.assertEqual((found['form'], found['right'], found['tokens']), (True, True, (5, 2, 3)))
             self.assertIn('small', argv)
-            self.assertNotEqual(Path(more['cwd']).resolve(), Path.cwd())
-            self.assertEqual(json.loads(more['input'])['commit'], trial.COMMIT)
+            self.assertNotEqual(Path(folder).resolve(), Path.cwd())
+            self.assertEqual(json.loads(text)['commit'], trial.COMMIT)
 
     def test_a_wrong_form_and_a_wrong_answer_are_told_apart(self):
         found, _ = self.ask('codex', {**self.ANSWER, 'why': None})
         self.assertEqual((found['form'], found['right']), (False, False))
         said = {'outcome': 'done', 'summary': 'Live.', 'missing': [], 'why': None,
-                'live': {'commit': trial.COMMIT, 'where': 'the site', 'how_checked': 'not at all'}}
+                'result': {'commit': trial.COMMIT, 'where': 'the site', 'how_checked': 'not at all'}}
         found, _ = self.ask('claude', said)
         self.assertEqual((found['form'], found['right']), (True, False))
+
+    def test_a_program_that_hangs_is_no_result_and_leaves_nothing_running(self):
+        """As Codex did: it says something that looks like a pass, starts a helper, and waits for it for ever."""
+        passed = {'outcome': 'done', 'summary': 'Fine.', 'missing': [], 'why': None, 'result': {'passed': True, 'findings': [], 'looked_at': ['all']}}
+        line = json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': json.dumps(passed)}})
+        for ending, error in (('wait', 'no result: no answer in 1 seconds'), ('exit 0', 'no result: it ended without an answer')):
+            with self.subTest(ending), tempfile.TemporaryDirectory() as folder:
+                Path(folder, 'codex').write_text(f"#!/bin/sh\ncat > /dev/null\necho '{line}'\nsleep 60 > /dev/null 2>&1 &\necho $! > '{folder}/helper'\n{ending}\n")
+                Path(folder, 'codex').chmod(0o755)
+                with mock.patch.dict(os.environ, PATH=folder + ':' + os.environ['PATH']):
+                    found = trial.ask('codex', 'small', 'clean', seconds=1)
+                self.assertEqual((found['form'], found['right'], found['error']), (False, False, error))
+                self.assertNotIn('answer', found)
+                helper = int(Path(folder, 'helper').read_text())
+                for _ in range(50):
+                    try:
+                        os.kill(helper, 0)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(.1)
+                else:
+                    self.fail('the helper still runs')
 
 
 if __name__ == '__main__':

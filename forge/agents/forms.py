@@ -20,26 +20,25 @@ def maybe(kind):
     return {'anyOf': [kind, {'type': 'null'}]}
 
 
-# What comes back from each kind of agent. The commits themselves travel beside the answer, and the runner checks them.
+# What comes back from each kind of agent, as `result`: the runner and the engine read that name. The commits themselves travel beside the answer, and the runner checks them.
 RESULTS = {
-    'builder': ('report', form(title=TEXT, changes=many(TEXT), how_tested=TEXT)),
-    'inspector': ('verdict', form(passed=YES, findings=many(form(where=TEXT, problem=TEXT, happens_when=TEXT)), looked_at=many(TEXT))),
-    'deployer': ('live', form(commit=TEXT, where=TEXT, how_checked=TEXT)),
+    'builder': form(title=TEXT, changes=many(TEXT), how_tested=TEXT),
+    'inspector': form(passed=YES, findings=many(form(where=TEXT, problem=TEXT, happens_when=TEXT)), looked_at=many(TEXT)),
+    'deployer': form(commit=TEXT, where=TEXT, how_checked=TEXT),
     # The first three decisions. The rest follow with the manager itself.
-    'manager': ('decisions', form(
+    'manager': form(
         make=many(form(ref=TEXT, title=TEXT, goal=TEXT, done_when=many(TEXT), why=TEXT, issues=many(WHOLE),
                        after=maybe(TEXT), builder=TEXT, builder_why=TEXT)),
         close=many(form(issue=WHOLE, same_as=WHOLE, why=TEXT)),
         ask=many(form(issue=WHOLE, question=TEXT, answers=many(TEXT), why_no_agent=TEXT)),
-        says=TEXT)),
+        says=TEXT),
 }
 
 
 def schema(kind):
-    name, payload = RESULTS[kind]
     return form(outcome={'type': 'string', 'enum': ['done', 'blocked', 'failed']}, summary=TEXT,
                 missing=many(form(kind={'type': 'string', 'enum': ['tool', 'service', 'access', 'answer']}, name=TEXT, why=TEXT)),
-                why=maybe(TEXT), **{name: maybe(payload)})
+                why=maybe(TEXT), result=maybe(RESULTS[kind]))
 
 
 class Wrong(ValueError):
@@ -94,23 +93,23 @@ def check(kind, raw, commit=None):
             raise
         raise Wrong('the answer is not valid JSON') from None
     fits(answer, schema(kind))
-    answer, name = clean(answer), RESULTS[kind][0]
-    outcome, payload = answer['outcome'], answer[name]
+    answer = clean(answer)
+    outcome, result = answer['outcome'], answer['result']
     if not answer['summary'].strip():
         raise Wrong('the summary is empty')
     if (outcome == 'blocked') != bool(answer['missing']):
         raise Wrong('exactly a blocked answer says what is missing')
     if (outcome == 'failed') != bool(answer['why']):
         raise Wrong('exactly a failed answer says why')
-    if (outcome == 'done') != (payload is not None):
-        raise Wrong(f'exactly a finished answer has its {name}')
-    if name == 'report' and payload and not payload['changes']:
+    if (outcome == 'done') != (result is not None):
+        raise Wrong('exactly a finished answer has a result')
+    if kind == 'builder' and result and not result['changes']:
         raise Wrong('a report without changes')
-    if name == 'verdict' and payload:
-        if payload['passed'] != (not payload['findings']):
+    if kind == 'inspector' and result:
+        if result['passed'] != (not result['findings']):
             raise Wrong('passed is true exactly when there are no findings')
-        if not payload['looked_at']:
+        if not result['looked_at']:
             raise Wrong('nothing was looked at')
-    if name == 'live' and payload and commit and payload['commit'] != commit:
+    if kind == 'deployer' and result and commit and result['commit'] != commit:
         raise Wrong('something else is live than what was asked')
     return answer

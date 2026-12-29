@@ -12,18 +12,19 @@ import statistics
 import sys
 
 from forge.machines import allocate
+from forge.machines.usage import STARVED
 
 GB, DAY = 1024, 1440
 CREW = [  # name, does, model, machine, booking GB, needs
     ('Bolt', 'build', 'codex', 'linux', 8, ['database']), ('Juno', 'build', 'claude', 'linux', 12, []), ('Cleo', 'build', 'claude', 'linux', 6, []), ('Dash', 'build', 'codex', 'linux', 4, []),
-    ('Ember', 'build', 'claude', 'mac', 8, ['xcode']), ('Iris', 'code', 'claude', 'linux', 3, []), ('Rune', 'code', 'codex', 'linux', 3, []), ('Kit', 'tryout', 'claude', 'linux', 4, ['browser']),
+    ('Ember', 'build', 'claude', 'mac', 14, ['xcode']), ('Pixel', 'simulator', 'codex', 'mac', 14, ['xcode']), ('Iris', 'code', 'claude', 'linux', 3, []), ('Rune', 'code', 'codex', 'linux', 3, []), ('Kit', 'tryout', 'claude', 'linux', 4, ['browser']),
     ('Tests 1', 'test', None, 'linux', 4, []), ('Tests 2', 'test', None, 'linux', 4, []), ('Hoot', 'scan', 'claude', 'linux', 2, []), ('Mona', 'manage', 'claude', 'linux', 2, [])]
 KINDS = {  # share of all jobs, minutes to build, who can, checks, real peak of the build in GB
     'small': (.62, (8, 25), ('Dash', 'Cleo', 'Bolt', 'Juno'), ('test', 'code'), (1, 3)), 'medium': (.22, (25, 60), ('Cleo', 'Bolt', 'Juno'), ('test', 'code', 'tryout'), (2, 5)),
-    'large': (.08, (60, 150), ('Juno',), ('test', 'code', 'tryout'), (6, 11)), 'iphone': (.08, (20, 60), ('Ember',), ('code',), (4, 7))}
-MINUTES = {'test': (4, 15), 'code': (5, 15), 'tryout': (5, 20), 'scan': (10, 20), 'manage': (2, 6)}
-PEAK = {'test': (1, 3), 'code': (.6, 1.5), 'tryout': (1.5, 3), 'scan': (.6, 1.2), 'manage': (.5, 1.2)}
-BUSY = {'build': 1.0, 'test': 2.5, 'code': .2, 'tryout': .8, 'scan': .2, 'manage': .1}       # processors in use while it runs
+    'large': (.08, (60, 150), ('Juno',), ('test', 'code', 'tryout'), (6, 11)), 'iphone': (.08, (20, 60), ('Ember',), ('code', 'simulator'), (4, 7))}
+MINUTES = {'test': (4, 15), 'code': (5, 15), 'tryout': (5, 20), 'scan': (10, 20), 'manage': (2, 6), 'simulator': (6, 15)}
+PEAK = {'test': (1, 3), 'code': (.6, 1.5), 'tryout': (1.5, 3), 'scan': (.6, 1.2), 'manage': (.5, 1.2), 'simulator': (8, 11)}
+BUSY = {'build': (4, .25), 'test': (4, .7), 'code': (.5, .3), 'tryout': (2, .4), 'scan': (.5, .3), 'manage': (.5, .3), 'simulator': (5, .7)}      # processors it wants, and how often
 WINDOW = 300                              # a model's allowance is counted anew after this many minutes
 
 
@@ -32,11 +33,11 @@ class Broken(Exception):
 
 
 class World:
-    def __init__(self, seed=0, per_day=30, patience=allocate.PATIENCE, order='finish', allowance=600, vm=32, crew=CREW):
+    def __init__(self, seed=0, per_day=30, patience=allocate.PATIENCE, order='finish', allowance=600, vm=32, crew=CREW, first=False, processors=8, others=1.5, iphone=None, again=False):
         self.rnd, self.minute, self.patience, self.order = random.Random(seed), 0, patience, order
-        self.per_day, self.allowance = per_day, allowance
+        self.per_day, self.allowance, self.first, self.others, self.iphone, self.again, self.wrong = per_day, allowance, first, others, iphone, again, 0
         self.machines = {'mac': {'name': 'mac', 'size_mb': 64 * GB, 'fixed_mb': 12 * GB, 'inside': None, 'up': True, 'processors': 10, 'disk': .1, 'offers': {'xcode': 1}},
-                         'linux': {'name': 'linux', 'size_mb': vm * GB, 'fixed_mb': 4 * GB, 'inside': 'mac', 'up': True, 'processors': 8, 'disk': .3, 'offers': {'browser': 2, 'database': 2}}}
+                         'linux': {'name': 'linux', 'size_mb': vm * GB, 'fixed_mb': 4 * GB, 'inside': 'mac', 'up': True, 'processors': processors, 'disk': .3, 'offers': {'browser': 2, 'database': 2}}}
         self.other = {'mac': 8 * GB, 'linux': 1.2 * GB}      # what others really use: the person, the system, leftovers
         self.agents = {n: {'name': n, 'does': d, 'model': m, 'machine': where, 'memory_mb': mb * GB, 'needs': needs} for n, d, m, where, mb, needs in crew}
         self.models = {m: {'spent': 0.0, 'until': None} for m in ('claude', 'codex')}
@@ -44,19 +45,19 @@ class World:
         self.shipped, self.waits, self.lost, self.disasters, self.killed, self.stranded, self.longest = [], [], 0.0, 0, 0, 0, 0
         self.crash = 0.0
         self.arrivals, self.seed, self.count = random.Random(f'{seed} arrivals'), seed, 0     # the same work comes in, whatever the rules
-        self.why = {}
+        self.why, self.busy = {}, random.Random(f'{seed} busy')
 
     # ---- the stand-in for the work engine
 
     def new(self, kind=None, urgent=False, minutes=None, peak=None):
         self.count += 1
         r = random.Random(f'{self.seed} job {self.count}')
-        kind = kind or r.choices(list(KINDS), [k[0] for k in KINDS.values()])[0]
+        kind = kind or r.choices(list(KINDS), [self.iphone or k[0] if n == 'iphone' else k[0] for n, k in KINDS.items()])[0]
         _, time, who, checks, mem = KINDS[kind]
         self.ids += 1
         job = {'id': self.ids, 'kind': kind, 'urgent': urgent, 'made': self.minute, 'since': self.minute, 'left': ['build', *checks], 'checks': checks, 'who': who, 'round': 0,
                'minutes': minutes or r.uniform(*time), 'peak': (peak or r.uniform(*mem)) * GB, 'no_room': None, 'on': None, 'by': None, 'halfway': None,
-               'luck': [{t: (r.uniform(*MINUTES[t]), r.uniform(*PEAK[t]) * GB, r.random() < .25) for t in ('test', 'code', 'tryout')} for _ in range(4)]}
+               'luck': [{t: (r.uniform(*MINUTES[t]), r.uniform(*PEAK[t]) * GB, r.random() < .25) for t in ('test', 'code', 'tryout', 'simulator')} for _ in range(4)]}
         self.jobs.append(job)
         return job
 
@@ -121,7 +122,7 @@ class World:
         self.waits.append((job['kind'], job['urgent'], wait))
         self.longest = max(self.longest, wait)
         self.live[job['on']] = {'id': job['on'], 'agent': a['agent'], 'machine': a['machine'], 'memory_mb': a['limits']['memory_mb'], 'needs': agent['needs'], 'model': agent['model'],
-                                'since': self.minute, 'uses': .2 * GB, 'job': job, 'task': task, 'left': minutes, 'whole': minutes, 'peak': peak}
+                                'since': self.minute, 'uses': .2 * GB, 'job': job, 'task': task, 'left': minutes, 'whole': minutes, 'peak': peak, 'starved': False}
         for n, m in self.machines.items():
             booked = sum(s['memory_mb'] for s in self.live.values() if s['machine'] == n)
             if booked > allocate.capacity(m, list(self.machines.values())):
@@ -138,6 +139,13 @@ class World:
             job['left'].pop(0)
             if s['task'] == 'build':
                 job['halfway'] = None
+            elif s['task'] in ('test', 'simulator') and s['starved']:           # nothing was wrong with the work, but it goes back
+                self.wrong += 1
+                if self.again:
+                    job['left'].insert(0, s['task'])
+                    return
+                job['round'] = min(3, job['round'] + 1)
+                job['left'] = ['build', *job['checks']]
             elif s['task'] in ('code', 'tryout') and job['round'] < 3 and job['luck'][job['round']][s['task']][2]:
                 job['round'] += 1
                 job['left'] = ['build', *job['checks']]
@@ -153,19 +161,32 @@ class World:
 
     # ---- what really happens
 
+    def speeds(self):
+        """How fast each session goes in this minute. The Linux VM and the Mac's own agents share the Mac's processors."""
+        wants = {i: BUSY[s['task']][0] if self.busy.random() < BUSY[s['task']][1] else 0 for i, s in self.live.items()}
+        on = {n: [i for i, s in self.live.items() if s['machine'] == n] for n in self.machines}
+        linux, mac = (sum(wants[i] for i in on[n]) for n in ('linux', 'mac'))
+        inside = min(linux, self.machines['linux']['processors'])
+        there = self.machines['mac']['processors']
+        if self.first:                         # everything else on the Mac has a low priority
+            for_mac = min(mac, there)
+            for_linux = min(inside, (there - for_mac) * inside / max(.01, inside + self.others))
+        else:
+            share = min(1, there / max(.01, inside + mac + self.others))
+            for_mac, for_linux = mac * share, inside * share
+        return {i: 1 if not wants[i] else for_linux / linux if s['machine'] == 'linux' else for_mac / mac for i, s in self.live.items()}
+
     def step(self):
         self.minute += 1
         for m in self.models.values():
             if self.minute % WINDOW == 0:
                 m['spent'] = 0.0
-        for n, m in self.machines.items():
-            here = [s for s in self.live.values() if s['machine'] == n]
-            speed = min(1, m['processors'] / max(.1, sum(BUSY[s['task']] for s in here)))
-            for s in here:
-                share = min(1, BUSY[s['task']])
-                s['left'] -= 1 / (1 - share + share / speed)
-                done = 1 - s['left'] / s['whole']
-                s['uses'] = s['peak'] * (1 if .5 < done < .8 else .4)
+        speed = self.speeds()
+        for s in self.live.values():
+            s['left'] -= speed[s['id']]
+            s['starved'] = s['starved'] or speed[s['id']] < STARVED
+            done = 1 - s['left'] / s['whole']
+            s['uses'] = s['peak'] * (1 if .5 < done < .8 else .4)
         for s in list(self.live.values()):
             if s['id'] not in self.live:
                 continue
@@ -208,7 +229,7 @@ class World:
         flow = [t for *_, t in self.shipped] + [self.minute - j['made'] for j in self.jobs]
         waiting = [self.minute - j['since'] for j in self.jobs if not j['on']]
         return {'shipped': len(times), 'mean': statistics.mean(flow or [0]), 'usual': statistics.median(times or [0]), 'slow': sorted(times or [0])[int(.95 * len(times or [0]))], 'urgent': statistics.mean(urgent or [0]), 'urgent starts after': statistics.mean([w for _, u, w in self.waits if u] or [0]), 'large waits': max(large or [0]),
-                'longest wait': max([self.longest, *waiting]), 'cut off': self.stranded, 'lost': self.lost, 'killed': self.killed, 'machine full': self.disasters, 'unfinished': len(self.jobs)}
+                'longest wait': max([self.longest, *waiting]), 'cut off': self.stranded, 'lost': self.lost, 'killed': self.killed, 'machine full': self.disasters, 'unfinished': len(self.jobs), 'wrong': self.wrong, 'iphone': statistics.mean([t for k, _, t in self.shipped if k == 'iphone'] or [0])}
 
 
 def rough(world):
@@ -247,7 +268,7 @@ def stream(seed, how):
 def compare(weeks, title, ways, wild=False, **common):
     print(f'\n{title}')
     for name, how in ways.items():
-        with ProcessPoolExecutor(6) as pool:
+        with ProcessPoolExecutor(2) as pool:
             rs = list(pool.map(one, range(weeks), [wild] * weeks, [common | how] * weeks))
         print(f'  {name:26}', '  '.join(f'{k} {(max if k.endswith("waits") or k.endswith("wait") else statistics.mean)(r[k] for r in rs):.0f}' for k in rs[0]), flush=True)
 
@@ -258,7 +279,7 @@ if __name__ == '__main__':
     print('a huge job in an endless stream of small ones: minutes until it begins')
     for vm in (24, 32, 44):
         for name, patience in (('simplest rule', never), ('keep room after an hour', 3600), ('after three hours', 10800)):
-            with ProcessPoolExecutor(6) as pool:
+            with ProcessPoolExecutor(2) as pool:
                 found = sorted(pool.map(stream, range(weeks), [{'vm': vm, 'patience': patience, 'allowance': never}] * weeks))
             print(f'  VM of {vm} GB, {name:24} usual {statistics.median(found):.0f}, longest {found[-1]}', flush=True)
     each = {'simplest rule': {'patience': never}, 'keep room after an hour': {'patience': 3600}, 'after three hours': {}}
@@ -267,3 +288,6 @@ if __name__ == '__main__':
     compare(weeks, 'rough weeks, 40 jobs a day', each, True, per_day=40)
     compare(weeks, 'the order of work, with little of the models', {o: {'order': o} for o in ('finish', 'arrival', 'waiting', 'new')}, per_day=50, allowance=400)
     compare(weeks, 'size of the Linux VM, 50 jobs a day', {f'{v} GB': {'vm': v} for v in (20, 24, 28, 32, 36, 40, 44)}, per_day=50)
+    ways = {'nothing': {}, 'Mac agents before Linux': {'first': True}, 'repeat a starved test': {'again': True}, 'others at low priority': {'others': 0}}
+    for busy in (1.5, 6, 12):
+        compare(weeks, f'35 jobs a day, many for the iPhone, while other programs want {busy} processors', {n: {'others': busy} | how for n, how in ways.items()}, per_day=35, iphone=.6)
