@@ -3,7 +3,8 @@
 decide(now, machines, bookings, models, requests) -> one answer for each request, in the order of the requests.
 
 machine   name, size_mb (all its memory), fixed_mb (never given to agents), inside (the machine it is a part of, or None), up,
-          processors, disk (0..1 in use), offers {capability: how many agents at a time, or None for any number}
+          processors, disk (0..1 in use), offers {capability: how many agents at a time, or None for any number},
+          power (what `view` in power.py returns, or None; a machine inside another one has the power of that one)
 booking   id, agent, machine, memory_mb, needs [capabilities], since. It counts in full until the work engine removes it, which
           it does only when the container is proven gone.
 model     name, state ('ok', 'limit', 'signed out'), until
@@ -19,6 +20,7 @@ for three hours is answered first, and the room it needs is kept for it. Otherwi
 """
 PATIENCE = 3 * 3600
 FULL = .97               # of the disk: nothing that writes much may begin
+HEAVY_MB = 3 * 1024      # who books this much builds or tests; the others mostly wait for a model
 
 
 def capacity(machine, machines):
@@ -76,12 +78,47 @@ class Table:
         return [n for n in names if n in self.machines and set(option['needs']) <= set(self.machines[n]['offers'])]
 
 
-CODES = ('at work', 'no room', 'room kept', 'in use', 'used up', 'signed out', 'disk full', 'machine off', 'too large', 'not connected', 'not offered', 'nobody')
-NEAR = ('agent', 'room', 'alone', 'model', 'disk', 'off', 'never')       # of several reasons, the one that ends soonest is told
+CODES = ('at work', 'no room', 'room kept', 'in use', 'used up', 'signed out', 'disk full', 'little power', 'very little power', 'their build', 'machine off', 'too large', 'not connected', 'not offered', 'nobody')
+NEAR = ('agent', 'room', 'alone', 'model', 'power', 'disk', 'off', 'never')       # of several reasons, the one that ends soonest is told
 
 
 def blocked(kind, code, why, waits_for=(), until=None, place=None, **about):
     return {'kind': kind, 'code': code, 'about': about, 'why': why, 'for': list(waits_for), 'until': until, 'place': place}
+
+
+def heavy(x):
+    return x['memory_mb'] >= HEAVY_MB or 'xcode' in x['needs']
+
+
+def host(machines, name):
+    """The machine with the battery and the charger. `machines` by name."""
+    while machines[name]['inside'] in machines:
+        name = machines[name]['inside']
+    return name
+
+
+def power(table, option, name):
+    """What power, or the work of others on the same computer, keeps from starting, or None."""
+    name = host(table.machines, name)
+    has = table.machines[name].get('power')
+    if not has:
+        return None
+    if has['level'] in ('very little', 'empty'):
+        return blocked('power', 'very little power', f'the battery of {name} is nearly empty', [name], machine=name)
+    if has['level'] == 'little' and heavy(option):
+        others = [b['id'] for b in table.live if heavy(b) and host(table.machines, b['machine']) == name]
+        if others or not has['one_fits']:
+            return blocked('power', 'little power', f'{name} has little power' + (', so one heavy job at a time' if others else ''), others or [name], machine=name)
+    if 'xcode' in option['needs'] and has['theirs_until'] is not None and table.now < has['theirs_until']:
+        return blocked('power', 'their build', f'somebody else builds an app on {name}', [name], has['theirs_until'], machine=name)
+    return None
+
+
+def to_pause(machines, bookings):
+    """The sessions that should stop at a safe point now, because the battery is nearly empty. Their work is kept."""
+    by = {m['name']: m for m in machines}
+    empty = {n for n in by if (by[host(by, n)].get('power') or {}).get('level') == 'empty'}
+    return [b['id'] for b in bookings if b['machine'] in empty]
 
 
 def look(table, request, option, name):
@@ -98,6 +135,9 @@ def look(table, request, option, name):
         return blocked('model', 'signed out', f'{option["model"]} needs a person to sign in', [option['model']], model=option['model'])
     if model and model['state'] == 'limit' and table.now < model['until']:
         return blocked('model', 'used up', f'{option["model"]} is used up for now', [option['model']], model['until'], model=option['model'])
+    trouble = power(table, option, name)
+    if trouble:
+        return trouble
     if request['writes'] and m['disk'] >= FULL:
         return blocked('disk', 'disk full', f'the disk of {name} is full', [name], machine=name)
     busy = [b['id'] for b in table.live if b['agent'] == option['agent']]
