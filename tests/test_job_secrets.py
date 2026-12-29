@@ -12,7 +12,7 @@ from forge.factory.runner import ContainerRunner, scrub
 
 REF = 'FORGE_SETUP_CLAUDE_AUTH'
 LOGIN = {'claudeAiOauth': {'accessToken': 'synthetic-access-value-0123', 'refreshToken': 'synthetic-refresh-value-4567',
-                           'expiresAt': 1, 'scopes': ['user:inference']}}
+                           'expiresAt': 10_000_000, 'scopes': ['user:inference']}}
 TOKEN = 'ghs_' + 'S' * 36
 JOB = {'id': '1c3a6c52-3d0e-4d6b-9d65-6f1c2b8e4a10', 'fenced': False, 'deadline': 5000}
 
@@ -42,7 +42,8 @@ class JobSecretTests(unittest.TestCase):
         self.runner.source_preparation.mirror.live_authority.return_value = True
         self.runner.boundary = Mock(return_value=Mock())
         self.runner.prepare_source = Mock()
-        self.runner.prepare(dict(JOB))
+        with patch('forge.factory.codex_auth.renew_in_container'):
+            self.runner.prepare(dict(JOB))
         self.path = self.runner._secrets_path(JOB)
 
     def test_prepare_keeps_the_job_secrets_private(self):
@@ -54,10 +55,13 @@ class JobSecretTests(unittest.TestCase):
             delivered = json.load(payload.extractfile('credentials.json'))
             self.assertNotIn('GH_TOKEN', delivered)
             self.assertNotIn('GITHUB_TOKEN', delivered)
-        self.assertIn('synthetic-refresh-value-4567', stored['values'])
+        self.assertIn('synthetic-access-value-0123', stored['values'])
+        # A worker cannot leak what it was never given.
+        self.assertNotIn(b'synthetic-refresh-value-4567', self.runner.call.call_args.kwargs['input'])
+        self.assertNotIn('synthetic-refresh-value-4567', self.path.read_text())
 
     def test_worker_output_never_carries_the_login_or_github_token(self):
-        leak = f'token {TOKEN} refresh synthetic-refresh-value-4567 access synthetic-access-value-0123'
+        leak = f'token {TOKEN} access synthetic-access-value-0123'
         def call(argv, **kwargs):
             if argv[0] == 'cp':
                 return Mock(stdout=archive(json.dumps({'summary': leak})))
@@ -65,7 +69,7 @@ class JobSecretTests(unittest.TestCase):
         self.runner.call = Mock(side_effect=call)
         captured, observed = self.runner.capture(JOB), self.runner.observe(JOB)
         for text in (json.dumps(captured['result']), captured['logs'], observed['logs']):
-            for secret in (TOKEN, 'synthetic-refresh-value-4567', 'synthetic-access-value-0123'):
+            for secret in (TOKEN, 'synthetic-access-value-0123'):
                 self.assertNotIn(secret, text)
 
     def test_reset_revokes_legacy_token_and_forgets_it(self):
