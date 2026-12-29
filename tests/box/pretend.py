@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import tarfile
+import time
 
 from forge.box import boundary
 from forge.box.docker import Unclear
@@ -23,7 +24,7 @@ class Killed(BaseException):
 class Pretend:
     def __init__(self, folder):
         self.folder, self.things = Path(folder), {'container': {}, 'volume': {}, 'network': {}}
-        self.children, self.calls, self.starts, self.die_at, self.after, self.mute = {}, [], [], None, False, False
+        self.children, self.calls, self.starts, self.die_at, self.after, self.mute, self.said = {}, [], [], None, False, False, set()
         self.opt = self.folder / 'opt'
         shutil.copytree(INSIDE, self.opt)
         shutil.copyfile(Path(__file__).with_name('fake.py'), self.opt / 'fake.py')
@@ -41,6 +42,21 @@ class Pretend:
         if out is None and check:
             raise Unclear(' '.join(args[:2]))
         return out if out is None or len(out) <= limit else (_ for _ in ()).throw(Unclear('too much'))
+
+    def lines(self, args, seconds):
+        assert args[0] == 'events'
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            for name, child in list(self.children.items()):
+                if child.poll() is not None and name not in self.said:
+                    self.said.add(name)
+                    yield name.encode()
+            time.sleep(.02)
+
+    def save(self, args, path, limit, seconds):
+        out = self(args, limit=limit)
+        Path(path).write_bytes(out)
+        return True
 
     def close(self):
         for child in self.children.values():

@@ -159,6 +159,73 @@ class Sessions(Case):
         self.assertEqual(w.extra, [])
 
 
+class Speed(Case):
+    READY = {'lock': 'lock', 'folder': 'packages'}
+    INSTALL = 'mkdir -p packages/one && cp lock packages/one/from'
+
+    def lock(self, text, on='main'):
+        """-> a commit with this lock file"""
+        work = self.world.root / 'source/atlas-work'
+        git(work, 'checkout', '-q', on)
+        (work / 'lock').write_text(text); git(work, 'add', '-A'); git(work, 'commit', '-qm', 'lock ' + text)
+        commit = git(work, 'rev-parse', 'HEAD')
+        git(self.world.root / 'source/atlas.git', 'fetch', '-q', str(work), f'{commit}:refs/heads/x{commit}')
+        return commit
+
+    def test_a_session_that_ends_wakes_the_runner_at_once(self):
+        w = self.world
+        w.start('f1', ['1', 'commit'])
+        w.step(); began = time.monotonic()
+        self.assertTrue(w.runner.wait(20))
+        self.assertLess(time.monotonic() - began, 8)
+        w.step()
+        self.assertIn('done', w.sessions['f1'])
+        w.finish('f1')
+        w.start('f2', ['commit']); w.step(); time.sleep(3)             # it ended while nobody listened
+        began = time.monotonic()
+        self.assertTrue(w.runner.wait(20))
+        self.assertLess(time.monotonic() - began, 2)
+        w.finish('f2'); w.step(); began = time.monotonic()
+        self.assertFalse(w.runner.wait(1))
+        self.assertLess(time.monotonic() - began, 3)
+
+    def make_ready(self, fence, tip, **more):
+        self.world.start(fence, task='ready', tip=tip, work=None, settings={'program': None}, test=self.INSTALL, ready=self.READY, **more)
+        self.world.finish(fence)
+
+    def check(self, fence, head, tip, test='cat packages/one/from'):
+        """The tests of a job. They spoil the packages, which must change nothing for the next one."""
+        w = self.world
+        w.start(fence, task='check', about='test', head=head, tip=tip, settings={'program': None}, test=f'{test}; x=$?; echo spoiled > packages/one/from; exit $x', ready=self.READY)
+        done = w.finish(fence)['result']
+        return done['result'], w.outcome(fence)['ready'], w.outcome(fence)['said']
+
+    def test_ready_packages_are_a_copy_and_only_for_the_same_lock_file(self):
+        w = self.world
+        main, job = self.lock('A'), w.commits[1]
+        self.assertEqual(self.check('before', job, main)[:2], ('failed', False))
+        self.make_ready('r1', main)
+        self.assertEqual(self.check('one', job, main), ('passed', True, 'A'))
+        self.assertEqual(self.check('two', job, main), ('passed', True, 'A'))
+        other = self.lock('B', main)                                   # a job that changes the lock file
+        self.assertEqual(self.check('three', other, main, test=self.INSTALL)[:2], ('passed', False))
+        self.assertEqual(self.check('four', job, main), ('passed', True, 'A'))
+        self.assertEqual(len(list((w.root / 'runner/packages').rglob('*.tar'))), 1)
+        if not LIVE:
+            w.image = 'sha256:' + 'b' * 64                             # another image: other packages
+            self.assertFalse(self.check('five', job, main)[1])
+
+    def test_nothing_but_the_main_branch_makes_ready_packages(self):
+        w = self.world
+        main = self.lock('A'); job = self.lock('B', main)
+        self.make_ready('r1', main, head=job)
+        self.assertIn('main branch alone', w.sessions['r1']['done']['result']['failed'])
+        w.start('r2', ['commit'], task='ready', tip=main, work=None, ready=self.READY); w.finish('r2')
+        w.start('r3', task='ready', tip=main, work=None, settings={'program': None}, test='true', ready={'lock': '../lock', 'folder': 'packages'}); w.finish('r3')
+        w.start('r4', task='ready', tip=main, work=None, settings={'program': None}, test='false', ready=self.READY); w.finish('r4')
+        self.assertEqual(list((w.root / 'runner/packages').rglob('*.tar')), [])
+
+
 class Secrets(Case):
     def test_a_login_in_the_work_the_answer_or_the_conversation_goes_nowhere(self):
         w = self.world

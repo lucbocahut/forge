@@ -11,6 +11,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import shutil
 import time
 
@@ -75,8 +76,9 @@ class Runner:
         self.root, self.machine, self.place, self.source = Path(root), machine, place, source
         self.prepare, self.login, self.clock = prepare, login, clock
         self.boot = boot or (lambda: Path('/proc/sys/kernel/random/boot_id').read_text().strip())
-        self.sessions = self.root / 'sessions'
-        self.sessions.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.sessions, self.packages, self.looked = self.root / 'sessions', self.root / 'packages', clock()
+        for folder in (self.sessions, self.packages):
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     @contextmanager
     def alone(self):
@@ -87,6 +89,10 @@ class Runner:
         finally:
             os.close(lock)
 
+    def wait(self, seconds=10):
+        """Until a container ended, also one that ended during the last step. The time is only for when that is missed."""
+        return self.place.ended(self.looked, seconds)
+
     def folder(self, fence):
         return self.sessions / hashlib.sha256(fence.encode()).hexdigest()[:32]
 
@@ -96,6 +102,7 @@ class Runner:
     def step(self, commands, report):
         """One pass. `report(fact)` hands a fact to the engine; when it returns, the fact was heard."""
         with self.alone():
+            self.looked = self.clock()
             there, sure = self.place.look(), True
             mine = [c for c in commands if c.get('machine') == self.machine]
             stops = {c['fence'] for c in mine if c['do'] == 'stop'}
@@ -135,6 +142,7 @@ class Runner:
         try:
             self.go_on(c, settings, task, folder)
             if settings['code'] != 'none':
+                self.packages_for(c, settings, task, given.get('ready'), folder)
                 self.source.pack(c['project'], [x for x in (base, c.get('tip')) if x], folder / 'source.bundle')
         except Unusable as error:
             problem = str(error)
@@ -143,12 +151,45 @@ class Runner:
         for f in folder.iterdir():
             f.chmod(0o444)
         folder.chmod(0o755)                                    # read by the container's own user
-        write(new / 'session.json', {'command': c, 'settings': settings, 'task': {k: task[k] for k in ('base', 'deadline')},
+        write(new / 'session.json', {'command': c, 'settings': settings, 'task': {k: task.get(k) for k in ('base', 'deadline', 'ready')},
                                      'given': hashlib.sha256(raw).hexdigest()})
         if problem:
             write(new / 'outcome', {'status': 'failed', 'why': 'Its code could not be prepared: ' + problem})
         os.rename(new, self.folder(c['fence']))
         settle(self.sessions)
+
+    def packages_for(self, c, settings, task, ready, folder):
+        """Installed packages of this project, for this image and for the lock file on the main branch. Only a session with the task
+        'ready' makes them: it gets the main branch alone, never a job's code. A job with another lock file installs for itself."""
+        if not ready:
+            return
+        if any(not re.fullmatch(r'(?!\.)[A-Za-z0-9._-]+(/(?!\.)[A-Za-z0-9._-]+)*', ready[k]) for k in ('lock', 'folder')):
+            raise Unusable('the place of its packages')
+        number = self.source.number(c['project'], c['tip'], ready['lock'])
+        if c['task'] == 'ready' and (c.get('head') or settings.get('program') or settings['code'] != 'read' or not number):
+            raise Unusable('packages are made from the main branch alone')
+        name = hashlib.sha256(json.dumps([c['project'], number, settings['image'], ready['lock'], ready['folder']]).encode()).hexdigest()[:32]
+        place = self.packages / hashlib.sha256(c['project'].encode()).hexdigest()[:16]
+        if number:
+            task['ready'] = {'lock': ready['lock'], 'folder': ready['folder'], 'number': number, 'file': f'{place.name}/{name}.tar'}
+            if c['task'] != 'ready' and (self.packages / task['ready']['file']).exists():
+                os.link(self.packages / task['ready']['file'], folder / 'ready.tar')
+
+    def keep_packages(self, s):
+        """Two for each project: the newest, and the one that sessions begun before it may still ask for."""
+        target = self.packages / s.task['ready']['file']
+        target.parent.mkdir(mode=0o700, exist_ok=True)
+        new = target.with_suffix('.new')
+        new.unlink(missing_ok=True)
+        if not self.place.ready(s.fence, s.task['ready']['folder'], new):
+            new.unlink(missing_ok=True)
+            return False
+        new.chmod(0o444)
+        os.rename(new, target)
+        settle(target.parent)
+        for old in sorted(target.parent.glob('*.tar'), key=lambda p: p.stat().st_mtime)[:-2]:
+            old.unlink()
+        return True
 
     def go_on(self, c, settings, task, folder):
         """What an earlier session left here saves time, and nothing depends on it: without it the work starts from the commit."""
@@ -241,6 +282,8 @@ class Runner:
                 self.source.accept(s.command['project'], kept / 'changes', s.fence, out.get('head'), s.task['base'], secrets)
             except Unusable as error:
                 out.update(status='failed', why=str(error))
+        elif out['status'] == 'ok' and s.command['task'] == 'ready' and not self.keep_packages(s):
+            out.update(status='failed', why='Its packages could not be kept.')
         s.mark('outcome', {**out, 'ended': self.clock()})
 
     def tell(self, s, report):
