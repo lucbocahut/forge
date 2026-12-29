@@ -1,6 +1,6 @@
 """Where a session runs: a package goes in, a package comes out, and nothing else crosses.
 
-`look`, `put`, `hand`, `start`, `beat`, `ask`, `take` and `remove` are all the runner knows about it. Here it is a locked room in
+`look`, `put`, `hand`, `start`, `beat`, `ask`, `ended`, `take`, `ready` and `remove` are all the runner knows about it. Here it is a locked room in
 the container program of this machine: its own network without a way out, a bounded work folder, two small helpers, and the agent's container.
 
 Every name follows from the session's fence, so a second start finds what the first one made. Whatever is found is compared
@@ -16,7 +16,7 @@ import time
 from .docker import Unclear
 
 MB = 1024**2
-MAX_REPORT, MAX_CHANGES, MAX_TALK = 256 * 1024, 16 * MB, 64 * MB
+MAX_REPORT, MAX_CHANGES, MAX_TALK, MAX_READY = 256 * 1024, 16 * MB, 64 * MB, 4096 * MB
 KEEPER_MB, GATEWAY_MB = 48, 208                    # the helpers' share of the memory a session gets
 PYTHON = '/usr/local/bin/python3'
 ISOLATED = 'com.docker.network.bridge.gateway_mode_ipv4'
@@ -138,7 +138,7 @@ class Boundary:
         return value
 
     def helper(self, name, *, networks, **spec):
-        value = self.container(name, networks=networks, processor=.25, user=self.user, **spec)
+        value = self.container(name, networks=networks, processor=1, user=self.user, **spec)
         for network in networks[1:]:
             if network not in value['NetworkSettings']['Networks']:
                 self.docker(['network', 'connect', network, name])
@@ -180,12 +180,6 @@ class Boundary:
             self.helper(base + '-gateway', networks=[net, self.uplink], labels=labels, image=image, command=command, memory_mb=GATEWAY_MB, processes=64,
                         mounts=[('bind', str(self.packages), '/packages', False)] if packages and self.packages else [],
                         aliases=['forge-egress', *(['forge-registry'] if packages else [])])
-            for _ in range(50):
-                if b'ready' in self.docker(['logs', '--tail', '1', base + '-gateway']):
-                    break
-                time.sleep(.1)
-            else:
-                raise Unclear('the gateway does not answer')
         extra = ['--dns', '127.0.0.1', '--tmpfs', '/tmp:rw,nosuid,nodev,size=256m', '--workdir', '/work', '--env', 'HOME=/work/home']
         if self.apparmor:
             extra += ['--security-opt', 'apparmor=' + self.apparmor, '--security-opt', 'systempaths=unconfined']
@@ -198,6 +192,13 @@ class Boundary:
                               processes=limits['processes'], processor=limits['processor'], extra=extra)
         if made['State']['Status'] != 'created':
             raise Unclear('it was started before')
+        if program or packages:                                # it starts while the rest is made
+            for _ in range(50):
+                if b'ready' in self.docker(['logs', '--tail', '1', base + '-gateway']):
+                    break
+                time.sleep(.1)
+            else:
+                raise Unclear('the gateway does not answer')
 
     @staticmethod
     def environment(settings):
@@ -241,6 +242,19 @@ class Boundary:
             if isinstance(value, dict) and 'alive' in value:
                 last = {k: v for k, v in value.items() if type(v) in (int, float)}
         return last
+
+    def ended(self, since, seconds):
+        """Waits until an agent's container ends, or ended since then. False when none did in this time."""
+        lines = self.docker.lines(['events', '--since', f'{since:.6f}', '--filter', 'event=die', '--filter', f'label=forge.box={self.name}',
+                                   '--format', '{{.Actor.Attributes.name}}'], seconds)
+        try:
+            return any(line.endswith(b'-agent') for line in lines)
+        finally:
+            lines.close()
+
+    def ready(self, fence, folder, target):
+        """The installed packages of a session, as one file that nobody here unpacks."""
+        return self.docker.save(['cp', f'{self.agent(fence)}:/work/repository/{folder}', '-'], target, MAX_READY, 600)
 
     def take(self, fence, changes):
         """The package out, unread: {'code', 'memory', 'report', 'changes', 'conversation'}. What is missing or too big is None."""

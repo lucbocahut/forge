@@ -50,3 +50,44 @@ class Docker:
                 raise Unclear('docker ' + ' '.join(args[:2] if args[0] in ('network', 'volume', 'container') else args[:1]) + ' did not work')
             return None
         return bytes(out)
+
+    def child(self, args):
+        return subprocess.Popen([self.program, '--host', 'unix://' + self.socket, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, env={k: os.environ[k] for k in ('PATH', 'HOME') if k in os.environ}, close_fds=True)
+
+    def lines(self, args, seconds):
+        """Each line as it comes, until the time is over."""
+        child, end, rest = self.child(args), time.monotonic() + seconds, b''
+        try:
+            with selectors.DefaultSelector() as wait:
+                wait.register(child.stdout, selectors.EVENT_READ)
+                while wait.select(max(0, end - time.monotonic())):
+                    block = os.read(child.stdout.fileno(), 65536)
+                    if not block:
+                        return
+                    *whole, rest = (rest + block).split(b'\n')
+                    yield from whole
+                    rest = rest[-4096:]
+        finally:
+            child.kill(); child.wait(); child.stdout.close()
+
+    def save(self, args, path, limit, seconds):
+        """What it prints, into a new file. True when it was complete and not too big."""
+        child, end, size = self.child(args), time.monotonic() + seconds, 0
+        try:
+            with open(path, 'xb') as target, selectors.DefaultSelector() as wait:
+                wait.register(child.stdout, selectors.EVENT_READ)
+                while wait.select(max(0, end - time.monotonic())):
+                    block = os.read(child.stdout.fileno(), 1024**2)
+                    if not block:
+                        target.flush(); os.fsync(target.fileno())
+                        return child.wait(10) == 0 and size > 0
+                    size += len(block)
+                    if size > limit:
+                        return False
+                    target.write(block)
+            return False
+        except subprocess.TimeoutExpired:
+            return False
+        finally:
+            child.kill(); child.wait(); child.stdout.close()

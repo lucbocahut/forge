@@ -3,9 +3,11 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 from tempfile import mkdtemp
 import time
 import unittest
+from unittest.mock import patch
 
 from forge.box.docker import Docker, Unclear
 from forge.box.package import read, scrub
@@ -16,6 +18,14 @@ from tests.box.pretend import Killed, Pretend
 from tests.box.world import KEY, World, git, project
 
 LIVE = os.environ.get('FORGE_BOX_LIVE')
+
+
+def running(world):
+    """The agents' own programs, as this machine sees them, in or out of a container."""
+    if not LIVE:
+        return world.docker.alive()
+    found = subprocess.run(['pgrep', '-f', 'python.* /opt/forge/(fake|job).py'], capture_output=True, text=True).stdout.split()
+    return [int(p) for p in found]
 
 
 class Case(unittest.TestCase):
@@ -51,7 +61,7 @@ class Sessions(Case):
         self.assertEqual(git(w.root / 'source/atlas.git', 'show', head + ':new.txt'), 'done')
         self.assertEqual(git(w.root / 'source/atlas.git', 'rev-parse', head + '^'), w.commits[1])
         self.assertEqual(w.place.look(), {})
-        self.assertGreater(done['used']['disk'], 0)
+        self.assertGreater(done['measured']['disk'], 0)
         self.assertNotIn(KEY.encode(), w.on_disk())
 
     def test_an_inspector_gives_a_verdict_and_can_hand_in_no_code(self):
@@ -130,6 +140,14 @@ class Sessions(Case):
         self.assertIn('head', w.finish('f1')['result'])
         self.assertLess(len(w.on_disk()), 200_000)
 
+    def test_nothing_of_a_session_runs_once_it_is_gone(self):
+        w = self.world
+        w.start('f1', ['freeze job']); w.start('f2', ['forge report'], task='check', about='code', head=w.commits[0]); w.start('f3', ['ignore stop', 'hang'])
+        w.until(lambda: len(running(w)) >= 3)
+        w.stop('f1'); w.stop('f3')
+        w.finish('f1', 'f2', 'f3', seconds=90)
+        self.assertEqual(running(w), [])
+
     def test_paused_work_keeps_disk_only_and_goes_on(self):
         w = self.world
         w.start('f1', ['commit', 'draft', 'hang'], say='the word is brindlewock')
@@ -166,7 +184,7 @@ class Sessions(Case):
     def test_only_finished_work_is_cleaned(self):
         w = self.world
         w.start('f1', ['commit'], work=1); w.start('f2', ['hang'], work=2)
-        w.finish('f1')
+        w.finish('f1'); w.runner.published('f1')
         w.extra = [{'do': 'clean', 'key': 'c1', 'machine': 'server', 'works': [1]}, {'do': 'clean', 'key': 'c2', 'machine': 'server', 'works': [2]}]
         w.step()
         self.assertFalse(w.runner.folder('f1').exists())
@@ -174,6 +192,101 @@ class Sessions(Case):
         self.assertEqual([c['key'] for c in w.extra], ['c2'])
         w.stop('f2'); w.finish('f2'); w.step()
         self.assertEqual(w.extra, [])
+
+
+    def test_a_result_is_kept_until_it_is_on_github(self):
+        w = self.world
+        w.start('f1', ['commit'], work=1); w.start('f2', ['crash'], work=1)
+        w.finish('f1', 'f2')
+        file = w.runner.folder('f1') / 'kept/changes'
+        saved = file.read_bytes()
+        w.extra = [{'do': 'clean', 'key': 'c1', 'machine': 'server', 'works': [1]}]
+        w.step()
+        self.assertEqual(w.extra, [])                                  # the engine can go on cleaning
+        self.assertFalse(w.runner.folder('f2').exists())               # there is no result in it to wait for
+        for _ in range(3):
+            w.new_runner(); w.step()                                   # a crash and a new start change nothing
+            self.assertEqual(file.read_bytes(), saved)
+        w.runner.published('f1'); w.new_runner(); w.step()
+        self.assertFalse(w.runner.folder('f1').exists())
+        w.runner.published('f1'); w.step()                             # heard twice: nothing happens
+        self.assertEqual(w.runner.all(), [])
+
+    def test_killed_while_deleting_it_goes_on(self):
+        w = self.world
+        w.start('f1', ['commit'], work=1); w.finish('f1'); w.runner.published('f1')
+        w.extra = [{'do': 'clean', 'key': 'c1', 'machine': 'server', 'works': [1]}]
+        with patch('forge.box.runner.shutil.rmtree', side_effect=OSError('killed')), self.assertRaises(OSError):
+            w.step()
+        w.new_runner(); w.step()
+        self.assertEqual((w.extra, list(w.runner.sessions.iterdir())), ([], []))
+
+
+class Speed(Case):
+    READY = {'lock': 'lock', 'folder': 'packages'}
+    INSTALL = 'mkdir -p packages/one && cp lock packages/one/from'
+
+    def lock(self, text, on='main'):
+        """-> a commit with this lock file"""
+        work = self.world.root / 'source/atlas-work'
+        git(work, 'checkout', '-q', on)
+        (work / 'lock').write_text(text); git(work, 'add', '-A'); git(work, 'commit', '-qm', 'lock ' + text)
+        commit = git(work, 'rev-parse', 'HEAD')
+        git(self.world.root / 'source/atlas.git', 'fetch', '-q', str(work), f'{commit}:refs/heads/x{commit}')
+        return commit
+
+    def test_a_session_that_ends_wakes_the_runner_at_once(self):
+        w = self.world
+        w.start('f1', ['1', 'commit'])
+        w.step(); began = time.monotonic()
+        self.assertTrue(w.runner.wait(20))
+        self.assertLess(time.monotonic() - began, 8)
+        w.step()
+        self.assertIn('done', w.sessions['f1'])
+        w.finish('f1')
+        w.start('f2', ['commit']); w.step(); time.sleep(3)             # it ended while nobody listened
+        began = time.monotonic()
+        self.assertTrue(w.runner.wait(20))
+        self.assertLess(time.monotonic() - began, 2)
+        w.finish('f2'); w.step(); began = time.monotonic()
+        self.assertFalse(w.runner.wait(1))
+        self.assertLess(time.monotonic() - began, 3)
+
+    def make_ready(self, fence, tip, **more):
+        self.world.start(fence, task='ready', tip=tip, work=None, settings={'program': None}, test=self.INSTALL, ready=self.READY, **more)
+        self.world.finish(fence)
+
+    def check(self, fence, head, tip, test='cat packages/one/from'):
+        """The tests of a job. They spoil the packages, which must change nothing for the next one."""
+        w = self.world
+        w.start(fence, task='check', about='test', head=head, tip=tip, settings={'program': None}, test=f'{test}; x=$?; echo spoiled > packages/one/from; exit $x', ready=self.READY)
+        done = w.finish(fence)['result']
+        return done['result'], w.outcome(fence)['ready'], w.outcome(fence)['said']
+
+    def test_ready_packages_are_a_copy_and_only_for_the_same_lock_file(self):
+        w = self.world
+        main, job = self.lock('A'), w.commits[1]
+        self.assertEqual(self.check('before', job, main)[:2], ('failed', False))
+        self.make_ready('r1', main)
+        self.assertEqual(self.check('one', job, main), ('passed', True, 'A'))
+        self.assertEqual(self.check('two', job, main), ('passed', True, 'A'))
+        other = self.lock('B', main)                                   # a job that changes the lock file
+        self.assertEqual(self.check('three', other, main, test=self.INSTALL)[:2], ('passed', False))
+        self.assertEqual(self.check('four', job, main), ('passed', True, 'A'))
+        self.assertEqual(len(list((w.root / 'runner/packages').rglob('*.tar'))), 1)
+        if not LIVE:
+            w.image = 'sha256:' + 'b' * 64                             # another image: other packages
+            self.assertFalse(self.check('five', job, main)[1])
+
+    def test_nothing_but_the_main_branch_makes_ready_packages(self):
+        w = self.world
+        main = self.lock('A'); job = self.lock('B', main)
+        self.make_ready('r1', main, head=job)
+        self.assertIn('main branch alone', w.sessions['r1']['done']['result']['failed'])
+        w.start('r2', ['commit'], task='ready', tip=main, work=None, ready=self.READY); w.finish('r2')
+        w.start('r3', task='ready', tip=main, work=None, settings={'program': None}, test='true', ready={'lock': '../lock', 'folder': 'packages'}); w.finish('r3')
+        w.start('r4', task='ready', tip=main, work=None, settings={'program': None}, test='false', ready=self.READY); w.finish('r4')
+        self.assertEqual(list((w.root / 'runner/packages').rglob('*.tar')), [])
 
 
 class Secrets(Case):
@@ -201,6 +314,13 @@ class Packages(Case):
         for wrong in ({'code': 137}, {'memory': True}, {'report': None}, {'report': b'[]'}, {'report': b'{"status": "ok", "fence": "f0"}'}, {'report': b'\xff'}):
             self.assertEqual(read('f1', {**got, **wrong}, [])['status'], 'failed', wrong)
 
+    def test_only_sensible_numbers_of_tokens_are_passed_on(self):
+        for tokens, right in (({'in': 5, 'cached': 2, 'out': 1}, True), ({'in': -5, 'cached': 2, 'out': 1}, False), ({'in': '5', 'cached': 2, 'out': 1}, False),
+                              ({'in': 5}, False), ({'in': 10**40, 'cached': 2, 'out': 1}, False), ([], False)):
+            report = json.dumps({'status': 'ok', 'fence': 'f1', 'tokens': tokens}).encode()
+            got = read('f1', {'code': 0, 'memory': False, 'report': report, 'conversation': None, 'changes': None}, [])
+            self.assertEqual((got['status'], got['tokens']), ('ok', tokens if right else None))
+
     def test_a_forged_report_is_no_pass(self):
         w = self.world
         w.start('f1', ['forge report'], task='check', about='code', head=w.commits[0])
@@ -221,7 +341,7 @@ class Packages(Case):
         source = Source(self.root / 'before')
         w.start('f1', ['commit']); head = w.finish('f1')['result']['head']
         bundle = w.runner.folder('f1') / 'kept/changes'
-        for change in ((head, w.commits[0][:-1] + 'f'), (w.commits[0], w.commits[1]), (None, w.commits[1]), ('x', w.commits[1])):
+        for change in ((head, w.commits[0][:-1] + ('e' if w.commits[0][-1] == 'f' else 'f')), (w.commits[0], w.commits[1]), (None, w.commits[1]), ('x', w.commits[1])):
             with self.assertRaises(Unusable):
                 source.accept('atlas', bundle, 'f9', *change, [])
         bundle.write_bytes(bundle.read_bytes()[:-30])

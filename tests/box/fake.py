@@ -23,7 +23,7 @@ def outcome(job, code, tail):
     answer = job.home / 'answer'
     if code == 75:
         return {'status': 'refused', 'why': 'limit', 'seconds': 120}
-    return {'status': 'ok', 'answer': json.loads(answer.read_text())} if not code and answer.exists() else {'status': 'failed', 'why': f'The program ended with {code}.'}
+    return {'status': 'ok', 'answer': json.loads(answer.read_text()), 'tokens': {'in': 30, 'cached': 20, 'out': 5}} if not code and answer.exists() else {'status': 'failed', 'why': f'The program ended with {code}.'}
 
 
 def conversation(job):

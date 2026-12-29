@@ -63,7 +63,10 @@ class ProgramTests(unittest.TestCase):
     def test_how_it_ended(self):
         claude, codex = (runpy.run_path(str(INSIDE / f))['outcome'] for f in ('claude.py', 'codex.py'))
         job, line = self.job('x'), lambda **v: (json.dumps({'type': 'result', **v}) + '\n').encode()
-        self.assertEqual(claude(job, 0, b'noise\n' + line(structured_output={'outcome': 'done'})), {'status': 'ok', 'answer': {'outcome': 'done'}})
+        self.assertEqual(claude(job, 0, b'noise\n' + line(structured_output={'outcome': 'done'}, usage={'input_tokens': 20, 'cache_creation_input_tokens': 279, 'cache_read_input_tokens': 9938, 'output_tokens': 197})),
+                         {'status': 'ok', 'answer': {'outcome': 'done'}, 'tokens': {'in': 10237, 'cached': 9938, 'out': 197}})
+        self.assertEqual(codex(job, 1, b'{"type":"turn.completed","usage":{"input_tokens":23099,"cached_input_tokens":19905,"output_tokens":24}}')['tokens'], {'in': 23099, 'cached': 19905, 'out': 24})
+        self.assertIsNone(claude(job, 1, b'')['tokens'])
         for status, why in ((401, 'signed out'), (429, 'limit'), (529, 'busy')):
             self.assertEqual(claude(job, 1, line(is_error=True, api_error_status=status))['why'], why)
         self.assertEqual(claude(job, 0, b'I am done, all passed')['status'], 'failed')

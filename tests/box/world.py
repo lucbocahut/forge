@@ -51,7 +51,7 @@ class World:
         settings = {'image': self.image, 'program': 'fake', 'model': 'small', 'network': 'none', 'code': 'write' if c['task'] == 'build' else 'read', **self.settings.get(c['fence'], {})}
         settings['limits'] = {**limits, **settings.get('limits', {})}
         facts = self.facts.get(c['fence'], {})
-        return {'settings': settings, 'instructions': 'Do it.', 'schema': {}, 'facts': facts, 'test': facts.get('test')}
+        return {'settings': settings, 'instructions': 'Do it.', 'schema': {}, 'facts': facts, 'test': facts.get('test'), 'ready': facts.get('ready')}
 
     # ---- the engine's side
 

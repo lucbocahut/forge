@@ -3,11 +3,13 @@
 It belongs to the image and imports nothing from the repository. What it prints is only signs of life. The outcome is a
 file in /work/home, which the model program's own sandbox hides from every command the model runs.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
 import runpy
 import selectors
+import shutil
 import signal
 import subprocess
 import sys
@@ -65,6 +67,21 @@ class Job:
             if done.returncode:
                 self.git('merge', '--abort', check=False)
                 return 'conflict'
+
+    def unpack(self):
+        """Ready packages, when this code asks for exactly these. The copy is this session's own; what it does to it stays here."""
+        ready, pack = self.task.get('ready'), self.given / 'ready.tar'
+        if not ready or not pack.exists():
+            return False
+        lock, folder = self.repository / ready['lock'], self.repository / ready['folder']
+        if not lock.is_file() or lock.is_symlink() or hashlib.sha256(lock.read_bytes()).hexdigest() != ready['number'] or folder.exists() or folder.is_symlink():
+            return False
+        if subprocess.run(['tar', '-xf', str(pack), '-C', str(folder.parent)], env=self.env, capture_output=True).returncode:
+            shutil.rmtree(folder, ignore_errors=True)
+            return False
+        with open(self.repository / '.git/info/exclude', 'a') as stream:
+            stream.write('/' + ready['folder'] + '\n')
+        return True
 
     def save_work(self):
         """The commits, and what was not committed yet, in one file. The host decides what becomes of it."""
@@ -161,11 +178,12 @@ class Job:
         (self.home / 'reserve').write_bytes(b'\0' * RESERVE)    # so that a full disk can still say so
         if self.checkout() == 'conflict':
             return {'status': 'conflict'}
+        unpacked = self.unpack()
         if not self.task.get('program'):
             code, tail = self.run(['bash', '-c', self.task['test']])
             if code in ('late', 'stopped'):
                 return {'status': code}
-            return {'status': 'red' if code else 'ok', 'said': tail[-8000:].decode(errors='replace')}
+            return {'status': 'red' if code else 'ok', 'ready': unpacked, 'said': tail[-8000:].decode(errors='replace')}
         program = runpy.run_path(str(HERE / (self.task['program'] + '.py')))
         kept = program['restore'](self, self.given / 'conversation') if self.task.get('conversation') else None
         argv, text, env, cwd = program['command'](self, secret, kept)
@@ -175,7 +193,7 @@ class Job:
             out['conversation'] = program['conversation'](self)
         except OSError:                                        # no room for it: that costs the conversation, not the report
             out['conversation'] = None
-        out['continued'] = bool(kept)
+        out.update(continued=bool(kept), ready=unpacked)
         return out
 
     def finish(self, out):
