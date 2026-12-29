@@ -1,0 +1,12 @@
+# Packages come through Forge's own gateway, which only reads. Their fingerprints in Cargo.lock stay the ones of crates.io.
+[source.crates-io]
+replace-with = "forge"
+
+[source.forge]
+registry = "sparse+http://forge-registry:8081/index.crates.io/"
+
+[http]
+multiplexing = false
+
+[net]
+retry = 10

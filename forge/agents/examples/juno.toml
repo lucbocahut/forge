@@ -2,5 +2,5 @@
 name = "juno"
 kind = "builder"
 model = "claude"
-needs = ["web", "database", "browser"]
+needs = ["web", "database", "browser", "rust"]
 memory = 12

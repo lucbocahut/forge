@@ -16,11 +16,13 @@ import socketserver
 import ssl
 import threading
 import time
+from pathlib import Path
 from urllib.parse import urlsplit
 
 PROVIDERS = {'codex': ('api.openai.com','auth.openai.com','chatgpt.com','*.chatgpt.com'),
     'claude': ('api.anthropic.com','platform.claude.com','claude.ai')}
 REGISTRIES = frozenset({'registry.npmjs.org','registry.yarnpkg.com','pypi.org','files.pythonhosted.org'})
+MORE = {'rust': frozenset({'index.crates.io','static.crates.io'})}
 MAX_HEADERS = 16384
 MAX_METADATA = 8*1024**2
 MAX_DOWNLOAD = 128*1024**2
@@ -55,6 +57,11 @@ def connect_public(host):
         return peer
     except BaseException:
         peer.close();raise
+
+
+def registries(folder=Path('/opt/forge/sources')):
+    """The package hosts of this session. Its image names the sources beyond the usual ones; only this file says which hosts those are."""
+    return REGISTRIES.union(*(hosts for name,hosts in MORE.items() if (folder/name).is_file()))
 
 
 def registry_target(target):
@@ -285,6 +292,7 @@ class Handler(socketserver.StreamRequestHandler):
             upstream.request(method,target,headers={'Accept':headers.get('accept','*/*'),'Accept-Encoding':'identity','User-Agent':'Forge-readonly-registry/1'})
             response=upstream.getresponse()
             content_type=response.getheader('Content-Type','application/octet-stream')
+            if (host,path)==('index.crates.io','/config.json'):content_type='application/json'  # It names where the packages are.
             if '\r' in content_type or '\n' in content_type:raise ValueError('invalid content type')
             selected=[('Content-Type',content_type)]
             if response.getheader('Location'):
@@ -346,6 +354,7 @@ if __name__=='__main__':
     # a worker that may not use packages needs it off, not only unmounted.
     parser.add_argument('--no-registry', action='store_true')
     args = parser.parse_args()
+    REGISTRIES = registries()
     with ExitStack() as stack:
         provider_server = stack.enter_context(Server(('0.0.0.0',3128),'provider',PROVIDERS.get(args.provider, ())))
         provider_server.provider_socket = args.provider_socket
