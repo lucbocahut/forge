@@ -15,7 +15,7 @@ import uuid
 
 from ..store.canonical import _json, manifest_hash
 from ..store.db import StoreError
-from . import setup_issue
+from . import projects, setup_issue
 from . import types as t
 from .people import is_person
 
@@ -71,15 +71,20 @@ def standing(work, checks):
         if found[name].verdict != 'pending':
             found[name] = max((c for c in same if c.name == name and c.verdict != 'pending'), key=lambda c: c.source[:1])
     review = found.get('review')
-    if work.github_tests == 0 and review and review.verdict == 'pass' and not review.own_tests:
+    if asks_own_tests(work) and review and review.verdict == 'pass' and not review.own_tests:
         found['review'] = replace(review, verdict='pending')
     return found
+
+
+def asks_own_tests(work):
+    """Whether the reviewer must say how the project's own tests went: neither GitHub nor a Mac runs them. Pure."""
+    return work.github_tests == 0 and 'mac' not in work.required
 
 
 def silent_on_tests(work, run):
     """A review that passed without a word on the project's own tests, where GitHub runs none. Pure.
     Such a one started while GitHub's tests were still required, so nobody asked it."""
-    return bool(work.github_tests == 0 and run.returns == 'verdict' and run.ending == 'done' and run.result
+    return bool(asks_own_tests(work) and run.returns == 'verdict' and run.ending == 'done' and run.result
                 and run.result.verdict == 'pass' and not run.result.own_tests)
 
 
@@ -87,6 +92,8 @@ def tests_note(work, checks):
     """What stands in the place of the tests where GitHub runs none, or None. Pure, and never a worker's own words."""
     if work.github_tests != 0:
         return None
+    if not asks_own_tests(work):
+        return 'The Mac build runs the tests'
     review = standing(work, checks).get('review')
     said = review and review.own_tests
     return {None: 'No tests on GitHub; the reviewer runs them', 'none': 'This project has no tests'}.get(
@@ -280,7 +287,9 @@ def propose(db, *, repository_id, issues, goal, done_when, risk, needs, base_bra
     Replaces planned Works that nobody approved and that hold one of the issues.
     With `work_id` it fills that unapproved Work anew, also one whose approval lapsed.
     Refuses `issue_taken` when an issue is in any other unfinished Work.
+    In a project with a Mac of its own, every Work needs a Mac build.
     """
+    needs = {*needs, *(('mac',) if projects.mac_runner(db, repository_id) else ())}
     issues, done_when, needs = sorted(map(tuple, issues)), list(done_when), sorted(set(needs))
     numbers = [issue[0] for issue in issues]
     _require(numbers and len(set(numbers)) == len(numbers) and risk in t.RISKS
