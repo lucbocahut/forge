@@ -12,8 +12,6 @@ import sys
 FORBIDDEN_DIRS = {'state', 'logs', 'local', 'backups', 'credentials', 'archives', 'setup', '.claude', '.codex', 'node_modules', '__pycache__'}
 FORBIDDEN_NAMES = {'runtime.json', 'host-runtime.json', 'factory.json', 'github-credentials.env', '.env', 'config.env'}
 FORBIDDEN_SUFFIXES = {'.pem', '.key', '.sqlite', '.sqlite3', '.db', '.pyc', '.tar', '.gz', '.zip'}
-# Synthetic JSON served by the UI's mock API; file names mirror endpoint paths, never live state.
-SYNTHETIC_FIXTURES = PurePosixPath('ui/tests/e2e/fixtures')
 # Private host details. Documented placeholders stay allowed: the `forge` service
 # account, `example` tailnet names and the `you` macOS account.
 PRIVATE_PATTERNS = (
@@ -27,8 +25,6 @@ def path_findings(names):
     findings = []
     for name in names:
         path = PurePosixPath(name)
-        if path.suffix == '.json' and path.parts[:len(SYNTHETIC_FIXTURES.parts)] == SYNTHETIC_FIXTURES.parts:
-            continue
         example = path.name.endswith('.example')
         if (set(path.parts[:-1]) & FORBIDDEN_DIRS or path.name in FORBIDDEN_NAMES
                 or path.suffix in FORBIDDEN_SUFFIXES or path.suffix == '.repo'
