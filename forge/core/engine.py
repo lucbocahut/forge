@@ -25,6 +25,7 @@ LOG = logging.getLogger(__name__)
 TESTS_WORKFLOW = '.github/workflows/ci.yml'
 SEEN_AGAIN = ('tests-', 'mac-', 'pull:', 'merge:', 'wait:')  # Problems the next look at GitHub can end.
 # What a new version of Forge does not end: a merge by another program, a worker's own question, and a leak.
+PROVIDER_RETRY = 3600  # Seconds.
 KEPT_PROBLEMS = ('foreign-merge:', 'asks:', 'repeats:', 'undescribed-risk:', 'leaked-key:')
 SAME_ERROR_TIMES = 3
 NOT_YET = 'GitHub does not show yet that this can be merged.'
@@ -49,8 +50,7 @@ class Engine:
 
     def __init__(self, store, github, containers, effects, *, after, config, providers, generation='',
                  workflow=lambda repository_id: TESTS_WORKFLOW, mac_runner=None, plan=None, loaded=None,
-                 renewing=frozenset, clock=time.time):
-        self.renewing = renewing  # -> providers whose sign-in only one worker at a time may hold.
+                 clock=time.time):
         self.store, self.github, self.containers, self.effects = store, github, containers, effects
         self.after, self.config, self.providers, self.generation = after, config, providers, generation
         self.workflow, self.mac_runner, self.plan, self.clock = workflow, mac_runner or self._mac_runner, plan, clock
@@ -121,7 +121,18 @@ class Engine:
 
     # One pass.
 
+    def _retry_providers(self):
+        """Work that an AI provider's failure stopped goes on once the provider works again, or after an hour to find out."""
+        with self.store.read_snapshot() as db:
+            failing = {row[0] for row in db.execute('SELECT provider FROM provider_cooldowns WHERE retry_at>? OR observed_at>?',
+                                                    (self.clock(), self.clock() - PROVIDER_RETRY))}
+            held = {w.problem_key for w in works.snapshot(db).works if w.problem_key}
+        for key in held & {'provider:' + name for name in set(templates.PROVIDERS) - failing}:
+            with self.store.write() as db:
+                works.clear_problem(db, key)
+
     def tick(self):
+        self._try('providers', self._retry_providers)
         of = {run.id: run.work_id for run in self._snapshot().runs}
         for run_id in self.containers.held():
             self._try(run_id, self._step, run_id, of.get(run_id), holds=lambda work: work.id == of.get(run_id))
@@ -491,11 +502,9 @@ class Engine:
     # Start a worker.
 
     def _pool(self):
-        """Signed-in providers that can run a template, are not resting, and whose sign-in no other worker may be renewing."""
+        """Signed-in providers that can run a template and are not resting."""
         with self.store.read_snapshot() as db:
             resting = {row[0] for row in db.execute('SELECT provider FROM provider_cooldowns WHERE retry_at>?', (self.clock(),))}
-            held = {row[0] for row in db.execute('SELECT r.provider FROM leases l JOIN runs r ON r.id=l.run_id WHERE l.released_at IS NULL')}
-        resting |= held and held & set(self.renewing())
         return [e for e in self.providers() if e['provider'] in templates.PROVIDERS and e['provider'] not in resting]
 
     def choose(self, template, pool):

@@ -20,6 +20,9 @@ from .capacity import observe as observe_capacity, memory_bytes, launch_lock
 from .contracts import assignment_note, identifier, strategist_note, unique
 from ..harnesses.registry import manifest
 from ..credentials import Credentials
+from . import claude_auth, codex_auth
+
+LOGINS = {'codex': codex_auth, 'claude': claude_auth}
 
 
 class RunnerError(RuntimeError):
@@ -433,15 +436,15 @@ class ContainerRunner:
                 raise RunnerUnavailable('Provider authentication file is unavailable')
             try:
                 raw = auth_path.read_bytes()
-                if self.config.get('provider', 'codex') == 'codex':
+                if self.config.get('provider', 'codex') in LOGINS:
                     # Workers run untrusted repository code: they receive access
                     # that outlives their deadline, never the refresh token.
-                    from .codex_auth import snapshot, renew_in_container
+                    kind = LOGINS[self.config.get('provider', 'codex')]
                     root = self.environ.get('FORGE_CREDENTIAL_ROOT')
                     if not root:
-                        raise ValueError('Codex login must be installation-owned')
-                    credentials['FORGE_HARNESS_AUTH'] = snapshot(root, auth_ref, job['deadline'],
-                        lambda directory, **kwargs: renew_in_container(self, directory, **kwargs))
+                        raise ValueError('A subscription login must be installation-owned')
+                    credentials['FORGE_HARNESS_AUTH'] = codex_auth.snapshot(root, auth_ref, job['deadline'],
+                        lambda directory, **kwargs: codex_auth.renew_in_container(self, directory, kind=kind, **kwargs), kind=kind)
                 else:
                     credentials['FORGE_HARNESS_AUTH'] = json.loads(raw)
                 credentials['FORGE_AUTH_DIGEST'] = hashlib.sha256(raw).hexdigest()
@@ -476,6 +479,20 @@ class ContainerRunner:
                 archive.addfile(member, io.BytesIO(raw))
             self.call(['cp', '-a', '-', current['id'] + ':/work/'], input=content.getvalue())
 
+    def distrust_login(self):
+        """The provider refused a worker's key before its time: renew the login before the next worker."""
+        ref, root = self.config.get('provider_auth_file_env'), self.environ.get('FORGE_CREDENTIAL_ROOT')
+        kind = LOGINS.get(self.config.get('provider', 'codex'))
+        if not (ref and root and kind):
+            return
+        try:
+            raw = Path(Credentials(root).environment(only=[ref])[ref]).read_bytes()
+            auth = json.loads(raw)
+            if not kind.renewable(auth) and kind.stale(auth) != auth:
+                Credentials(root).refresh(ref, hashlib.sha256(raw).hexdigest(), json.dumps(kind.stale(auth)))
+        except (OSError, ValueError, KeyError):
+            pass  # The failure itself is recorded, and an unreadable login is found by its own check.
+
     def refresh_auth(self, current):
         ref, root = self.config.get('provider_auth_file_env'), self.environ.get('FORGE_CREDENTIAL_ROOT')
         if not ref or not root:
@@ -494,16 +511,13 @@ class ContainerRunner:
                 raise ValueError('Invalid refreshed authentication')
             if hashlib.sha256(value.encode()).hexdigest() == expected:
                 return 'unchanged'
-            from .claude_auth import problem as claude_problem
-            if self.config.get('provider', 'codex') == 'codex':
-                from .codex_auth import renewable
-                if renewable(json.loads(value)):
+            kind = LOGINS.get(self.config.get('provider', 'codex'))
+            if kind:
+                if kind.renewable(json.loads(value)):
                     # A worker's access-only copy must never replace the managed
                     # login it was cut from. Only a full login, from a worker
                     # launched before snapshots were the only path, is saved.
                     return 'access_only'
-            if self.config['provider'] == 'claude' and claude_problem(json.loads(value)):
-                return 'signed_out'  # Another worker may have renewed the login this copy was cut from.
             return 'saved' if Credentials(root).refresh(ref, expected, value) else 'superseded'
         except (RunnerError, OSError, ValueError, tarfile.TarError, UnicodeError):
             # Lost credentials must never block capacity cleanup. A later login

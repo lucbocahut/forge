@@ -62,9 +62,10 @@ class ProviderLoginTests(unittest.TestCase):
         for self.now in (100, 5000):
             self.assertEqual(self.check(), [{'account_ref': claude, 'reason': 'login_signed_out'}])
             self.assertEqual(rows(), [('claude', 'blocked_auth', 100, self.now + 300)])
-        for keys in (dict(refreshToken='synthetic'), dict(accessToken='synthetic')):
-            self.credentials.put(claude, login(**keys), file=True)
-            self.assertEqual((self.check(), rows()), ([], []))
+        self.credentials.put(claude, login(accessToken='synthetic'), file=True)
+        self.assertEqual(self.check(), [{'account_ref': claude, 'reason': 'login_access_only'}])
+        self.credentials.put(claude, login(refreshToken='synthetic'), file=True)
+        self.assertEqual((self.check(), rows()), ([], []))
 
     def store_rows(self, query):
         with self.store.read_snapshot() as db:

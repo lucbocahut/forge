@@ -163,8 +163,8 @@ def judge(job, template, capture, work=None, edited=False, interrupted=False, ti
     if raw is not None:
         try:
             result = forms.validate(raw, template, work)
-        except ValueError:
-            result = _failed('Its answer did not fit the form.')
+        except forms.FormError as error:  # Its words are Forge's own, never the worker's.
+            result = _failed(f'Its answer did not fit the form: {error}.')
     if result and result.outcome == 'done' and template.returns == 'change':
         if _export_matches(job, capture, result.commit):
             output = result.commit
@@ -355,6 +355,8 @@ class Containers:
         # Without Docker's word on when it started, it counts from when its time was reserved.
         started = (current or {}).get('started_at') or job['started_at']
         minutes = 0 if never else min(job['minutes'], max(0, (ended - started) / 60))
+        if fault == 'provider' and (((capture or {}).get('execution_envelope') or {}).get('provider_error') or {}).get('code') == 'auth':
+            runner.distrust_login()
         with self.store.write() as db:
             if not works.end_run(db, job['id'], fence=fence, ending=ending, result=result, fault=fault,
                                  output_oid=output, minutes=minutes, log_ref=ref, now=now):

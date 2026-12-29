@@ -4,7 +4,7 @@ from forge.factory.github import GitHubUnavailable
 from tests.core_fixture import REPO, Hub
 from tests.test_core_engine import EngineCase
 
-TWO = dict(issues=[1, 2], goal='Alerts by mail', done_when=['An alert arrives.'], risk='normal', needs=[])
+TWO = dict(issues=[1, 2], goal='Alerts by mail', done_when=['An alert arrives.'], risk='normal')
 
 
 class PlanningTests(EngineCase):
@@ -30,7 +30,7 @@ class PlanningTests(EngineCase):
 
     def test_open_issues_are_planned_and_a_group_is_made_on_github(self):
         self.hub.issue_row(3, 'Fix a typo', labels=())
-        self.plan(TWO, dict(issues=[3], goal='x', done_when=['y'], risk='low', needs=[]))
+        self.plan(TWO, dict(issues=[3], goal='x', done_when=['y'], risk='low'))
         self.assertEqual(self.titles(), [('Alerts by mail', [1, 2], False), ('Fix a typo', [3], False)])
         self.assertEqual((self.hub.issue_rows[4]['title'], self.hub.groups[4]['below']), ('Alerts by mail', (1, 2)))
         self.tick(8)

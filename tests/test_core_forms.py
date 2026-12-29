@@ -26,7 +26,7 @@ def security(*yes, verdict='pass', findings=(), concern=None):
 
 
 def planned(**fields):
-    return {'issues': [1], 'goal': 'Show the date', 'done_when': ['It is shown'], 'risk': 'low', 'needs': [], **fields}
+    return {'issues': [1], 'goal': 'Show the date', 'done_when': ['It is shown'], 'risk': 'low', **fields}
 
 
 class FormTests(unittest.TestCase):
@@ -83,8 +83,7 @@ class FormTests(unittest.TestCase):
 
     def test_an_issue_is_planned_once_and_no_part_is_empty(self):
         for works in ([planned(), planned()], [planned(issues=[])], [planned(done_when=[])], [planned(goal='')],
-                      [planned(issues=[0])], [planned(risk='extreme')],
-                      [planned(needs=['sqlite>=' + '9' * 5000])], [planned(needs=['any database'])]):
+                      [planned(issues=[0])], [planned(risk='extreme')]):
             with self.subTest(works=works):
                 self.refused(form('planner', {'works': works}), 'planner')
 

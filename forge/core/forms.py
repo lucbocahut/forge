@@ -86,9 +86,7 @@ def _payload(returns, work):
             'Say what a person will notice. No code, code marks, file names, links or issue numbers')),
             'One entry for each changed request'))
     if returns == 'plan':
-        return _obj(works=_list(_obj(issues=_list({'type': 'integer'}), goal=_text(), done_when=_list(_text()), risk=_enum(*RISKS),
-                                     needs=_list(_text(), 'Beyond a normal Linux toolchain: postgres, redis, mongodb, mac, '
-                                                          'or a tool such as sqlite>=3.51.3'))))
+        return _obj(works=_list(_obj(issues=_list({'type': 'integer'}), goal=_text(), done_when=_list(_text()), risk=_enum(*RISKS))))
     verdict = dict(verdict=_enum('pass', 'changes'),
                    findings=_list(_obj(file=_text(), line={'type': ['integer', 'null']}, problem=_text()),
                                   'What must change. Empty for pass.'))
@@ -221,7 +219,6 @@ def validate(raw, template, work=None):
     if template.returns == 'plan':
         numbers = [number for work in payload['works'] for number in work['issues']]
         _need(_filled(payload) and all(w['issues'] and w['done_when'] for w in payload['works']), 'A planned work has an empty part')
-        _need(all(REQUIREMENT.match(need) for w in payload['works'] for need in w['needs']), 'A need is a tool or service')
         _need(len(set(numbers)) == len(numbers) and all(n > 0 for n in numbers), 'An issue belongs to one planned work')
         return Result(**result, works=tuple(payload['works']))
     _need((payload['verdict'] == 'changes') == bool(payload['findings']) and _filled(payload['findings']),

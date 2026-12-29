@@ -154,7 +154,7 @@ def apply(db, repository_id, run, waiting, *, public, base_branch, now):
         return ()
     return tuple(works.propose(
         db, repository_id=repository_id, issues=[(n, free[n].title, free[n].body) for n in item['issues']],
-        # What a plan says it needs only helps a person: a Mac build follows from the project, wider access is a question.
+        # A Mac build follows from the project, and wider access is a question to a person.
         **(_of_one(free[item['issues'][0]]) if len(item['issues']) == 1 else dict(goal=item['goal'], done_when=item['done_when'])),
         risk=item['risk'], needs=(), base_branch=base_branch, now=now)
         for item in plan if set(item['issues']) <= set(free))

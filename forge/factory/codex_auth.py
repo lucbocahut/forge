@@ -1,4 +1,6 @@
-"""Parallel ChatGPT workers receive expiring access, never refresh authority.
+"""Workers of a subscription receive expiring access, never refresh authority.
+
+The steps are the same for Claude; what differs is in claude_auth.
 
 The installation credential lock serializes refreshes. Codex's own app-server
 renews the login in a durable private directory, so a controller restart can
@@ -12,6 +14,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 import time
 
 from ..credentials import Credentials
@@ -68,53 +71,75 @@ def renewable(auth):
     return None
 
 
-def snapshot(root, reference, valid_until, renew, *, clock=time.time):
+NAME, LOGIN_FILE, HOME, MEMORY, SECONDS = 'codex', 'auth.json', '.codex', '256m', 50
+HOME_ENV = 'CODEX_HOME'
+# File storage is required for durable refresh recovery, regardless of any
+# host login preference. This directory contains no user configuration.
+LOGIN_CONFIG = {'config.toml': 'cli_auth_credentials_store = "file"\n'}
+stale = deepcopy  # The app-server is told to renew; its login file stays as it is.
+
+
+def isolation(runner):
+    return []
+
+
+def access_only(auth, clock):
+    result = {'auth_mode': 'chatgptAuthTokens', 'tokens': deepcopy(auth['tokens']),
+              'last_refresh': datetime.fromtimestamp(clock(), timezone.utc).isoformat()}
+    result['tokens']['refresh_token'] = ''
+    return result
+
+
+def snapshot(root, reference, valid_until, renew, *, clock=time.time, kind=None):
     """Return an access-only credential valid beyond the entire worker deadline.
 
-    JWT expiry is only a scheduling hint; OpenAI still authenticates every use.
+    `kind` is the module that knows this provider's login: this one, or claude_auth.
+    The recorded expiry is only a scheduling hint; the provider authenticates every use.
     The renewal callback runs under the private credential lock and must not
     return while its refresh process is still running.
     """
+    kind = kind or sys.modules[__name__]
     credentials = Credentials(root)
     with credentials.locked():
         source = Path(credentials.environment()[reference])
         raw = source.read_bytes()
         auth = json.loads(raw)
-        identity = account(auth)
+        identity = kind.account(auth)
         origin = hashlib.sha256(raw).hexdigest()
         name = hashlib.sha256(reference.encode()).hexdigest()[:24]
-        staging = credentials.root / ('codex-refresh-' + name)
+        staging = credentials.root / (kind.NAME + '-refresh-' + name)
         if staging.is_symlink():
-            raise ValueError('Codex refresh directory must be private')
+            raise ValueError('The refresh directory must be private')
         staging.mkdir(mode=0o700, exist_ok=True)
         if staging.stat().st_mode & 0o077:
-            raise ValueError('Codex refresh directory must be private')
+            raise ValueError('The refresh directory must be private')
         marker = staging / 'origin.json'
-        staged = staging / 'auth.json'
+        staged = staging / kind.LOGIN_FILE
         matches = marker.exists() and read_json(marker).get('digest') == origin
         # A renewal may have persisted before a controller crash. Reconcile its
         # container before reading or replacing any of its files.
         renew(staging, reconcile=True)
-        if matches and staged.is_file():
+        # A refused renewal can leave an empty login. It must not stand in the way of the next try.
+        if matches and staged.is_file() and not kind.renewable(read_json(staged)):
             recovered = read_json(staged)
-            if account(recovered) != identity:
-                raise ValueError('Codex refresh changed the account; reconnect it')
+            if kind.account(recovered) != identity:
+                raise ValueError('The renewal changed the account; reconnect it')
             # Rotation can retain the same expiry. Never discard a newer
             # refresh token just because its access-token expiry is unchanged.
             auth = recovered
-        if expires_at(auth) <= valid_until + MARGIN:
-            write_json(staged, auth)
+        if kind.expires_at(auth) <= valid_until + MARGIN:
+            write_json(staged, kind.stale(auth))
             write_json(marker, {'digest': origin})
             renew(staging, reconcile=False)
             auth = read_json(staged)
-            if account(auth) != identity or expires_at(auth) <= valid_until + MARGIN:
-                raise ValueError('Codex login could not be renewed for this worker')
+            if kind.account(auth) != identity:
+                raise ValueError('The renewal changed the account; reconnect it')
+        # The old renewal code is used up, so a renewed login is saved even when it is too short for this worker.
         if auth != json.loads(raw):
             credentials._put(reference, json.dumps(auth), file=True)
-        result = {'auth_mode': 'chatgptAuthTokens', 'tokens': deepcopy(auth['tokens']),
-                  'last_refresh': datetime.fromtimestamp(clock(), timezone.utc).isoformat()}
-        result['tokens']['refresh_token'] = ''
-        return result
+        if kind.expires_at(auth) <= valid_until + MARGIN:
+            raise ValueError('The login could not be renewed for this worker')
+        return kind.access_only(auth, clock)
 
 
 # Executed by the pinned image, with a private auth directory and no repository.
@@ -156,40 +181,41 @@ raise SystemExit(1)
 '''
 
 
-def renew_in_container(runner, directory, *, reconcile):
+def renew_in_container(runner, directory, *, reconcile, kind=None):
     """Reconcile a deterministic renewal container, or run one bounded renewal."""
+    kind = kind or sys.modules[__name__]
     identity = hashlib.sha256(str(directory.resolve()).encode()).hexdigest()
-    name = 'forge-codex-auth-' + identity[:24]
+    label = 'forge.' + kind.NAME + '-auth'
+    name = 'forge-' + kind.NAME + '-auth-' + identity[:24]
     rows = runner.call(['container', 'ls', '-a', '--no-trunc', '--filter', 'name=^/' + name + '$', '--format', '{{.ID}}']).stdout.decode().splitlines()
     if len(rows) > 1:
-        raise ValueError('Codex renewal ownership is ambiguous')
+        raise ValueError('Renewal ownership is ambiguous')
     if rows:
         value = json.loads(runner.call(['container', 'inspect', rows[0]]).stdout)[0]
-        if value['Name'] != '/' + name or value['Config'].get('Labels', {}).get('forge.codex-auth') != identity:
-            raise ValueError('Codex renewal ownership changed')
+        if value['Name'] != '/' + name or value['Config'].get('Labels', {}).get(label) != identity:
+            raise ValueError('Renewal ownership changed')
         if value['State']['Running']:
-            runner.call(['wait', rows[0]], timeout=50)
+            runner.call(['wait', rows[0]], timeout=kind.SECONDS)
         runner.call(['rm', rows[0]])
     if reconcile:
         return
     config = runner.config
-    args = ['create', '--name', name, '--label', 'forge.codex-auth=' + identity,
+    args = ['create', '--name', name, '--label', label + '=' + identity,
             '--init', '--read-only', '--user', str(os.getuid()) + ':' + str(os.getgid()),
             '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-            '--memory', '256m', '--memory-swap', '256m', '--pids-limit', '64',
+            '--memory', kind.MEMORY, '--memory-swap', kind.MEMORY, '--pids-limit', '128', *kind.isolation(runner),
             '--log-driver', 'none', '--network', config['network'],
             '--tmpfs', '/tmp:rw,nosuid,nodev,size=32m',
             '--tmpfs', '/work:rw,nosuid,nodev,uid=' + str(os.getuid()) + ',gid=' + str(os.getgid()) + ',size=32m',
-            '--mount', 'type=bind,src=' + str(directory.resolve()) + ',dst=/work/home/.codex',
-            '--env', 'HOME=/work/home', '--env', 'CODEX_HOME=/work/home/.codex',
+            '--mount', 'type=bind,src=' + str(directory.resolve()) + ',dst=/work/home/' + kind.HOME,
+            '--env', 'HOME=/work/home', '--env', kind.HOME_ENV + '=/work/home/' + kind.HOME,
             '--env', 'HTTPS_PROXY=' + config['proxy'], '--env', 'HTTP_PROXY=' + config['proxy'],
-            '--entrypoint', '/usr/local/bin/python3', config['image'], '-I', '-c', REFRESH_SCRIPT]
-    # File storage is required for durable refresh recovery, regardless of any
-    # host login preference. This directory contains no user configuration.
-    (directory / 'config.toml').write_text('cli_auth_credentials_store = "file"\n')
+            '--entrypoint', '/usr/local/bin/python3', config['image'], '-I', '-c', kind.REFRESH_SCRIPT]
+    for file, text in kind.LOGIN_CONFIG.items():
+        (directory / file).write_text(text)
     runner.call(args)
-    runner.call(['start', '-a', name], timeout=50)
+    runner.call(['start', '-a', name], timeout=kind.SECONDS)
     value = json.loads(runner.call(['container', 'inspect', name]).stdout)[0]
     if value['State']['Running'] or value['State']['ExitCode'] != 0:
-        raise ValueError('Codex subscription renewal failed; reconnect the login')
+        raise ValueError('The subscription login could not be renewed; reconnect it')
     runner.call(['rm', name])
