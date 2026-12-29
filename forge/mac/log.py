@@ -79,7 +79,8 @@ def read(log):
     # After the first of GitHub's own marks the build is over. There the workflow says what the Mac saw meanwhile.
     end = next((i for i, line in enumerate(lines) if line.startswith('##[error]')), len(lines))
     # Before it, only the failed step itself: what came earlier, such as the title of a commit, is no result.
-    start = max((i for i, line in enumerate(lines[:end]) if line.startswith('##[group]Run ')), default=-1) + 1
+    # Without a mark nobody knows which step failed, so then everything counts.
+    start = max((i for i, line in enumerate(lines[:end]) if line.startswith('##[group]Run ')), default=-1) + 1 if end < len(lines) else 0
     found, general, failed, others = {}, {}, {}, None
 
     def add(to, file, line, problem):
