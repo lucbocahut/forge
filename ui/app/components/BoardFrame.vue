@@ -96,6 +96,6 @@ function minutes(run: BoardRun) {
       <a v-if="work.pull_url" :href="work.pull_url" target="_blank" rel="noopener noreferrer" class="inline-flex min-h-11 items-center text-mint-200 underline underline-offset-4">Pull request</a>
     </div>
 
-    <BoardQuestion v-if="work.ask" :key="work.ask.id" :ask="work.ask" :answering="answering" :error="error" @answer="(ask, id) => emit('answer', ask, id)" />
+    <BoardQuestion v-if="work.ask" :key="work.ask.id" :work="work.id" :ask="work.ask" :answering="answering" :error="error" @answer="(ask, id) => emit('answer', ask, id)" />
   </article>
 </template>
