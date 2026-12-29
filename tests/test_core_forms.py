@@ -213,6 +213,12 @@ class DifferenceTests(unittest.TestCase):
         self.assertEqual(self.check({'issue': 3, 'sentence': 'Show the\u200b date\nadds the time.'}, self.clock),
                          'Show the date adds the time.\n' + self.clock['sentence'])
 
+    def test_code_marks_are_left_out_and_other_code_is_refused(self):
+        self.assertEqual(self.check({'issue': 3, 'sentence': 'Show the date now has `today()` give the time.'}, self.clock),
+                         'Show the date now has today give the time.\n' + self.clock['sentence'])
+        with self.assertRaises(forms.FormError):
+            self.check({'issue': 3, 'sentence': 'Show the date now runs `a::b`.'}, self.clock)
+
     def test_every_changed_request_has_exactly_one_entry(self):
         date = {'issue': 3, 'sentence': 'Show the date now asks for the time.'}
         same = {'issue': 4, 'sentence': 'Same text now asks for the time.'}
