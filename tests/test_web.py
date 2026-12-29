@@ -52,6 +52,16 @@ class Pictures(unittest.TestCase):
         take(self.shop.db)
         self.assertEqual(before, '\n'.join(self.shop.db.db.iterdump()))
 
+    def test_an_agent_that_left_the_crew_while_at_work(self):
+        db = self.shop.db
+        s = db.row('SELECT agent, work FROM session WHERE ended_at IS NULL AND work IS NOT NULL')
+        db.write('UPDATE agent SET active = 0 WHERE id = ?', s['agent'])
+        self.addCleanup(db.write, 'UPDATE agent SET active = 1 WHERE id = ?', s['agent'])
+        p = take(db)
+        job = next(j for j in p['jobs'] if j['id'] == f'w{s["work"]}')
+        self.assertTrue(job['line'], job)
+        self.assertEqual(job['on'], [])
+
     def test_reasons_for_waiting_are_plain_words(self):
         view = object.__new__(Picture)
         view.agents, view.machines, view.shift = {7: {'name': 'Cleo'}}, {1: {'name': 'mac', 'xcode': True, 'inside': None}, 2: {'name': 'linux', 'xcode': False, 'inside': 1}}, 0

@@ -219,7 +219,7 @@ class Picture:
         broke = bool(release and release['state'] == 'failed')
         hurt = broke or bool(db.value('SELECT 1 FROM verdict WHERE work = ? AND NOT passed', w['id']))
         still = not self.alive(p['id']) and not s
-        who = [self.agents[s['agent']]['name']] if s and s['agent'] in self.agents else []
+        who = [self.agents.get(s['agent'], {}).get('name', 'An agent that left')] if s else []
         turn = self.turn.get(w['id'])
         held = not q and db.value('SELECT 1 FROM held WHERE work = ?', w['id'])
         repairs = bool(w['repairs']) or hurt
@@ -259,7 +259,7 @@ class Picture:
         then += [f'{self.who(self.engine.able(w, n))} {DOES.get(n, "checks " + n)}' for n in (checks if room < 2 else left) if not (s and s['about'] == n)] if room < 3 else []
         then += ['Forge merges it' + {'merge': '', 'script': ' and releases it', 'iphone': ' for the next iPhone build'}[p['ship']]] if not w['merged'] and not going else []
         return {'id': f'w{w["id"]}', 'project': f'p{p["id"]}', 'title': w['title'], 'why': w['why'], 'from': 'Made by Forge' if w['cause'] else f'Made from issue{"s" if len(numbers) > 1 else ""} {listed(map(str, numbers))}',
-                'room': room, 'line': line, 'ask': q and q['id'], 'on': [f'a{s["agent"]}'] if s else [], 'working': bool(s or going) and not q, 'nap': (nap or broke) and not s, 'hurt': hurt, 'broke': broke, 'going': going, 'still': still,
+                'room': room, 'line': line, 'ask': q and q['id'], 'on': [f'a{s["agent"]}'] if s and s['agent'] in self.agents else [], 'working': bool(s or going) and not q, 'nap': (nap or broke) and not s, 'hurt': hurt, 'broke': broke, 'going': going, 'still': still,
                 'stops': not (w['merged'] or w['repairs'] or w['stop'] or going), 'issue': bool(numbers),
                 'worked': '' if minutes is None else long(minutes) if minutes >= 1 else 'just started', 'was': f'i{p["id"]}-{numbers[0]}' if numbers else None,
                 'steps': [{'state': 'Done', 'text': x} for x in self.past(w)[-12:]] + [{'state': 'You' if q else 'Stopped' if still else 'Now', 'text': line}] + [{'state': 'Then', 'text': x} for x in then]}
