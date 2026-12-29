@@ -35,13 +35,11 @@ The image needs Python at `/usr/local/bin/python3`, Git, the files of `forge/box
 
 `Runner.wait(10)` comes back at once when a container ends, also when it ended during the last step. The ten seconds are only for the case that this is missed.
 
-**A builder's result is kept until it is on GitHub.** It is the file `kept/changes` in the session's folder. For each `published` fact: give it to the engine, call `Runner.published(session)`, and only then tick it off. A crash in between repeats it, which is harmless. If the work is cleaned earlier, everything goes but this result; it goes once it is published. A result that is never published, because its work was dropped, therefore stays.
+**A builder's result is kept until it is on GitHub.** The engine's `publish` command names its `session` and `machine`; the file is `Runner.result(session)`, and goes to `forge/github` as `bundle`. The engine orders `clean` only for finished work of which nothing is on its way to GitHub, and names in `results` the sessions whose results may go too: they were published, refused, or their work was dropped. A result that is not named stays. `Runner.published(session)` frees one earlier; nothing depends on it.
 
 GitHub signs the commit, so it gets another number there. The one in `done` only says which commit in the file is meant. What is checked, merged and built on next is the one in `published`.
 
 What the engine does not have yet, and what is done instead:
-- **It does not read `published`.** Until it does, nothing may use this runner for real work.
-- **"It failed" has no form.** The result is then `{"failed": "why"}`. It has nothing the engine needs, so the engine counts it as failed. A real form would keep the reason.
 - **The engine's time limit is not in the command.** The one in the settings is used, and it should be the shorter one.
 - **`measured` is not read by the engine.** It is there for dividing the machine.
 - **After a restart of the machine** the sessions that ran are left out of the first machine report, so they count as the machine's trouble.
@@ -52,7 +50,7 @@ What the engine does not have yet, and what is done instead:
 
 A session with the task `ready` makes them. It gets the newest commit of the main branch and never a job's code, has no model, and installs. The runner keeps that folder as one file that it never unpacks itself, named by project, lock file, image and place. Any other session of that project with the same lock file gets a copy of its own; what it does to it stays with it. A job that changes the lock file installs for itself, and that is never kept. Nothing is shared between projects, and no build results are shared at all.
 
-**The engine does not order a `ready` session yet.** Until it does, there are none, and everyone installs for themselves.
+The engine orders one for each machine that runs the project's tests, once for each lock file. It has to be told: the fact `lock` {project, tip, version, lock} says what the packages of that main version depend on, such as `Source.number(project, tip, lock file)` with the image's number, or nothing when there are none. It is sent after every new `tip`. `about` of the session is that text. After four failures it waits for another lock file; meanwhile everyone installs for themselves.
 
 ## Going on
 

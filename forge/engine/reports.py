@@ -95,6 +95,10 @@ class Reports:
         if f.get('away'):                  # the model refused: nobody's failure
             self.end(s, 'away')
             return 'taken'
+        if isinstance(f['result'], dict) and f['result'].get('failed'):
+            self.end(s, 'failed')
+            self.note(f'It failed: {str(f["result"]["failed"])[:600]}', s['project'], s['work'])
+            return 'taken'
         try:
             with self.db.attempt():
                 getattr(self, 'done_' + s['task'])(s, f['result'])
@@ -108,8 +112,12 @@ class Reports:
         """The commits wait on their machine. The work has them only once GitHub does, under the number GitHub gives."""
         w = self.db.row('SELECT * FROM work WHERE id = ?', s['work'])
         self.db.add('effect', key=f'publish:{s["id"]}', project=s['project'], work=s['work'], kind='publish', made_at=self.t, data={
-            'title': w['title'], 'text': str(result.get('text', ''))[:20000], 'issues': self.numbers(w), 'session': s['id'],
-            'bundle': words(result['bundle'], 1000), 'head': words(result['head'], 100), 'base': words(result['base'], 100), 'with': [words(c, 100) for c in result.get('with', [])]})
+            'title': w['title'], 'text': str(result.get('text', ''))[:20000], 'issues': self.numbers(w), 'session': s['fence'],
+            'machine': self.db.value('SELECT name FROM machine WHERE id = ?', s['machine']),
+            'head': words(result['head'], 100), 'base': s['head'] or s['tip'], 'with': [s['tip']] if s['head'] else []})
+
+    def done_ready(self, s, result):
+        need(result['result'] == 'passed', 'the packages could not be installed')
 
     def done_check(self, s, result):
         if s['about'] == 'test':
@@ -207,6 +215,11 @@ class Reports:
         n = self.db.write('UPDATE project SET tip = ?, tip_version = ? WHERE name = ? AND tip_version < ?', f['tip'], f['version'], f['project'], f['version']).rowcount
         return 'taken' if n else 'known'
 
+    def on_lock(self, f):
+        """What the installed packages of the main version depend on; empty when there are none."""
+        return 'taken' if self.db.write('UPDATE project SET lock = ?1, lock_tip = ?2, lock_version = ?3 WHERE name = ?4 AND lock_version <= ?3 AND (lock_tip IS NOT ?2 OR lock IS NOT ?1)',
+                                        f['lock'], f['tip'], f['version'], f['project']).rowcount else 'known'
+
     def on_published(self, f):
         db, e = self.db, self.db.row('SELECT * FROM effect WHERE key = ?', f['key'])
         if not e or e['state'] != 'open':
@@ -219,7 +232,7 @@ class Reports:
             checks, rules = json.loads(w['checks']), json.loads(db.value('SELECT checks_when FROM project WHERE id = ?', e['project']))
             more = [name for name, files in rules.items() if name not in checks and any(fnmatch('/' + x, files_) or fnmatch(x, files_) for x in f['files'] for files_ in files)]
             db.write('UPDATE work SET head = ?, pull = ?, checks = ? WHERE id = ?', f['head'], f['pull'], json.dumps(checks + more), w['id'])
-            db.write('UPDATE session SET made = ? WHERE id = ?', f['head'], json.loads(e['data'])['session'])
+            db.write('UPDATE session SET made = ? WHERE fence = ?', f['head'], json.loads(e['data'])['session'])
         return 'taken'
 
     def on_commented(self, f):

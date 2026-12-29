@@ -71,12 +71,13 @@ class World:
         self.seen, self.tombs = {}, set()     # every container that ever began; every one that may no longer begin
         self.github = True
         self.issues = {p[0]: {} for p in PROJECTS}
-        self.main = {p[0]: [{'tip': f'{p[0]}@0', 'broken': False, 'breaks': 0, 'area': None}] for p in PROJECTS}
+        self.main = {p[0]: [{'tip': f'{p[0]}@0', 'broken': False, 'breaks': 0, 'area': None, 'lock': 'first'}] for p in PROJECTS}
         self.live = {p[0]: f'{p[0]}@0' for p in PROJECTS}
         self.locked, self.released = set(), {}
         self.heads, self.saved, self.merged, self.effects = {}, {}, {}, {}
         self.results, self.pulls, self.by_person = {}, {}, set()      # what agents hold ready; pull requests; merged by a person
-        self.public_fails = 0.0
+        self.public_fails, self.install_fails, self.takes = 0.0, False, True
+        self.kept, self.packages = {}, []                             # results on the machines; packages made: (machine, project, lock)
         self.passed = set()                   # (head, tip) for tests, (head, name) for inspectors
         # how bad it is
         self.flaky = self.lost_hooks = self.garbage = self.twice = self.slow = 0.0
@@ -98,6 +99,8 @@ class World:
         self.shipped_at, self.jobs = {}, 0
         for m in self.machines:
             self.at(0, self.beat, m)
+        for p in self.main:
+            self.at(0, self.tell_lock, p)
         self.at(0, self.look)
 
     # ---- time
@@ -257,7 +260,7 @@ class World:
             spec = self.spec(c)
             left = self.saved.get(c['work']) if c['continues'] else None
             return max(3, left if left else spec['size'] * (.35 if c['continues'] else .8 + .4 * r))
-        return {'manage': 2 + 3 * r, 'scan': 5, 'check': 3 + 5 * r if c['about'] == 'test' else 4 + 8 * r}[c['task']]
+        return {'manage': 2 + 3 * r, 'scan': 5, 'ready': 4 + 4 * r, 'check': 3 + 5 * r if c['about'] == 'test' else 4 + 8 * r}[c['task']]
 
     def spec(self, c):
         if c['title'] == 'Repair the main version':
@@ -354,13 +357,18 @@ class World:
             breaks = True
         made = f'r{len(self.results) + 1}'
         self.results[made] = {'work': work, 'project': p, 'base': next(i for i, x in enumerate(self.main[p]) if x['tip'] == c['tip']), 'bugs': bugs, 'area': spec.get('area'), 'breaks': breaks,
-                              'repairs': spec.get('repairs'), 'needs': {'code', *spec.get('checks', ()), *(['security'] if spec.get('files') else [])}, 'number': spec.get('number'), 'files': spec.get('files', ['a.py'])}
+                              'repairs': spec.get('repairs'), 'needs': {'code', *spec.get('checks', ()), *(['security'] if spec.get('files') else [])}, 'number': spec.get('number'), 'files': spec.get('files', ['a.py']), 'lock': made if spec.get('packages') else None}
+        self.kept[c['fence']] = made
         self.saved.pop(work, None)
         self.machines[c['machine']]['disk'] += self.grows
-        return {'head': made, 'bundle': f'/results/{made}', 'base': c['tip'], 'with': [], 'text': 'What changed.'}
+        return {'head': made, 'text': 'What changed.'}
 
     def do_publish(self, c):
         """GitHub signs the commit, so it gets another number. A branch that is closed, merged or changed takes nothing."""
+        if self.kept.get(c['session']) != c['head']:
+            self.wrong('a result was removed before GitHub had it')
+        if c['base'] not in self.heads and not any(x['tip'] == c['base'] for x in self.main[c['project']]):
+            self.wrong('a result that builds on nothing GitHub knows')
         pull = self.pulls.setdefault(c['work'], {'state': 'open', 'strange': False, 'number': len(self.pulls) + 1000, 'project': c['project']})
         if pull['state'] != 'open' or pull['strange']:
             return {'kind': 'published', 'ok': False, 'work': c['work'], 'why': 'The branch is not as Forge left it.'}
@@ -496,6 +504,19 @@ class World:
     def advance(self, p, what):
         last = self.main[p][-1]
         self.main[p].append({**last, 'area': None, **what, 'tip': f'{p}@{len(self.main[p])}'})
+        self.tell_lock(p)
+
+    def tell_lock(self, p):
+        self.tell(.5, kind='lock', project=p, tip=self.main[p][-1]['tip'], version=len(self.main[p]) - 1, lock=self.main[p][-1]['lock'])
+
+    def do_ready(self, c):
+        """Install what the main version needs. What a job wants is never in it."""
+        if c['head'] or c['work'] or c['model']:
+            self.wrong('packages made from a job')
+        if self.install_fails:
+            return {'result': 'failed'}
+        self.packages.append((c['machine'], c['project'], next(x['lock'] for x in self.main[c['project']] if x['tip'] == c['tip'])))
+        return {'result': 'passed'}
 
     def do_merge(self, c):
         p, h, on = c['project'], self.heads[c['head']], self.main[c['project']][-1]['tip']
@@ -515,7 +536,7 @@ class World:
     def apply_merge(self, p, work, head):
         h, last = self.heads[head], self.main[p][-1]
         self.merged[work] = head
-        self.advance(p, {'area': h['area'], 'broken': last['broken'] and h['repairs'] != 'main' or 'test' in h['bugs'], 'breaks': bool(h['breaks']) or (last['breaks'] and h['repairs'] != 'release')})
+        self.advance(p, {'lock': h['lock'] or last['lock'], 'area': h['area'], 'broken': last['broken'] and h['repairs'] != 'main' or 'test' in h['bugs'], 'breaks': bool(h['breaks']) or (last['breaks'] and h['repairs'] != 'release')})
         if h['repairs'] == 'release':
             self.repair_fails -= 1
 
@@ -543,7 +564,7 @@ class World:
     def obey_effect(self, c):
         """GitHub and the machines do each thing once for its key and answer the same when asked again."""
         kind, key = c['do'], c['key']
-        if kind in ('publish', 'merge', 'issue', 'close', 'sync') and not self.github:
+        if kind in ('publish', 'merge', 'issue', 'close', 'sync') and not self.github or kind == 'publish' and not self.takes:
             return
         if key not in self.effects:
             extra = getattr(self, 'do_' + kind)(c)
@@ -562,6 +583,10 @@ class World:
         for w in c['works']:
             if any(o['work'] == w for o in self.running()) or not self.db.value('SELECT 1 FROM work WHERE id = ? AND (merged IS NOT NULL OR dropped IS NOT NULL)', w):
                 self.wrong('removed unfinished work')
+        for fence in c['results']:
+            if self.seen[fence]['work'] not in c['works']:
+                self.wrong('removed a result of other work')
+            self.kept.pop(fence, None)
         self.machines[c['machine']]['disk'] = max(.3, self.machines[c['machine']]['disk'] - .05 * len(c['works']))
         return {'ok': True}
 

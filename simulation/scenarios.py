@@ -259,6 +259,38 @@ def _(w):
     return lambda: say(disk_was_full=w.machines['linux']['disk'] >= .97 or asked(w, 'machine'))
 
 
+@scenario('The disk fills up while GitHub takes no results', 3)
+def _(w):
+    for k in range(10):
+        w.at(8 * H + 20 * k, lambda: w.issue('atlas', 20, fail=0))
+    w.at(9 * H + 30, setattr, w, 'takes', False)
+    for n in (5, 6, 7):                          # dropped while their results wait for GitHub
+        w.at(13 * H, w.change, 'atlas', n)
+        w.at(13 * H, lambda n=n: w.change('atlas', n, open=False))
+    w.at(13 * H + 10, lambda: w.machines['linux'].update(disk=.93))
+    seen = []
+    w.at(14 * H, lambda: seen.append((count(w, "effect WHERE kind = 'publish' AND state = 'open'"), count(w, 'work WHERE dropped IS NOT NULL'), count(w, "effect WHERE kind = 'clean' AND state = 'done'"))))
+    w.at(15 * H, setattr, w, 'takes', True)
+    w.at(16 * H, lambda: w.machines['linux'].update(disk=.93))
+    return lambda: say(nothing_was_waiting=not all(seen[0]), never_answered=count(w, "effect WHERE kind = 'publish' AND state = 'open'"),
+                       dropped_ones_stay=len({f for f in w.kept if w.db.value('SELECT w.dropped FROM session s JOIN work w ON w.id = s.work WHERE s.fence = ?', f)}))
+
+
+@scenario('The packages of the main version change')
+def _(w):
+    day(w, 8)
+    w.at(9 * H, lambda: w.issue('atlas', 20, packages=True, fail=0))
+    made = lambda: [x for x in w.packages if x[1] == 'atlas']
+    return lambda: say(made_more_than_once=len(made()) != len(set(made())), not_made_again=len(made()) != 2)
+
+
+@scenario('The packages cannot be installed')
+def _(w):
+    w.install_fails = True
+    day(w, 8)
+    return lambda: say(tried_for_ever=w.db.value("SELECT max(n) FROM (SELECT count(*) AS n FROM session WHERE task = 'ready' GROUP BY project, about, machine)") > 4, asked_something=asked(w))
+
+
 @scenario('The disk is full and nothing on it is finished')
 def _(w):
     w.at(8 * H, lambda: w.machines['linux'].update(disk=.99))

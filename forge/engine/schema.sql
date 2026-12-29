@@ -22,6 +22,7 @@ CREATE TABLE project (
   checks_when TEXT NOT NULL DEFAULT '{}',                            -- {"security": ["**/auth*"]}: one more when such a file changed
   scans TEXT NOT NULL DEFAULT '[]',                                  -- [{"name": "logs", "every": 86400}]
   tip TEXT NOT NULL, tip_version INTEGER NOT NULL DEFAULT 0,         -- the newest commit seen on the main branch
+  lock TEXT, lock_tip TEXT, lock_version INTEGER NOT NULL DEFAULT 0, -- what installed packages depend on, and the main version that is about
   live TEXT, synced_at REAL NOT NULL DEFAULT 0);                     -- live: the release that last worked
 
 CREATE TABLE agent (
@@ -58,7 +59,7 @@ CREATE INDEX issue_work ON work_issue (project, number);
 CREATE TABLE session (                                               -- one turn of one agent; it runs until it has ended
   id INTEGER PRIMARY KEY AUTOINCREMENT, agent INTEGER NOT NULL REFERENCES agent, machine INTEGER NOT NULL REFERENCES machine, memory_mb INTEGER NOT NULL, -- booked until released
   project INTEGER NOT NULL REFERENCES project, work INTEGER REFERENCES work,
-  task TEXT NOT NULL CHECK (task IN ('manage', 'scan', 'build', 'check')), about TEXT NOT NULL DEFAULT '',
+  task TEXT NOT NULL CHECK (task IN ('manage', 'scan', 'build', 'check', 'ready')), about TEXT NOT NULL DEFAULT '',
   head TEXT, tip TEXT, continues INTEGER REFERENCES session, reason TEXT NOT NULL, fence TEXT NOT NULL UNIQUE,
   started_at REAL NOT NULL, seen INTEGER,  -- seen: the machine's report that it runs
   progress_at REAL NOT NULL, deadline REAL NOT NULL,
@@ -72,6 +73,7 @@ CREATE UNIQUE INDEX one_agent ON session (work) WHERE ended_at IS NULL;
 CREATE INDEX session_work ON session (work, id);
 CREATE INDEX session_time ON session (started_at);
 CREATE INDEX session_scan ON session (project, about, id) WHERE task = 'scan';
+CREATE INDEX session_ready ON session (project, machine, id) WHERE task = 'ready';
 CREATE INDEX session_holds ON session (machine) WHERE released_at IS NULL;
 
 CREATE TABLE event (                                                 -- wakes a manager, once
@@ -107,6 +109,7 @@ CREATE TABLE effect (                                                -- everythi
   id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, project INTEGER REFERENCES project, work INTEGER REFERENCES work,
   kind TEXT NOT NULL CHECK (kind IN ('publish', 'merge', 'issue', 'comment', 'close', 'sync', 'clean', 'lock', 'unlock')), data TEXT NOT NULL,
   state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'done', 'refused')), made_at REAL NOT NULL, ended_at REAL, CHECK ((state = 'open') = (ended_at IS NULL)));
+CREATE INDEX effect_work ON effect (work, kind) WHERE work IS NOT NULL;
 CREATE INDEX effect_open ON effect (kind, project) WHERE state = 'open';
 CREATE UNIQUE INDEX one_publish ON effect (work) WHERE kind = 'publish' AND state = 'open';
 CREATE UNIQUE INDEX one_merge ON effect (work) WHERE kind = 'merge' AND state <> 'refused';
@@ -163,7 +166,8 @@ CREATE VIEW inbox AS SELECT q.* FROM question q LEFT JOIN project p ON p.id = q.
 CREATE TRIGGER session_begins BEFORE INSERT ON session WHEN
   coalesce((SELECT value FROM setting WHERE name = 'mode'), 'stopped') <> 'running' OR (SELECT state FROM project WHERE id = NEW.project) <> 'on' OR NEW.ended_at IS NOT NULL
   OR (NEW.work IS NOT NULL AND NEW.project <> (SELECT project FROM work WHERE id = NEW.work))
-  OR (SELECT role FROM agent WHERE id = NEW.agent) <> CASE NEW.task WHEN 'manage' THEN 'manager' WHEN 'scan' THEN 'watch' WHEN 'build' THEN 'builder' ELSE NEW.about END
+  OR (SELECT role FROM agent WHERE id = NEW.agent) <> CASE NEW.task WHEN 'manage' THEN 'manager' WHEN 'scan' THEN 'watch' WHEN 'build' THEN 'builder' WHEN 'ready' THEN 'test' ELSE NEW.about END
+  OR (NEW.task = 'ready' AND (NEW.work IS NOT NULL OR NEW.head IS NOT NULL OR NEW.tip IS NOT (SELECT tip FROM project WHERE id = NEW.project)))   -- packages come from the main branch alone
   OR (NEW.task = 'manage' AND NEW.project <> (SELECT manages FROM agent WHERE id = NEW.agent))
   OR (NEW.task <> 'manage' AND NOT EXISTS (SELECT 1 FROM allowed WHERE project = NEW.project AND agent = NEW.agent))
 BEGIN SELECT RAISE(ABORT, 'this agent may not do this here'); END;

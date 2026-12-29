@@ -333,7 +333,7 @@ class Runner:
         done = [s for s in self.all() if s.command.get('work') is not None and s.command['work'] in c['works']]
         if all(s.has('gone') for s in done):
             for s in done:
-                if self.held(s):
+                if self.held(s) and s.fence not in c.get('results', ()):        # those the engine names were published, or never will be
                     s.mark('finished')                         # the engine asks once for each work, and others must not wait for this one
                     (s.folder / 'kept/conversation').unlink(missing_ok=True)
                 else:
@@ -343,6 +343,10 @@ class Runner:
     def held(self, s):
         """A builder's accepted result is kept until it is on GitHub: until then this may be the only copy."""
         return s.command['task'] == 'build' and s.read('outcome', {}).get('status') == 'ok' and not s.has('published')
+
+    def result(self, fence):
+        """The file with a builder's commits, for the `publish` command that names this session."""
+        return self.folder(fence) / 'kept/changes'
 
     def published(self, fence):
         """Call this once the engine has the `published` fact, and before that fact is ticked off, so that it is repeated after a crash.

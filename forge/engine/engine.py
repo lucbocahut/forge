@@ -38,6 +38,7 @@ RULES = {
     'flood': 'a scan opens at most five issues, and one that sums up the rest',
     'keep': 'the last fifth of the daily minutes is for repairs',
     'clean': 'a disk fills up: remove the copies of finished work',
+    'ready': 'installed packages are made once for each lock file of the main branch',
     'close': 'signs of a break-in: close and stop first, then call the person',
     'default': 'a day without an answer: the advice is followed, if it can be undone',
     'withdraw': 'a question that no longer matters disappears',
@@ -218,7 +219,7 @@ class Engine(Reports):
         return self.db.value("SELECT count(*) FROM session WHERE work = ? AND id > ? AND task = 'build' AND ending IN ('lost', 'quiet', 'late', 'failed')", w['id'], w['fresh_from']) \
             + self.db.value('''SELECT count(*) FROM (SELECT head FROM verdict WHERE work = ?1 AND session > ?2 AND NOT passed AND counts
                 UNION SELECT head FROM public WHERE work = ?1 AND after > ?2 AND state = 'failed')''', w['id'], w['fresh_from']) \
-            + self.db.value("SELECT count(*) FROM effect WHERE work = ? AND kind = 'publish' AND state = 'refused' AND json_extract(data, '$.session') > ?", w['id'], w['fresh_from'])
+            + self.db.value("SELECT count(*) FROM effect WHERE work = ? AND kind = 'publish' AND state = 'refused' AND (SELECT id FROM session WHERE fence = json_extract(data, '$.session')) > ?", w['id'], w['fresh_from'])
 
     def check_failures(self, w):
         return self.db.all("SELECT agent FROM session WHERE work = ? AND id > ? AND task = 'check' AND head IS ? AND ending IN ('lost', 'quiet', 'late', 'failed')", w['id'], w['fresh_from'], w['head'])
@@ -427,9 +428,11 @@ class Engine(Reports):
             if self.rule('clean') and m['up'] and m['disk'] >= CLEAN and not db.value("SELECT 1 FROM effect WHERE kind = 'clean' AND state = 'open' AND json_extract(data, '$.machine') = ?", m['name']):
                 works = [r[0] for r in db.all('''SELECT DISTINCT w.id FROM work w JOIN session s ON s.work = w.id WHERE s.machine = ? AND (w.merged IS NOT NULL OR w.dropped IS NOT NULL)
                     AND NOT EXISTS (SELECT 1 FROM session o WHERE o.work = w.id AND o.released_at IS NULL)
+                    AND NOT EXISTS (SELECT 1 FROM effect o WHERE o.work = w.id AND o.kind = 'publish' AND o.state = 'open')
                     AND w.id NOT IN (SELECT j.value FROM effect e, json_each(e.data, '$.works') j WHERE e.kind = 'clean' AND json_extract(e.data, '$.machine') = ?)''', m['id'], m['name'])]
                 if works:
-                    db.add('effect', key=f'clean:{m["id"]}:{db.value("SELECT coalesce(max(id), 0) + 1 FROM effect")}', kind='clean', data={'machine': m['name'], 'works': works}, made_at=self.t)
+                    db.add('effect', key=f'clean:{m["id"]}:{db.value("SELECT coalesce(max(id), 0) + 1 FROM effect")}', kind='clean', made_at=self.t, data={'machine': m['name'], 'works': works,
+                        'results': [r[0] for r in db.all("SELECT fence FROM session WHERE machine = ? AND task = 'build' AND work IN (SELECT value FROM json_each(?)) ORDER BY id", m['id'], json.dumps(works))]})      # GitHub answered or nobody asked: these may go too
             if self.rule('signed out') and (m['down_at'] is not None and self.t - m['down_at'] > DAY / 2 or m['up'] and m['disk'] >= FULL):
                 cause, what = (f'machine:{m["id"]}:{m["down_at"]}', 'is off') if not m['up'] else (f'disk:{m["id"]}', 'has no room left on its disk')
                 if not self.asked_lately(cause):
@@ -497,6 +500,7 @@ class Engine(Reports):
                 last = db.row("SELECT * FROM session WHERE project = ? AND about = ? AND task = 'scan' ORDER BY id DESC LIMIT 1", p['id'], scan['name'])
                 if not last or (last['ended_at'] is not None and self.t - last['started_at'] >= (scan['every'] if last['ending'] == 'done' else min(3600, scan['every']))):
                     out.append(((1, p['rank'], 0, self.t), 'scan', p, None, scan['name'], None, self.here(self.crew(p['id'], 'watch')), False))
+            out += self.packages(p)
             main, ask_main, retest = self.trials(p['id'], '', p['tip']), not self.checked(p), []
             for w in self.works(p, 'waiting', 'workshop', 'inspection'):
                 if w['held'] or self.open_session(w['id']) or (w['after'] and not db.value('SELECT merged FROM work WHERE id = ?', w['after'])):
@@ -507,7 +511,7 @@ class Engine(Reports):
                 order = (0 if w['urgent'] and self.rule('first') else 1 if begun else 2, p['rank'] - up, w['rank'], since, w['id'])
                 if w['stage'] != 'inspection':
                     agents, goes_on = self.builders(w)
-                    out.append((order, 'build', p, w, '', None, agents, goes_on))
+                    out.append((order, 'build', p, w, '', w['head'] if goes_on else None, agents, goes_on))
                     continue
                 failed = {r['agent'] for r in self.check_failures(w)}
                 left = [n for n in json.loads(w['checks']) if n == 'test' and self.trials(p['id'], w['head'], p['tip']) != 'passed'
@@ -525,6 +529,20 @@ class Engine(Reports):
             if main is None and (ask_main or db.value("SELECT 1 FROM work WHERE project = ? AND repairs = 'main' AND merged IS NULL AND dropped IS NULL", p['id'])) and self.again(p, 'check', asked):
                 out.append(((0, p['rank'], 0, self.t), 'check', p, None, 'test', '', self.here(self.crew(p['id'], 'test')), False))
         return sorted(out, key=lambda t: t[0])
+
+    def packages(self, p):
+        """Install once what the main version needs, on each machine that runs its tests. Nobody waits for it: until it is there, everyone installs alone."""
+        if not p['lock'] or p['lock_tip'] != p['tip'] or not self.rule('ready') or self.db.value("SELECT 1 FROM session WHERE project = ? AND task = 'ready' AND ended_at IS NULL", p['id']):
+            return []
+        crew = self.crew(p['id'], 'test')
+        for m in sorted({m for a in crew for m in self.places[a['id']] if self.machines[m]['up']}):
+            past = self.db.all("SELECT about, ending, ended_at FROM session WHERE project = ? AND machine = ? AND task = 'ready' ORDER BY id DESC LIMIT ?", p['id'], m, TRIES)
+            if any(s['about'] == p['lock'] and s['ending'] == 'done' for s in past[:1]):
+                continue
+            bad = [s for s in past if s['about'] == p['lock'] and s['ending'] in ('lost', 'quiet', 'late', 'failed')]
+            if len(bad) < TRIES and (not bad or self.t - bad[0]['ended_at'] >= 60 * 4 ** len(bad)):
+                return [((1, p['rank'], 0, self.t), 'ready', p, None, p['lock'], None, [{**a, 'machine': m} for a in crew if m in self.places[a['id']]], False)]
+        return []
 
     def again(self, p, task, asked):
         """Work of the project itself, not of one job: wait longer after each failure, and ask after the fourth."""
