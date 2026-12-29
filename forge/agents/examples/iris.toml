@@ -1,0 +1,7 @@
+# Reads what Codex built.
+name = "iris"
+kind = "inspector"
+looks_at = "code"
+model = "claude"
+needs = ["web"]
+memory = 4

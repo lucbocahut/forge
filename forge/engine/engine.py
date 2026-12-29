@@ -9,7 +9,7 @@ from .reports import Reports
 
 QUIET, DAY = 600, 86400
 TRIES = 4            # failures of one job before the person is asked
-SOONEST = 60         # let a burst of comments end before the manager reads it
+SOONEST = 60         # when a second message came within the last minute, let the burst end first
 SYNC = 1800          # ask GitHub for everything this often, whatever it reported
 JUMP = 600           # a longer gap between two calls means the engine was off or the clock moved
 RELEASE_TIME = 7200
@@ -108,7 +108,7 @@ class Engine(Reports):
                 WHERE r.state = 'running' AND p.state = 'on' ''')]
             for r in db.all('''SELECT s.id, s.fence, s.task, s.about, s.work, s.head, s.tip, s.reason, w.title, a.name AS agent, a.model, m.name AS machine, p.name AS project, c.fence AS continues
                     FROM session s JOIN agent a ON a.id = s.agent JOIN machine m ON m.id = a.machine JOIN project p ON p.id = s.project LEFT JOIN session c ON c.id = s.continues LEFT JOIN work w ON w.id = s.work
-                    WHERE s.ended_at IS NULL AND s.seen IS NULL AND p.state = 'on' ORDER BY s.id'''):
+                    WHERE s.ended_at IS NULL AND s.seen IS NULL AND p.state = 'on' ORDER BY +s.id'''):
                 row = dict(r)
                 row['events'] = [dict(e) for e in db.all('SELECT id, kind, work, number, data FROM event WHERE session = ? ORDER BY id', row.pop('id'))]
                 out.append(dict(do='start', **row))
@@ -265,7 +265,7 @@ class Engine(Reports):
 
     def asked_lately(self, cause):
         """'Not now' holds for a day."""
-        return self.db.value('SELECT 1 FROM question WHERE cause = ? AND coalesce(ended_at, ?2) > ?2 - 86400', cause, self.t)
+        return self.db.value('SELECT 1 FROM question WHERE cause = ?1 AND how IS NOT \'withdrawn\' AND coalesce(ended_at, ?2) > ?2 - 86400', cause, self.t)
 
     def questions(self):
         for q in self.db.all('SELECT * FROM question WHERE ended_at IS NULL'):
@@ -372,10 +372,9 @@ class Engine(Reports):
             return False
         if len(failed) % 3 == 0 and self.rule('thrice'):
             cause = f'releases:{p["id"]}:{last}'
-            if not self.db.value('SELECT 1 FROM question WHERE cause = ?', cause):
+            if not self.db.value("SELECT 1 FROM question WHERE cause = ? AND how IN ('answered', 'default')", cause):      # a withdrawn one is asked again
                 self.ask(cause, 'releases', p['id'], f'{len(failed)} releases of {p["name"]} failed in a row.', 'The repairs so far did not help.',
                          [{**TRY, 'text': 'Try one more repair'}, STOP], 0, 'After a day Forge tries one more repair.')
-            if not self.db.value("SELECT 1 FROM question WHERE cause = ? AND how IN ('answered', 'default')", cause):
                 return False
         self.repair(p, 'release', f'release:{last}', 'Repair the failed release', 'The newest version did not start.', last)
         return False
@@ -471,8 +470,8 @@ class Engine(Reports):
         db, out = self.db, []
         for p in self.projects():
             asked = {r[0] for r in db.all("SELECT cause FROM question WHERE project = ? AND kind = 'helpless' AND ended_at IS NULL", p['id'])}
-            waiting = db.row('SELECT min(at) AS first, max(at) AS last FROM event WHERE project = ? AND handled_at IS NULL AND tries < ?', p['id'], TRIES if self.rule('alone') else 9e9)
-            if waiting['first'] is not None and (self.t - waiting['last'] >= SOONEST or self.t - waiting['first'] >= 5 * SOONEST) and self.again(p, 'manage', asked):
+            waiting = db.row('SELECT min(at) AS first, max(at) AS last, count(CASE WHEN at > ? - 60 THEN 1 END) AS n FROM event WHERE project = ? AND handled_at IS NULL AND tries < ?', self.t, p['id'], TRIES if self.rule('alone') else 9e9)
+            if waiting['first'] is not None and (waiting['n'] == 1 or self.t - waiting['last'] >= SOONEST or self.t - waiting['first'] >= 5 * SOONEST) and self.again(p, 'manage', asked):
                 out.append(((0, p['rank'], 0, waiting['first']), 'manage', p, None, '', None, [a for a in self.agents if a['manages'] == p['id'] and self.awake(a)], False))
             for scan in json.loads(p['scans']):
                 last = db.row("SELECT * FROM session WHERE project = ? AND about = ? AND task = 'scan' ORDER BY id DESC LIMIT 1", p['id'], scan['name'])
@@ -544,7 +543,7 @@ class Engine(Reports):
                 room[a['machine']][0] -= a['memory_mb']
                 room[a['machine']][1] += 1
             elif urgent and task == 'build' and agents and self.rule('pause'):
-                self.pause(w, agents)
+                self.pause(w, agents, busy, room)
 
     def look(self):
         self.agents = self.db.all('''SELECT a.*, m.up, m.disk, o.state, o.until FROM agent a JOIN machine m ON m.id = a.machine LEFT JOIN model o ON o.name = a.model
@@ -555,7 +554,7 @@ class Engine(Reports):
         db = self.db
         last = db.row("SELECT id FROM session WHERE work = ? AND task = 'build' AND agent IN (SELECT id FROM agent WHERE model IS ?) ORDER BY id DESC LIMIT 1", w['id'], a['model']) if goes_on else None
         limit = MINUTES.get(task) or w['minutes_limit']
-        s = db.add('session', agent=a['id'], project=p['id'], work=w and w['id'], task=task, about=about, head=head, tip=p['tip'], continues=last and last['id'],
+        s = db.add('session', agent=a['id'], model=a['model'], project=p['id'], work=w and w['id'], task=task, about=about, head=head, tip=p['tip'], continues=last and last['id'],
                    reason='repair' if w and w['repairs'] else task, fence=f'pending:{a["id"]}', started_at=self.t, progress_at=self.t, deadline=self.t + limit * 60)
         db.write('UPDATE session SET fence = ? WHERE id = ?', f's{s}', s)
         if task == 'manage':
@@ -566,15 +565,13 @@ class Engine(Reports):
             for e in some:
                 db.write('UPDATE event SET session = ? WHERE id = ?', s, e)
 
-    def pause(self, w, agents):
-        """Ask one ordinary builder to make room. If somebody is already leaving, that is enough."""
-        machines = {a['machine'] for a in agents}
-        marks = ','.join('?' * len(machines))
-        if self.db.value(f'SELECT 1 FROM session s JOIN agent a ON a.id = s.agent WHERE s.released_at IS NULL AND s.ended_at > ? AND a.machine IN ({marks})', self.t - QUIET, *machines):
-            return
-        names = {a['id'] for a in agents}
-        able = [s for s in self.db.all(f'''SELECT s.*, a.id AS who FROM session s JOIN agent a ON a.id = s.agent JOIN work w ON w.id = s.work
-            WHERE s.ended_at IS NULL AND s.task = 'build' AND NOT w.urgent AND a.machine IN ({marks}) ORDER BY s.id DESC''', *machines)]
-        for s in sorted(able, key=lambda s: s['who'] not in names)[:1]:
-            self.end(s, 'paused')
-            self.note('Paused for something that is broken for users.', s['project'], s['work'])
+    def pause(self, w, agents, busy, room):
+        """Ask one ordinary builder to make room, and only when the urgent job can then start: its own agent, or enough memory for a free one."""
+        for s in self.db.all("""SELECT s.*, a.machine, a.memory_mb FROM session s JOIN agent a ON a.id = s.agent JOIN work w ON w.id = s.work
+                WHERE s.ended_at IS NULL AND s.task = 'build' AND NOT w.urgent ORDER BY s.id DESC"""):
+            helps = [a for a in agents if a['machine'] == s['machine'] and (a['id'] == s['agent'] or a['id'] not in busy) and a['memory_mb'] <= room[s['machine']][0] + s['memory_mb']]
+            leaving = self.db.value('SELECT 1 FROM session s JOIN agent a ON a.id = s.agent WHERE s.released_at IS NULL AND s.ended_at > ? AND a.machine = ?', self.t - QUIET, s['machine'])
+            if helps and not leaving:
+                self.end(s, 'paused')
+                self.note('Paused for something that is broken for users.', s['project'], s['work'])
+                return

@@ -82,6 +82,9 @@ class Reports:
     def on_done(self, f):
         """The result of one session. Only the session that still has the job can hand one in."""
         s = self.db.row('SELECT * FROM session WHERE fence = ?', f['fence'])
+        used = f.get('used')
+        if s and used and s['tokens_out'] is None:         # spent is spent, also when the result comes too late
+            self.db.write('UPDATE session SET model = ?, tokens_in = ?, tokens_cached = ?, tokens_out = ? WHERE id = ?', used.get('model', s['model']), used['in'], used.get('cached', 0), used['out'], s['id'])
         if not s or s['ended_at'] is not None:
             return 'known' if s and s['ending'] == 'done' else 'gone'
         if f.get('away'):                  # the model refused: nobody's failure
@@ -100,6 +103,7 @@ class Reports:
         head = words(result['head'], 100)
         need(not self.db.value("SELECT 1 FROM trial WHERE head = ?", head), 'this commit was handed in before')
         self.db.write('UPDATE work SET head = ? WHERE id = ?', head, s['work'])
+        self.db.write('UPDATE session SET made = ? WHERE id = ?', head, s['id'])
         for name in result.get('checks', []):        # files that need one more check
             checks = json.loads(self.db.value('SELECT checks FROM work WHERE id = ?', s['work']))
             if name not in checks:

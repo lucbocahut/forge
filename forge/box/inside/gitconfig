@@ -1,0 +1,11 @@
+[protocol "file"]
+    allow = never
+[protocol "ext"]
+    allow = never
+[credential]
+    helper =
+[core]
+    hooksPath = /dev/null
+[user]
+    name = Forge
+    email = forge@users.noreply.github.com

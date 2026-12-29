@@ -176,6 +176,24 @@ class Words(unittest.TestCase):
         self.assertIsNone(self.question(w)['how'])
 
 
+class Facts(unittest.TestCase):
+    def test_every_session_keeps_who_did_it_and_what_became_of_it(self):
+        w, bad = play(next(i for name, i in number.items() if name.startswith('A bad day')))
+        self.assertEqual(bad, [])
+        w.db.write("UPDATE agent SET model = 'codex' WHERE model = 'claude'")      # a later change of the crew changes no history
+        rows = w.db.all('SELECT * FROM outcome')
+        self.assertEqual(len(rows), w.db.value('SELECT count(*) FROM session'))
+        for r in rows:
+            self.assertIsNotNone(r['ended_at'])
+            if r['ending'] == 'done' and r['about'] != 'test' and r['tokens_out'] is not None:
+                self.assertIn(r['model'], ('claude 5', 'codex 5'))
+        self.assertGreater(sum(r['tokens_out'] or 0 for r in rows), 0)
+        self.assertEqual({r['model'] for r in rows if r['task'] == 'build' and r['ending'] == 'done'}, {'claude 5', 'codex 5'})
+        built = [r for r in rows if r['task'] == 'build']
+        self.assertEqual(sum(bool(json.loads(r['sent_back_by'])) for r in built), w.db.value('SELECT count(DISTINCT head) FROM verdict WHERE NOT passed AND counts'))
+        self.assertGreaterEqual(sum(r['release_failed'] for r in built), 1)
+
+
 class Promises(unittest.TestCase):
     """The store refuses these even when the engine is wrong."""
 
