@@ -257,9 +257,9 @@ class FromMac(Answers):
 class Mac(ThreadingHTTPServer):
     daemon_threads, request_queue_size = True, 16
 
-    def __init__(self, phones, port):
+    def __init__(self, phones, port, answers=FromMac):
         self.phones, self.room = phones, threading.BoundedSemaphore(MANY)
-        super().__init__(('127.0.0.1', port), FromMac)
+        super().__init__(('127.0.0.1', port), answers)
 
     def process_request(self, request, address):
         if not self.room.acquire(blocking=False):

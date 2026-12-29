@@ -1,6 +1,6 @@
 """How much power a machine has, from what it says every few minutes. Pure, like allocate.py: a state and a sample in, a new state out.
 
-sample    at, battery (0..1, or None: this machine has none), charger_w (0: not connected), used_w (or None),
+sample    at, battery (0..1, or None: this machine has none), charger_w (0: not connected; None: not known), used_w (or None),
           speed (a tiny fixed calculation compared with this machine's normal, 1 is normal; or None), theirs (app builds and simulators that Forge did not start)
 state     what `follow` returned last, or None. It can be kept as JSON.
 view      what the rules in allocate.py want: level, held, theirs_until
@@ -30,11 +30,12 @@ def follow(state, sample):
         held = speed < HELD or held and speed < FREE
     theirs_at = now if sample['theirs'] else old['theirs_at']
     theirs_since = None if theirs_at is None or now - theirs_at > PAUSE else now if old['theirs_since'] is None else old['theirs_since']
-    new = {'at': now, 'battery': battery, 'charger_w': sample['charger_w'], 'used_w': sample['used_w'], 'held': held, 'theirs_since': theirs_since, 'theirs_at': theirs_at,
+    new = {'at': now, 'battery': battery, 'charger_w': sample['charger_w'], 'used_w': sample['used_w'], 'held': held, 'held_at': now if held else old.get('held_at'), 'theirs_since': theirs_since, 'theirs_at': theirs_at,
            'points': [], 'sinks': 0}
     if battery is None:
         return new | {'level': 'little' if held else 'enough'}
-    same = abs(sample['charger_w'] - old.get('charger_w', 0)) <= .2 * sample['charger_w']         # what the battery did with another charger says nothing
+    gives, gave = sample['charger_w'], old.get('charger_w', 0)
+    same = gives == gave or None not in (gives, gave) and abs(gives - gave) <= .2 * gives         # what the battery did with another charger says nothing
     points = [p for p in old['points'] if same and now - p[0] <= WINDOW] + [[now, battery]]
     change = battery - points[0][1] if now - points[0][0] >= SURE else 0
     rises = change >= .01
@@ -56,6 +57,11 @@ def view(state, now):
         level = 'little'
     return {'level': level, 'held': state['held'] and old <= STALE,
             'theirs_until': state['theirs_since'] + THEIRS if state['theirs_since'] is not None and old <= STALE else None}
+
+
+def held_since(state, since):
+    """Whether the processors were held back at some moment after `since`: what failed then says nothing about the work."""
+    return state is not None and state.get('held_at') is not None and state['held_at'] >= since
 
 
 def warning(state):

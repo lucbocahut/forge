@@ -13,6 +13,9 @@ filter = "/opt/forge/seccomp.json"
 port = 8790                            # on 127.0.0.1 only
 # address = "https://forge.example.ts.net"    # the private address in front of it, if you set one up
 
+# [power]                              # only for a Mac with a battery, see docs/power.md
+# key = "/etc/forge/power.key"
+
 [logins]                               # saved with: forge login claude < file
 claude = "/var/lib/forge/logins/claude/login.json"
 codex = "/var/lib/forge/logins/codex/login.json"

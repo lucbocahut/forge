@@ -19,7 +19,7 @@ It is no longer developed.
 | `forge/agents` | Describes the agents and builds the images they work in |
 | `forge/box` | Runs one agent in a locked container ([what protects it](forge/box/PROTECTIONS.md)) |
 | `forge/github` | Sees what happens on GitHub and does there what the engine decided ([more](docs/github.md)) |
-| `forge/mac` | Reads what a Mac build says about a commit ([more](docs/mac.md)), and lets an inspector use its app ([more](docs/phone.md)) |
+| `forge/mac` | Reads what a Mac build says about a commit ([more](docs/mac.md)), and lets an inspector use its app ([more](docs/phone.md)). `reader.py` tells Forge about the battery ([more](docs/power.md)) |
 | `forge/machines` | Knows the room on each machine and who can start where |
 | `forge/web` | The screens |
 | `forge/service` | Joins all of this in one program on a server ([more](docs/service.md)) |

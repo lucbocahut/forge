@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Starts the reader every two minutes, as the person who is signed in. docs/power.md says what to put for FOLDER and ACCOUNT. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>forge.power</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string><string>-I</string><string>FOLDER/reader.py</string><string>FOLDER</string><string>ACCOUNT</string>
+  </array>
+  <key>StartInterval</key><integer>120</integer>
+  <key>RunAtLoad</key><true/>
+  <key>ProcessType</key><string>Standard</string>
+  <key>StandardErrorPath</key><string>FOLDER/last-error.txt</string>
+</dict>
+</plist>

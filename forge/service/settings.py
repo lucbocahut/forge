@@ -59,6 +59,8 @@ class Settings:
     screens: int | None = 8790
     address: str = ''                 # where a person reaches the screens, such as https://forge.example.ts.net
     phones: int = 8792                # where the simulators of the Mac connect, on 127.0.0.1
+    power: Path | None = None         # the file with the key of the Mac's reader; without it nobody listens
+    readers: int = 8793               # where that reader sends its numbers, on 127.0.0.1
     ship_as: tuple = ()               # put in front of every release program, such as sudo -n -u forge-release --
     profile: str = 'forge-box'        # the name of the protection profile
     filter: str | None = None         # the file with the system calls an agent may use
@@ -121,13 +123,16 @@ def read(path):
         data = tomllib.loads(path.read_text())
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise Refused(f'{path.name} cannot be read ({error}).') from None
-    top = take(path.name, data, root=str, agents=str, machine=dict, github=dict, logins=dict, screens=dict, phone=dict, release=dict, projects=dict)
+    top = take(path.name, data, root=str, agents=str, machine=dict, github=dict, logins=dict, screens=dict, phone=dict, power=dict, release=dict, projects=dict)
     if top.get('machine', {}).get('name') == MAC:
         raise Refused('machine: "mac" is the name of the Mac that GitHub builds on.')
     machine = take('machine', top.get('machine', {}), name=str, keep=int, tests=int, minutes_a_day=float, profile=str, filter=str)
     github = take('github', top.get('github', {}), app=int, key=str, me=str)
     screens = take('screens', top.get('screens', {}), port=int, address=str)
     phone = take('phone', top.get('phone', {}), port=int)
+    power = take('power', top.get('power', {}), key=str, port=int)
+    if power and not Path(power.get('key', '')).is_absolute():
+        raise Refused('power: key must be the full path of a file.')
     release = take('release', top.get('release', {}), **{'as': list})
     logins = take('logins', top.get('logins', {}), claude=str, codex=str)
     folder = path.parent / top.get('agents', 'agents')
@@ -151,7 +156,8 @@ def read(path):
         machine=machine.get('name', 'server'), keep=files.number('machine', 'keep', machine.get('keep', 4), 1, 1024), tests=files.number('machine', 'tests', machine.get('tests', 2), 1, 16),
         minutes=machine.get('minutes_a_day'), profile=machine.get('profile', 'forge-box'), filter=machine.get('filter'), logins={k: Path(v) for k, v in logins.items()},
         app=github.get('app'), key=Path(github['key']) if 'key' in github else None, me=github.get('me', 'forge[bot]'),
-        screens=files.number('screens', 'port', screens['port'], 1024, 65535) if 'port' in screens else 8790, address=address, phones=files.number('phone', 'port', phone.get('port', 8792), 1024, 65535), ship_as=release.get('as', ()))
+        screens=files.number('screens', 'port', screens['port'], 1024, 65535) if 'port' in screens else 8790, address=address, phones=files.number('phone', 'port', phone.get('port', 8792), 1024, 65535), power=Path(power['key']) if power else None,
+        readers=files.number('power', 'port', power.get('port', 8793), 1024, 65535), ship_as=release.get('as', ()))
 
 
 def on_a_phone(settings, a):
@@ -174,6 +180,8 @@ def furnish(db, settings, size_mb, processors):
             fixed_mb = excluded.fixed_mb, processors = excluded.processors''', s.machine, size_mb, min(s.keep * 1024, size_mb), processors, json.dumps(meant))
         machine = db.value('SELECT id FROM machine WHERE name = ?', s.machine)
         db.write("""INSERT INTO machine (name, size_mb, processors, offers) VALUES (?, 16384, 8, '{"xcode": 1}') ON CONFLICT DO NOTHING""", MAC)
+        if not s.power:
+            db.write('UPDATE machine SET power = NULL')        # nobody listens any more, so nothing is known
         mac = db.value('SELECT id FROM machine WHERE name = ?', MAC)      # only GitHub starts something there; the engine must know that it does one thing at a time
         for rank, p in enumerate(s.projects.values(), 1):
             row = dict(ship=p.ship, checks=json.dumps(['test', *p.checks, *(['mac'] if p.mac else [])]),

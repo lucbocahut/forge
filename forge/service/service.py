@@ -26,7 +26,8 @@ from forge.engine import Engine, Store
 from forge.github import project as github
 from forge.github.store import Store as Remembered
 from forge.github.wire import Away
-from forge.mac import check as mac
+from forge.mac import check as mac, power
+from forge.mac.phones import Mac as Door
 from forge.machines import inventory
 
 from . import briefs
@@ -401,6 +402,34 @@ class Mac(Part):
         return 60
 
 
+class Power(Part):
+    """What the reader on the Mac sends, see forge/mac/power.py. This machine runs on that Mac, so it has the same battery."""
+
+    def open(self):
+        super().open()
+        key = self.forge.settings.power.read_text().strip()
+        if len(key) < 32:
+            raise ValueError('the key of the reader is too short')
+        self.heard = None
+        self.door = Door((key, self.take), self.forge.settings.readers, power.FromReader)
+        threading.Thread(target=self.door.serve_forever, daemon=True).start()
+
+    def take(self, said):
+        self.heard = said
+        self.poke()
+
+    def turn(self):
+        said, self.heard = self.heard, None
+        if said:
+            self.tell({'kind': 'power', 'machines': [MAC, self.forge.settings.machine], **said})
+        return 60
+
+    def close(self):
+        if hasattr(self, 'door'):
+            self.door.shutdown(), self.door.server_close()
+        super().close()
+
+
 class Phones(Part):
     """Lets the simulators of the Mac in, and ends those that are late, silent or not wanted any more."""
 
@@ -477,6 +506,8 @@ class Forge:
         self.parts += [part(self, p) for p in settings.projects.values() for part in ((Gate, Ship) if p.ship == 'script' else (Gate,))]
         if any(p.mac for p in settings.projects.values()):
             self.parts.append(Mac(self, MAC))
+        if settings.power:
+            self.parts.append(Power(self, 'power'))
         self.bridge = Bridge(self, Store) if any(on_a_phone(settings, a) for a in settings.crew.values()) else None
         if self.bridge:
             self.parts.append(Phones(self, 'phones'))
