@@ -43,6 +43,14 @@ def mac_said(db, work, head):
     return ('failed', 'passed')[got] if got is not None else db.value("SELECT state FROM public WHERE work = ? AND head = ? AND json_type(failed) = 'object'", work, head)
 
 
+def awaits_simulator(db, project, head):
+    """Whether an inspector will still come for the simulator with exactly this commit. When the main branch has moved past it nobody does, unless one has begun already: it is brought up to date first, and that is another commit."""
+    return bool(db.value('''SELECT 1 FROM work w JOIN project p ON p.id = w.project WHERE p.name = ? AND p.state = 'on' AND w.head = ? AND w.merged IS NULL AND w.dropped IS NULL
+        AND EXISTS (SELECT 1 FROM json_each(w.checks) WHERE value = 'simulator') AND NOT EXISTS (SELECT 1 FROM verdict v WHERE v.work = w.id AND v.head = w.head AND (v.name = 'simulator' OR NOT v.passed))
+        AND (w.built_on = p.tip OR NOT EXISTS (SELECT 1 FROM json_each(w.checks) WHERE value = 'mac')
+            OR EXISTS (SELECT 1 FROM session s WHERE s.work = w.id AND s.head = w.head AND s.about = 'simulator' AND s.ended_at IS NULL))''', project, head))
+
+
 class Reports:
     def report(self, now, fact):
         with self.db.together():

@@ -1187,6 +1187,15 @@ def _(w):
     return lambda: say(not_built_again=w.begun.get(1, 0) < 2, asked_something=asked(w))
 
 
+@scenario('The main branch moves on while a simulator waits', 3)
+def _(w):
+    w.mac_minutes = (13, 0)
+    for k in range(6):
+        for minute, checks in enumerate(([], ['simulator'], ['simulator', 'privacy'], [])):
+            w.at(8 * H + 240 * k + minute, lambda checks=checks: w.issue('pocket', 20, fail=0, checks=checks))
+    return lambda: say(held_the_mac_for_an_old_commit=w.behind_main > 0, asked_something=asked(w))
+
+
 def chaos(seed, crash=True, without=(), layout='one mac', workshop=None):
     """A random week of disasters. The engine itself dies at random writes, all week."""
     w = World(seed, without, layout=layout, workshop=seed % 2 == 1 if workshop is None else workshop)

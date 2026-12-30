@@ -6,6 +6,7 @@ import threading
 import time
 
 from forge.box.runner import NotYet
+from forge.engine.reports import awaits_simulator
 from forge.github.wire import Away, Wire
 from forge.mac import check
 from forge.mac.phones import Phones
@@ -49,8 +50,7 @@ class Bridge:
         db = self.store(self.forge.path)
         try:
             db.db.execute('PRAGMA busy_timeout = 10000')
-            return bool(db.value('''SELECT 1 FROM work w JOIN project p ON p.id = w.project WHERE p.name = ? AND p.state = 'on' AND w.head = ? AND w.merged IS NULL AND w.dropped IS NULL
-                AND EXISTS (SELECT 1 FROM json_each(w.checks) WHERE value = 'simulator') AND NOT EXISTS (SELECT 1 FROM verdict v WHERE v.work = w.id AND v.head = w.head AND (v.name = 'simulator' OR NOT v.passed))''', repo, head))
+            return awaits_simulator(db, repo, head)
         finally:
             db.db.close()
 

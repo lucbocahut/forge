@@ -11,7 +11,7 @@ agent ── tools ──> its gateway ── socket ──> Forge (127.0.0.1:87
 3. The Mac check counts as passed from here on, so the engine can start the inspector. It gets the phone with its commit, for 20 minutes at most.
 4. When its session ends, the driver ends, and the build removes its simulator.
 
-Nothing is built twice, and the build keeps the Mac's one place all the time. A phone waits 15 minutes for its inspector. If the inspector comes too late, Forge has the same commit built once more; after four builds the inspector starts without a phone and answers `blocked`.
+Nothing is built twice, and the build keeps the Mac's one place all the time. A phone waits 15 minutes for its inspector. It is let go sooner when nobody will come: when the commit was sent back, or when the main branch moved past it, because it is then brought up to date and built anew. If the inspector comes too late, Forge has the same commit built once more; after four builds the inspector starts without a phone and answers `blocked`.
 
 ## What it can do
 

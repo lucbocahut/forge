@@ -9,6 +9,7 @@ import json
 import random
 
 from forge.engine import Engine, Store
+from forge.engine.reports import awaits_simulator
 
 H, DAY = 60, 1440
 CREW = [  # name, role, model, machine (None: any that offers what it needs), GB, can
@@ -84,6 +85,7 @@ class World:
         self.vague = False                    # a model at its limit does not say until when
         self.builds, self.mac_free, self.mac_silent = {}, 0.0, 0.0     # what GitHub's runner on the Mac did with each commit; until when the Mac is off; how often it fails by itself
         self.on_mac, self.asked_for = None, None     # the one build that has the Mac, also while it holds its simulator; since when a builder with a workshop wants to be next
+        self.behind_main = 0                 # minutes the Mac held a simulator for a commit that the main branch had moved past
         self.idle, self.once_more = 0.0, []   # minutes the Mac held a simulator for an inspector that nothing but Forge kept away; good commits built again only for their inspector
         self.workshop, self.desks, self.shop = workshop, {}, None      # a builder that tries things on the Mac: what is left of each of its jobs, and who has the Mac
         self.line, self.behind, self.mac_minutes = [], [], (15, 20)    # builds that came meanwhile; minutes they waited for a workshop; how long a build takes, at least and by chance
@@ -523,14 +525,14 @@ class World:
         if b['result'] == 'passed' and self.machines['mac']['up']:
             if any(b['user'] in m['live'] for m in self.machines.values()) or b['user'] is None and self.now - b['holds'] < 16 and self.wants_look(b['about']):
                 self.idle += b['user'] is None and not wanted and not self.db.value("SELECT 1 FROM session WHERE work = ? AND ended_at IS NULL AND NOT on_mac", b['about'][1])
+                self.behind_main += b['user'] is None and not wanted and bool(self.db.value('SELECT w.built_on <> p.tip FROM work w JOIN project p ON p.id = w.project WHERE w.id = ? AND NOT EXISTS (SELECT 1 FROM session WHERE work = w.id AND ended_at IS NULL AND about = \'simulator\')', b['about'][1]))
                 return self.at(self.now + 1, self.hold, b)
         self.on_mac = None
         self.next_build()
 
     def wants_look(self, about):
         """As the service asks it: exactly this commit still waits for its inspector, and nobody sent it back."""
-        return bool(self.db.value("""SELECT 1 FROM work w WHERE w.id = ? AND w.head = ? AND w.merged IS NULL AND w.dropped IS NULL AND EXISTS (SELECT 1 FROM json_each(w.checks) WHERE value = 'simulator')
-            AND NOT EXISTS (SELECT 1 FROM verdict v WHERE v.work = w.id AND v.head = w.head AND (v.name = 'simulator' OR NOT v.passed))""", *about[1:]))
+        return awaits_simulator(self.db, about[0], about[2])
 
     def phone(self, c):
         """Whether the inspector has the simulator with its commit. If none is there or coming, the commit is built once more, up to four times in all."""
