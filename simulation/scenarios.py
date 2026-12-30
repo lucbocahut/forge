@@ -354,9 +354,9 @@ def _(w):
 def _(w):
     w.flaky = .2
     day(w, 18)
-    sent = lambda: count(w, "verdict v JOIN work w ON w.id = v.work WHERE v.name = 'test' AND NOT v.passed AND v.counts")
+    sent = lambda: sum('test' not in w.heads[r[0]]['bugs'] for r in w.db.all("SELECT head FROM verdict WHERE name = 'test' AND NOT passed AND counts"))      # not those that are really broken
     once = "verdict v WHERE v.name = 'test' AND NOT v.passed AND v.counts AND (SELECT count(*) FROM trial t WHERE t.head = v.head AND t.result = 'failed') < 2"
-    return lambda: say(sent_back_for_nothing=sent() > 5, sent_back_after_one_failure=count(w, once))
+    return lambda: say(sent_back_for_nothing=sent() > 4, sent_back_after_one_failure=count(w, once))
 
 
 @scenario('The main version itself is broken')

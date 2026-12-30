@@ -443,6 +443,21 @@ class Place(unittest.TestCase):
         self.db.write("UPDATE work SET head = 'h3' WHERE id = 2")
         self.assertEqual(self.mac(7), [])
 
+    def test_what_another_thread_wrote_counts_at_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'engine.sqlite'
+            self.db.db.execute('VACUUM INTO ?', (str(path),))
+            one, other = Store(str(path)), Store(str(path))
+            engine = Engine(one)
+            engine.look()
+            self.assertEqual(engine.asked_at(1), self.t)
+            other.add('effect', key='again:1', project=self.p, work=1, kind='again', data={'head': 'h1'}, state='done', made_at=self.t, ended_at=self.t + 5)
+            engine.report(self.t + 6, {'kind': 'done', 'fence': 'mac:1:h1', 'result': {'head': 'h1', 'state': 'passed'}})
+            self.assertTrue(one.value("SELECT 1 FROM event WHERE key = ?", f'mac said:h1:{self.t + 5}'))
+            engine.step(self.t + 7)
+            self.assertEqual(engine.asked_at(1), self.t + 5)
+            one.db.close(), other.db.close()
+
     def test_a_silent_mac_is_noticed(self):
         self.assertEqual((self.mac(159 * 60), self.mac(161 * 60)), ([], [1, 2]))
         self.db.write("UPDATE machine SET up = 0 WHERE name = 'mac'")

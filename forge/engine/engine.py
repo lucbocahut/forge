@@ -103,7 +103,7 @@ class Engine(Reports):
         with self.db.together():
             self.tick(now)
             if self.db.setting('mode', 'stopped') == 'running':
-                self.read = self.seen = None
+                self.read, self.seen, self.asked = None, None, (None, {})       # another thread may have written since
                 self.sessions()
                 self.look()
                 self.empty()
