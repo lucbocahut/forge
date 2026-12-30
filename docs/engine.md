@@ -29,7 +29,7 @@ While other checks run on a commit, the engine looks at its Mac build too, with 
 
 - A check goes first: no, while the Mac owes an answer about a commit in inspection of any project, or an inspector uses the simulator. A commit that was sent back does not count, nor one that is held, nor one nobody heard of for 160 minutes. So a builder never waits for its own old commit.
 - Many checks in a row: after 30 minutes behind them the builder has the Mac for 20 minutes, and checks wait. Whoever starts jobs on the Mac has to let the workshop take the next free place then; the engine cannot order what GitHub has queued.
-- No new one from 20% battery on, and none at all from 10%. No new one while somebody else builds an app there.
+- No new one from 20% battery on, and none at all from 10%. No new one while somebody else builds an app there and power or memory is short ([power](power.md)).
 
 A builder may end with the outcome `waits`, reported as `result` {"waits": "mac"}. That is no failure. Its files are kept, the job rests, and the same agent goes on from there once a new workshop may open; who has waited longest goes first. Every fourth time, or after two hours in one go, the manager hears of it as a failure with the cause `machine` and a `why`.
 

@@ -374,8 +374,8 @@ class Workshop(unittest.TestCase):
         finally:
             self.assertEqual(self.db.db.total_changes, before)
 
-    def power(self, battery, at, charger_w=0):
-        Engine(self.db).report(at, {'kind': 'power', 'machines': ['mac', 'linux'], 'battery': battery, 'charger_w': charger_w, 'used_w': 40, 'speed': 1, 'theirs': False})
+    def power(self, battery, at, charger_w=0, **more):
+        Engine(self.db).report(at, {'kind': 'power', 'machines': ['mac', 'linux'], 'battery': battery, 'charger_w': charger_w, 'used_w': 40, 'speed': 1, 'theirs': False, **more})
 
     def test_a_check_goes_first_until_the_mac_has_answered(self):
         self.assertIsNone(self.may())
@@ -394,6 +394,12 @@ class Workshop(unittest.TestCase):
         self.db.set('time', 1000)
         self.db.write('''INSERT INTO public VALUES (1, 'h1', 'failed', '["lint"]', 0)''')
         self.assertIsNone(self.may())                          # sent back: its own builder needs the Mac now
+
+    def test_somebody_elses_build(self):
+        for at, free_gb, new in ((2000, 32, True), (2120, 20, False), (2240, None, False)):
+            self.power(.9, at, 96, theirs=1, free_gb=free_gb)
+            self.assertEqual((self.may('new') is None, self.may('open')), (new, None), free_gb)
+        self.assertEqual(self.may('new'), 'Somebody else builds an app on the Mac.')
 
     def test_the_battery(self):
         for battery, new, open_ in ((.5, True, True), (.2, False, True), (.1, False, False)):

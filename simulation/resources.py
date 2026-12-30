@@ -33,7 +33,7 @@ class Broken(Exception):
 
 
 class World:
-    def __init__(self, seed=0, per_day=30, patience=allocate.PATIENCE, order='finish', allowance=600, vm=32, crew=CREW, first=False, processors=8, others=1.5, iphone=None, again=False, chargers=None, battery=1.0, guard=True):
+    def __init__(self, seed=0, per_day=30, patience=allocate.PATIENCE, order='finish', allowance=600, vm=32, crew=CREW, first=False, processors=8, others=1.5, iphone=None, again=False, chargers=None, battery=1.0, guard=True, says_memory=True):
         self.rnd, self.minute, self.patience, self.order = random.Random(seed), 0, patience, order
         self.per_day, self.allowance, self.first, self.others, self.iphone, self.again, self.wrong = per_day, allowance, first, others, iphone, again, 0
         self.machines = {'mac': {'name': 'mac', 'size_mb': 64 * GB, 'fixed_mb': 12 * GB, 'inside': None, 'up': True, 'processors': 10, 'disk': .1, 'offers': {'xcode': 1}},
@@ -47,6 +47,7 @@ class World:
         self.arrivals, self.seed, self.count = random.Random(f'{seed} arrivals'), seed, 0     # the same work comes in, whatever the rules
         # chargers: [(minute, watts)], 0 without one; None: a computer without a battery. guard: the rules for power are on
         self.chargers, self.battery, self.guard, self.state, self.warned, self.held, self.dead, self.blamed, self.levels = chargers, battery, guard, None, [], False, 0, 0, []
+        self.says_memory, self.behind, self.wrong_app = says_memory, 0, 0       # whether the reader says how much memory is free; minutes in which work waits for somebody else's build
         self.theirs, self.reader = 0, 1.0                    # app builds of somebody else; how often the reader on the Mac is heard
         self.why, self.busy = {}, random.Random(f'{seed} busy')
 
@@ -113,6 +114,7 @@ class World:
             if a['request'] != request['id'] or a['answer'] == 'wait' and not a['why']:
                 raise Broken('no answer, or no reason')
             self.why[job['id']] = a.get('why')
+            self.behind += a.get('code') == 'their build'
             job['no_room'] = (job['no_room'] or now) if a.get('no_room') else None
             if a['answer'] == 'grant':
                 self.begin(job, a)
@@ -150,6 +152,7 @@ class World:
                 job['halfway'] = None
             elif s['task'] in ('test', 'simulator') and s['starved']:           # nothing was wrong with the work, but it goes back
                 self.wrong += 1
+                self.wrong_app += s['task'] == 'simulator'
                 if self.again or s['held'] and self.guard:
                     job['left'].insert(0, s['task'])
                     return
@@ -203,12 +206,16 @@ class World:
         speed = (uses - 14) / (wants - 14) if self.held else 1
         if self.minute % 2 == 0 and self.machines['mac']['up'] and self.busy.random() < self.reader:
             before = self.state
-            self.state = power.follow(before, {'at': self.minute * 60.0, 'battery': round(self.battery, 2), 'charger_w': gives, 'used_w': uses, 'speed': speed, 'theirs': self.theirs})
+            self.state = power.follow(before, {'at': self.minute * 60.0, 'battery': round(self.battery, 2), 'charger_w': gives, 'used_w': uses, 'speed': speed, 'theirs': self.theirs, 'free_gb': self.free() if self.says_memory else None})
             self.levels.append(self.state['level'])
             told = power.warning(self.state)
             if told and (not self.warned or self.warned[-1][1] != gives):
                 self.warned.append((self.minute, gives, told['empty_at'] / 60))
         return speed
+
+    def free(self):
+        """What the Mac says is free: the virtual machine counts with what it really holds."""
+        return (self.machines['mac']['size_mb'] - sum(self.other.values()) - sum(s['uses'] for s in self.live.values())) / GB
 
     def step(self):
         self.minute += 1
@@ -264,7 +271,7 @@ class World:
         flow = [t for *_, t in self.shipped] + [self.minute - j['made'] for j in self.jobs]
         waiting = [self.minute - j['since'] for j in self.jobs if not j['on']]
         return {'shipped': len(times), 'mean': statistics.mean(flow or [0]), 'usual': statistics.median(times or [0]), 'slow': sorted(times or [0])[int(.95 * len(times or [0]))], 'urgent': statistics.mean(urgent or [0]), 'urgent starts after': statistics.mean([w for _, u, w in self.waits if u] or [0]), 'large waits': max(large or [0]),
-                'longest wait': max([self.longest, *waiting]), 'cut off': self.stranded, 'lost': self.lost, 'killed': self.killed, 'machine full': self.disasters, 'unfinished': len(self.jobs), 'wrong': self.wrong, 'blamed': self.blamed, 'went out': self.dead, 'changes of level': sum(a != b for a, b in zip(self.levels, self.levels[1:])), 'iphone': statistics.mean([t for k, _, t in self.shipped if k == 'iphone'] or [0])}
+                'longest wait': max([self.longest, *waiting]), 'cut off': self.stranded, 'lost': self.lost, 'killed': self.killed, 'machine full': self.disasters, 'unfinished': len(self.jobs), 'wrong': self.wrong, 'blamed': self.blamed, 'behind others': self.behind, 'wrong app': self.wrong_app, 'went out': self.dead, 'changes of level': sum(a != b for a, b in zip(self.levels, self.levels[1:])), 'iphone': statistics.mean([t for k, _, t in self.shipped if k == 'iphone'] or [0])}
 
 
 def rough(world):
@@ -302,7 +309,21 @@ def travel(seed, how):
     return world
 
 
+def shared(seed, how, theirs=12, wants=5):
+    """A week on a good charger, in which somebody else builds and tests an app for two hours, three times a day."""
+    world = World(seed, **{'per_day': 35, 'iphone': .6, 'chargers': [(0, 96)]} | how)
+    before = world.other['mac'], world.others
+    for _ in range(7 * 3):
+        world.theirs, world.other['mac'], world.others = 1, before[0] + theirs * GB, before[1] + wants
+        world.run(120)
+        world.theirs, (world.other['mac'], world.others) = 0, before
+        world.run(DAY // 3 - 120)
+    return world
+
+
 def one(seed, wild, how):
+    if wild == 'shared':
+        return shared(seed, how).result()
     if wild == 'travel':
         return travel(seed, how).result()
     world = World(seed, **how)
@@ -350,6 +371,7 @@ if __name__ == '__main__':
         rs = [evening(seed, guard).result() for seed in range(weeks)]
         print(f'  the evening, {name:20}', '  '.join(f'{k} {statistics.mean(r[k] for r in rs):.1f}' for k in ('shipped', 'mean', 'lost', 'wrong', 'blamed', 'went out', 'changes of level')), flush=True)
     compare(weeks, 'a week with a laptop that is carried around, 35 jobs a day', {'no rules for power': {'guard': False}, 'with them': {}}, 'travel', per_day=35, iphone=.6)
+    compare(weeks, 'somebody else builds apps on the same Mac', {'always wait': {'says_memory': False}, 'wait only when short': {}}, 'shared')
     ways = {'nothing': {}, 'Mac agents before Linux': {'first': True}, 'repeat a starved test': {'again': True}, 'others at low priority': {'others': 0}}
     for busy in (1.5, 6, 12):
         compare(weeks, f'35 jobs a day, many for the iPhone, while other programs want {busy} processors', {n: {'others': busy} | how for n, how in ways.items()}, per_day=35, iphone=.6)

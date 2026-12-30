@@ -21,7 +21,7 @@ After 30 minutes behind checks the engine gives the builder the Mac for 20 minut
 
 ## On the Mac
 
-`forge/mac/driver/work.py` runs in the job. Before each build it makes the checkout exactly what the builder has, whatever an earlier build did to it. Build products stay, so the next build is fast. The project's own preparation runs again only when one of its files changed. The simulator starts at the first test or `open` and is off after two minutes without use, which closes the app too. None starts while another one is on, whoever has it, or while another account builds: the builder is told so. One that was dark is replaced, because it does not come back to light.
+`forge/mac/driver/work.py` runs in the job. Before each build it makes the checkout exactly what the builder has, whatever an earlier build did to it. Build products stay, so the next build is fast. The project's own preparation runs again only when one of its files changed. The simulator starts at the first test or `open` and is off after two minutes without use, which closes the app too. None starts while another one of the build account is on, nor beside the app build or simulator of another account when power or memory is short ([power](power.md)): the builder is told so. One that was dark is replaced, because it does not come back to light.
 
 Looking uses Pixel's driver, `Phone.swift`, unchanged. Here it asks the job for its next action instead of Forge, over a port the system picks. So there is one connection to Forge, and Forge checks each action and each picture as it does for Pixel.
 

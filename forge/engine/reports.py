@@ -91,7 +91,7 @@ class Reports:
         first, *others = f['machines']
         m = self.db.row('SELECT * FROM machine WHERE name = ?', first)
         state = json.loads(m['power'] or 'null')
-        new = power.follow(None if state and 'on' in state else state, {'at': self.t, **{k: f[k] for k in ('battery', 'charger_w', 'used_w', 'speed', 'theirs')}})
+        new = power.follow(None if state and 'on' in state else state, {'at': self.t, **{k: f[k] for k in ('battery', 'charger_w', 'used_w', 'speed', 'theirs')}, 'free_gb': f.get('free_gb')})
         self.db.write('UPDATE machine SET power = ? WHERE id = ?', json.dumps(new), m['id'])
         for name in others:
             self.db.write('UPDATE machine SET power = ? WHERE name = ?', json.dumps({'on': first}), name)

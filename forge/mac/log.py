@@ -39,6 +39,7 @@ ENDED, GREEN = re.compile(r'IDETestOperationsObserverDebug: ([\d.]+) elapsed -- 
 CARGO = re.compile(r'^test result: (ok|FAILED)\. (\d{1,6}) passed')
 
 # What the workflow measured: how many processors other accounts used, on average over their busiest minute.
+BESIDE = 'Forge beside: a simulator'          # another account had one open during the build
 OTHERS = re.compile(r'^Forge others: (\d{1,4}(?:\.\d+)?) of ([1-9]\d{0,3})$')
 
 # Somebody waited, and nothing came. A busy Mac does this. So does an app that hangs, crashed or lacks a button.
@@ -82,6 +83,8 @@ class Read:
     tail: str = ''
     others: tuple | None = None   # processors used by other accounts, and how many there are
     where: str = ''       # what was being done when it failed, and which tests had ended before, as far as the log shows it
+
+    beside: bool = False  # another account had a simulator open meanwhile
 
     def busy(self):
         """Others took more than half of the Mac for a minute."""
@@ -162,7 +165,7 @@ def read(log):
     # Before it, only the failed step itself: what came earlier, such as the title of a commit, is no result.
     # Without a mark nobody knows which step failed, so then everything counts.
     start = max((i for i, line in enumerate(lines[:end]) if line.startswith('##[group]Run ')), default=-1) + 1 if end < len(lines) else 0
-    found, general, failed, others = {}, {}, {}, None
+    found, general, failed, others, beside = {}, {}, {}, None, False
 
     def add(to, file, line, problem):
         one = Finding(file[:300], int(line[:9]) if line else None, problem.strip()[:PROBLEM])
@@ -175,6 +178,8 @@ def read(log):
         if i > end:
             if line.startswith('Forge crash report: '):
                 add(found, '', None, line)
+            elif line == BESIDE:
+                beside = True
             elif match := OTHERS.match(line):
                 others = max(others or (0, 0), (float(match[1]), int(match[2])))
         elif match := SWIFT_TEST.search(line):
@@ -207,4 +212,4 @@ def read(log):
     # The mark that closes GitHub's own opening lines, which show the script and its settings.
     opened = next((i + 1 for i in range(start, end) if start and lines[i] == '##[endgroup]'), start)
     tail = '\n'.join((words(whole[opened:end]) or [line for line in whole[opened:end] if line.strip()])[-TAIL_LINES:])[-TAIL:]
-    return Read(tuple(code), tuple(waited), broken, tail, others, doing(lines[start:end], bool(failed) or any(COMPARED.search(one.problem) for one in code)))
+    return Read(tuple(code), tuple(waited), broken, tail, others, doing(lines[start:end], bool(failed) or any(COMPARED.search(one.problem) for one in code)), beside)

@@ -457,7 +457,7 @@ class Picture:
             if has['held']:
                 note.append('The processors are held back. What fails now is done again later.')
             if has['theirs_until'] and has['theirs_until'] > self.t:
-                note.append(f'Somebody else builds an app, so Forge waits with its own until {self.at(has["theirs_until"])} at most.')
+                note.append(f'Somebody else builds an app and there is not enough for two, so Forge waits with its own until {self.at(has["theirs_until"])} at most.')
             note.append({'enough': '', 'little': 'One heavy job at a time.', 'very little': f'Nothing new begins before {power.CLEARLY[2]:.0%}.', 'empty': f'Everybody stopped, and their work is kept. It goes on at {power.CLEARLY[2]:.0%}.'}[has['level']])
             out.append({'name': 'Power', 'state': {'enough': 'Enough', 'little': 'Little', 'very little': 'Very little', 'empty': 'Nearly empty'}[has['level']], 'full': state['battery'], 'note': ' '.join(filter(None, note))})
         return out
