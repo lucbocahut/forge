@@ -47,11 +47,18 @@ class Settings(unittest.TestCase):
         self.furnish()
         self.assertEqual(self.db.value('SELECT state FROM project'), 'off')
 
+    def test_how_long_a_question_waits(self):
+        self.furnish()
+        self.assertEqual(self.db.setting('advice_minutes'), 60)
+        self.path.write_text(self.path.read_text() + '[questions]\nadvice_after_minutes = 90\n')
+        self.furnish()
+        self.assertEqual(self.db.setting('advice_minutes'), 90)
+
     def test_what_is_wrong_is_refused(self):
         good = self.path.read_text()
         for text in (good + 'colour = "red"\n', good.replace('people = ["Owner"]\n', ''), good.replace('test = "sh test.sh"\n', ''), good.replace('memory = 1\n', 'memory = "1"\n'), good + 'ship = "script"\n',
                      good + 'ship = "script"\nrelease = "deploy.sh"\nlive = "live.sh"\n', good + 'lock = "../x"\npackages = "x"\ninstall = "x"\n', good + 'lock = "x"\n', good + 'agents = ["nobody"]\n',
-                     good.replace(REPO, 'thing'), good.replace('root = "/', 'root = "'), good + '[github]\napp = 1\n', good + '[screens]\naddress = "forge.example.net"\n', good + '='):
+                     good.replace(REPO, 'thing'), good.replace('root = "/', 'root = "'), good + '[github]\napp = 1\n', good + '[screens]\naddress = "forge.example.net"\n', good + '[questions]\nadvice_after_minutes = 5\n', good + '='):
             self.path.write_text(text)
             with self.assertRaises(settings.Refused, msg=text[-80:]):
                 settings.read(self.path)

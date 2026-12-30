@@ -85,6 +85,7 @@ class World:
         self.results, self.pulls, self.by_person = {}, {}, set()      # what agents hold ready; pull requests; merged by a person
         self.public_fails, self.install_fails, self.takes = 0.0, False, True
         self.vague = False                    # a model at its limit does not say until when
+        self.no_repair = False                # nobody can put the main branch right
         self.builds, self.mac_free, self.mac_silent = {}, 0.0, 0.0     # what GitHub's runner on the Mac did with each commit; until when the Mac is off; how often it fails by itself
         self.on_mac, self.asked_for = None, None     # the one build that has the Mac, also while it holds its simulator; since when a builder with a workshop wants to be next
         self.behind_main = 0                 # minutes the Mac held a simulator for a commit that the main branch had moved past
@@ -354,7 +355,7 @@ class World:
 
     def spec(self, c):
         if c['title'] == 'Repair the main version':
-            return {'size': 20, 'area': None, 'fail': .1, 'repairs': 'main'}
+            return {'size': 20, 'area': None, 'fail': .1, 'repairs': 'main', 'impossible': self.no_repair}
         if c['title'] == 'Repair the failed release':
             return {'size': 25, 'area': None, 'fail': .1, 'repairs': 'release'}
         return self.specs[c['title']]
@@ -1002,6 +1003,9 @@ class World:
                     out.append(f'lost: {p} {n} was never planned')
                 elif set(stages) <= {'shipped', 'dropped'}:
                     why = db.value('SELECT dropped FROM work WHERE id = ?', i['works'][-1])
+                    if db.value('''SELECT 1 FROM question q JOIN question_work x ON x.question = q.id WHERE x.work = ?
+                            AND json_extract(q.options, '$[' || json_extract(q.data, '$.later') || '].do') = 'drop' ''', i['works'][-1]):
+                        why = 'you chose to'       # after it was made smaller: work that is over never changes
                     if 'shipped' in stages and not set(i['works']) & self.by_person or why != 'you chose to' and not i['declined']:
                         out.append(f'lost: {p} {n} {stages} {why}')
                 else:

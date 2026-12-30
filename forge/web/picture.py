@@ -3,6 +3,7 @@
 Always complete, so a page that opens halfway, or that missed something, is right after the next one.
 Everything here is a fact from the store or follows from it; how it looks is the page's business.
 """
+from datetime import date
 import json
 import re
 import time
@@ -114,7 +115,7 @@ class Picture:
         jobs = self.jobs()
         agents = [self.agent(a) for a in self.agents.values()]
         return {'time': self.at(self.t), 'running': self.running, 'jobs': jobs, 'agents': agents, 'projects': [self.project(p, jobs) for p in self.projects.values()],
-                'shipped': self.shipped(), 'questions': self.questions, 'log': self.log(), 'mac': self.mac(agents)}
+                'shipped': self.shipped(), 'questions': self.questions, 'settled': self.settled(), 'log': self.log(), 'mac': self.mac(agents)}
 
     # ---- questions
 
@@ -124,13 +125,28 @@ class Picture:
         for q in db.all('SELECT * FROM inbox'):
             p, data = self.projects.get(q['project']), json.loads(q['data'])
             works = [r[0] for r in db.all('SELECT work FROM question_work WHERE question = ?', q['id'])]
-            self.questions.append({'id': q['id'], 'project': p and f'p{p["id"]}', 'from': self.boss(q['project']) if p and q['kind'] == 'manager' else 'Forge', 'text': q['text'], 'why': q['why'], 'quiet': q['quiet'],
+            self.questions.append({'id': q['id'], 'project': p and f'p{p["id"]}', 'from': self.boss(q['project']) if p and q['kind'] == 'manager' else 'Forge', 'text': q['text'], 'why': q['why'], 'quiet': self.when(q),
                                    'options': [{'text': o['text'], 'then': o.get('then', '')} for o in json.loads(q['options'])], 'advice': q['advice'], 'own': q['kind'] == 'manager', 'rings': bool(q['rings']),
                                    'job': f'w{works[0]}' if works else f'i{q["project"]}-{data["number"]}' if q['kind'] == 'manager' else None})
             for w in works:
                 self.ask.setdefault(w, q)
             if q['kind'] == 'manager' and not works:
                 self.ask_issue[(q['project'], data['number'])] = q
+
+    def when(self, q):
+        """What happens without an answer, with the time of day."""
+        days = q['default_at'] and (date.fromtimestamp(q['default_at'] + self.shift) - date.fromtimestamp(self.t + self.shift)).days
+        at = q['default_at'] and f'{"At" if not days else "Tomorrow at" if days == 1 else f"In {days} days at"} {self.at(q["default_at"])}'
+        return re.sub(r'\bAfter (a day|an hour|\d+ (minutes|hours))\b', at, q['quiet'], count=1) if at else q['quiet']
+
+    def settled(self):
+        """What was decided without the person, until they say that it is fine, change it, or a week is over."""
+        out = []
+        for q in self.db.all('''SELECT * FROM question WHERE how = 'default' AND kind IN ('stuck', 'nobody', 'mac') AND ended_at > ? AND json_extract(data, '$.fine') IS NULL AND json_extract(data, '$.later') IS NULL ORDER BY ended_at DESC''', self.t - 7 * 86400):
+            options, p = json.loads(q['options']), self.projects.get(q['project'])
+            out.append({'id': q['id'], 'project': p and f'p{p["id"]}', 'at': self.at(q['ended_at']), 'text': q['text'], 'did': options[q['choice']]['text'], 'choice': q['choice'],
+                        'back': [{'choice': n, 'text': o['text'], 'then': o.get('then', '')} for n, o in enumerate(options) if n != q['choice']]})
+        return out
 
     # ---- who does what next
 
@@ -427,7 +443,7 @@ class Picture:
             if r['state'] == 'failed':
                 did = f'could not release {name(r["project"])}.' if r['kind'] == 'new' else f'could not bring the old version of {name(r["project"])} back.'
             out.append((r['ended_at'], 3, r['id'], 'Forge', did))
-        for h in db.all("SELECT * FROM history WHERE id > (SELECT coalesce(max(id), 0) - 60 FROM history) AND (did LIKE 'Dropped %' OR did LIKE 'No answer %' OR did LIKE 'You answered%')"):
+        for h in db.all("SELECT * FROM history WHERE id > (SELECT coalesce(max(id), 0) - 60 FROM history) AND (did LIKE 'Dropped %' OR did LIKE 'You answered%' OR did LIKE 'You took it back%')"):
             out.append((h['at'] - self.shift, 0, h['id'], 'You' if h['did'].startswith('You ') else 'Forge', h['did'][4:] if h['did'].startswith('You ') else h['did'][:1].lower() + h['did'][1:]))
         for q in db.all('SELECT * FROM question ORDER BY id DESC LIMIT 10'):
             out.append((q['asked_at'], 4, q['id'], self.boss(q['project']) if q['kind'] == 'manager' else 'Forge', f'asks you: {q["text"]}'))

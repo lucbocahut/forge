@@ -208,6 +208,52 @@ def _(w):
                        manager_not_first=count(w, "event e JOIN question q ON q.kind = 'stuck' WHERE e.kind = 'failed' AND e.handled_at < q.asked_at") < 7)
 
 
+def held(w):
+    """How many minutes each question about a job that failed too often was open."""
+    return [(q['ended_at'] - q['asked_at']) / 60 for q in asked(w, 'stuck') if q['ended_at']]
+
+
+@scenario('A job is stuck at night', 2)
+def _(w):
+    w.at(21 * H, lambda: w.issue('atlas', 30, impossible=True))
+    morning = []
+    w.at(DAY + 8 * H, lambda: morning.extend(q['how'] for q in asked(w, 'stuck')))
+    return lambda: say(never_asked=not morning, waited_for_the_morning=set(morning) != {'default'}, not_an_hour=[m for m in held(w) if not 59 <= m <= 67],
+                       neither_merged_nor_dropped=[r[0] for r in w.db.all('SELECT title FROM work WHERE merged IS NULL AND dropped IS NULL')], closed_without_a_merge=not w.merged and not w.issues['atlas'][1]['open'])
+
+
+@scenario('The main branch cannot be repaired, and nobody answers', 5)
+def _(w):
+    w.person = False
+    w.at(9 * H, lambda: w.push('atlas', broken=True))
+    w.no_repair = True
+
+    def possible():
+        w.no_repair = False
+        for spec in w.specs.values():
+            spec['impossible'] = False
+    w.at(3 * DAY, possible)
+    return lambda: say(never_asked=len(held(w)) < 3, first_two=[round(m) for m in held(w)[:2] if m > 67], without_end=[round(m) for m in held(w)[2:] if m < 1439])
+
+
+@scenario('The person wants the other thing after all', 3)
+def _(w):
+    w.person = False
+    w.at(9 * H, lambda: w.issue('atlas', 30, impossible=True, splits=99))
+    said, before = [], []
+
+    def later():
+        q = w.db.row("SELECT * FROM question WHERE kind = 'stuck' AND how = 'default'")
+        if not q or w.clock() - q['ended_at'] < 40 * 60:          # the smaller jobs are under way
+            return w.at(w.now + 1, later)
+        before.append(count(w, 'work WHERE merged IS NULL AND dropped IS NULL'))
+        said.append(q['id'])
+        w.tell(kind='answer', question=q['id'], choice=1)          # drop it
+    w.at(9 * H, later)
+    return lambda: say(nothing_to_take_back=not said or not before[0], not_noted=said and w.db.value("SELECT json_extract(data, '$.later') FROM question WHERE id = ?", said[0]) != 1,
+                       went_on=count(w, "work WHERE merged IS NULL AND dropped IS NULL"), asked_again=len(asked(w, 'stuck')) != 1, issue_closed=not w.issues['atlas'][1]['open'])
+
+
 @scenario('A job that stays impossible when made smaller', 8)
 def _(w):
     w.at(9 * H, lambda: w.issue('atlas', 30, impossible=True, splits=99))
@@ -328,7 +374,7 @@ def _(w):
     w.at(9 * H, lambda: w.issue('atlas', 30, impossible=True, splits=99))
     first = lambda: asked(w, 'stuck')[0]['asked_at']
     return lambda: say(never_asked=not asked(w, 'stuck'), asked_too_early=len(w.issues['atlas'][1]['works']) < 3, too_many_pieces=count(w, 'work WHERE made_at <= ?', first()) > 9 or len(w.issues['atlas'][1]['works']) > 25,
-                       asked_for_each_piece=len(asked(w, 'stuck')) > 2)
+                       asked_for_each_piece=len(asked(w, 'stuck')) * 4 > len(w.issues['atlas'][1]['works']))
 
 
 @scenario('A part is merged, and the other fails once', 3)

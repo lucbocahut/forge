@@ -155,7 +155,11 @@ function whole() {
         pic.running ? '' : h('span', { class: 'soft' }, 'Everything is stopped until you start it again.'),
         state.view === 'board' ? h('input', { class: 'find', type: 'search', 'aria-label': 'Search jobs', placeholder: 'Search jobs', value: state.find, oninput: (e) => show({ find: e.target.value }) }) : ''),
       player(), state.view === 'board' ? board() : floor(), hidden(),
-      h('section', { class: 'log' }, h('h2', {}, 'Decided without you'), pic.log.filter((l) => l.who !== 'You' && !l.did.startsWith('asks you')).slice(0, 4).map((l) => h('div', {}, h('span', { class: 'soft' }, l.at), h('span', {}, h('strong', {}, l.who), ' ', l.did))))),
+      h('section', { class: 'log' }, h('h2', {}, 'Decided without you'),
+        (pic.settled || []).filter(pic.inSight).map((s) => h('div', { key: `settled-${s.id}` }, h('span', { class: 'soft' }, s.at), h('span', {}, h('strong', {}, s.did), ' ', s.text, ' ',
+          s.back.map((b) => h('button', { class: 'link', title: b.then, onclick: () => act({ do: 'answer', question: s.id, choice: b.choice }) }, `${b.text} instead`)), ' ',
+          h('button', { class: 'link', onclick: () => act({ do: 'answer', question: s.id, choice: s.choice }) }, 'Fine')))),
+        pic.log.filter((l) => l.who !== 'You' && !l.did.startsWith('asks you')).slice(0, 4).map((l) => h('div', {}, h('span', { class: 'soft' }, l.at), h('span', {}, h('strong', {}, l.who), ' ', l.did))))),
     windows()];
 }
 
