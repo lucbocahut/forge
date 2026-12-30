@@ -15,6 +15,10 @@ A builder that cannot get it green ends with `failed` and says why. That goes to
 
 A test run in which no test ran is not green.
 
+## Its turn, when checks do not end
+
+After 30 minutes behind checks the engine gives the builder the Mac for 20 minutes. Forge asks for the job at once then, and once a workshop is open, no check of any project ends it during that time. **It is not certain that it opens in time.** GitHub gives the jobs of one project to the Mac in the order they were asked for, and a job of another project takes the Mac's one lock when it happens to look first. Forge may not reorder or cancel jobs. So what was queued before goes first; a check takes 4 to 30 minutes, and with one long or two normal ones in front the turn can be over before the job begins. Then it is refused, ends within seconds, and the builder waits for its next turn.
+
 ## On the Mac
 
 `forge/mac/driver/work.py` runs in the job. Before each build it makes the checkout exactly what the builder has, whatever an earlier build did to it. Build products stay, so the next build is fast. The project's own preparation runs again only when one of its files changed. The simulator starts at the first test or `open` and is off after two minutes without use, which closes the app too. None starts while another one is on, whoever has it, or while another account builds: the builder is told so. One that was dark is replaced, because it does not come back to light.

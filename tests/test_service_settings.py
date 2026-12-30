@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import unittest
 
+from forge.agents import instructions
 from forge.engine import Engine, Store
 from forge.service import backup, briefs, settings
 from forge.service.__main__ import other_form, sqlite_problem
@@ -95,6 +96,35 @@ class Settings(unittest.TestCase):
             settings.furnish(self.db, read, 32000, 8)
             a = self.db.row('SELECT a.*, m.name AS place, m.offers FROM agent a JOIN machine m ON m.id = a.machine WHERE a.name = ?', name)
             self.assertEqual((a['place'], json.loads(a['needs']), json.loads(a['can']), json.loads(a['offers'])['workshop']), (read.machine, ['workshop'], ['xcode'], 1))
+
+    def test_a_file_of_a_builder_that_needs_xcode(self):
+        """From the file to who may work where, what it is told, and what the engine answers it."""
+        crew, text = self.path.parent / 'agents', self.path.read_text()
+        crew.mkdir(exist_ok=True)
+        shutil.copy(Path(settings.__file__).parents[1] / 'agents/examples/ember.toml', crew)
+        (crew / 'plain.toml').write_text('name = "plain"\nkind = "builder"\nmodel = "claude"\nneeds = ["xcode"]\n')
+        with_mac = re.sub(r'(?m)^(people = .*)$', r'\1\nmac = 3\nworkshop = 9', text, count=1)
+        may = lambda: {r[0] for r in self.db.all("SELECT a.name FROM allowed l JOIN agent a ON a.id = l.agent") if r[0] in ('ember', 'plain')}
+        for now, who in ((text, set()), (with_mac, {'ember', 'plain'}), (text, set())):                   # on, and off again
+            self.path.write_text(now)
+            read = settings.read(self.path)
+            settings.furnish(self.db, read, 32000, 8)
+            self.assertEqual((may(), 'xcode' in read.crew['plain'].needs), (who, True))
+        self.path.write_text(with_mac)
+        read = settings.read(self.path)
+        settings.furnish(self.db, read, 32000, 8)
+        needs = {r['name']: json.loads(r['needs']) for r in self.db.all("SELECT name, needs FROM agent WHERE name IN ('ember', 'plain')")}
+        self.assertEqual({k: 'workshop' in v and 'xcode' not in v for k, v in needs.items()}, {'ember': True, 'plain': True})
+        told = instructions.ON_A_MAC
+        self.assertTrue('`waits`' in told and 'no failure' in told and 'go on here' in told)
+        repo = next(iter(read.projects))
+        ask = lambda what='new': Engine(self.db).workshop(repo, what)
+        self.assertIn('does not build', ask())                 # nothing is switched on yet
+        self.db.set('mode', 'running'), self.db.write("UPDATE project SET state = 'on'")
+        self.assertEqual((ask(), ask('open')), (None, None))
+        (crew / 'plain.toml').write_text('name = "plain"\nkind = "inspector"\nlooks_at = "code"\nmodel = "claude"\nneeds = ["xcode"]\n')
+        with self.assertRaises(settings.Refused):
+            settings.read(self.path)
 
     def test_a_copy_comes_back_without_any_sign_in(self):
         s = settings.read(self.path)

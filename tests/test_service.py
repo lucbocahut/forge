@@ -17,6 +17,8 @@ from forge.box.boundary import Boundary
 from forge.box.docker import Docker
 from forge.engine import Engine, Store
 from forge.mac.files import number
+from forge.service.service import Hands
+from forge.service.workshop import Shop
 from forge.web.picture import Picture
 from tests.box.pretend import Pretend
 from tests.box.world import git
@@ -174,6 +176,37 @@ class OnAPhone(Case):
         self.assertTrue(any('You have an iPhone' in t['instructions'] for t in self.told('check')))
         self.until(lambda: drivers[0].ended in (410, 403))
         self.until(lambda: not list((self.root / 'forge/data/phones').iterdir()))
+
+
+class Turn(unittest.TestCase):
+    """After long behind checks the builder has its turn. What GitHub has queued goes first all the same: only the order of asking is Forge's."""
+
+    def test_it_is_asked_for_at_once_when_the_turn_begins_and_refused_when_it_came_too_late(self):
+        folder, why, wants = Path(mkdtemp()), [None], []
+        self.addCleanup(shutil.rmtree, folder, True)
+        hub = SimpleNamespace(project=SimpleNamespace(repo=REPO, workshop=9), github=SimpleNamespace(want=lambda now, c: wants.append(now)), poke=lambda: None)
+        shop = Shop(SimpleNamespace(root=folder, hubs={REPO: hub}), None)
+        shop.shops.may, shop.shops.wanted, shop.shops.proofs = (lambda repo, what: why[0]), (lambda says: (REPO, says['head'], (says['run'], 1))), Papers()
+        self.addCleanup(shop.shops.shut)
+        shop.take({'fence': 'f1', 'project': REPO, 'work': 1})
+        shop.shops.seats['f1'].wants = True
+        paper = lambda run: shop.shops.hello({'head': 'c' * 40, 'run': run})
+        shop.seek(hub, 1000), shop.seek(hub, 1060)
+        self.assertEqual(wants, [1000])                         # once, and again only after ten minutes
+        why[0] = 'The Mac is needed for a check.'
+        shop.seek(hub, 1090)
+        self.assertIsNone(paper(1))                            # its job came, but a check waits: it ends, and the Mac is free
+        why[0] = None                                          # the turn begins
+        shop.seek(hub, 1120), shop.seek(hub, 1125)
+        self.assertEqual(wants, [1000, 1120])
+        self.assertTrue(paper(2))
+        self.assertEqual(shop.shops.openings(), [])
+
+    def test_what_the_machine_says_of_itself_keeps_the_place(self):
+        hands = SimpleNamespace(forge=SimpleNamespace(images=SimpleNamespace(offers={'rust': None}), shop=object()))
+        self.assertEqual(Hands.offers(hands), {'rust': None, 'workshop': 1})
+        hands.forge.shop = None
+        self.assertEqual(Hands.offers(hands), {'rust': None})
 
 
 class OnTheMacWhileItWorks(Case):
