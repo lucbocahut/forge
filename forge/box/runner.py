@@ -244,10 +244,10 @@ class Runner:
         if old.has('kept/conversation'):
             shutil.copyfile(place / 'kept/conversation', folder / 'conversation')
             task['conversation'] = old.read('outcome')['conversation']
-        if old.has('kept/changes') and (old.read('outcome')['status'] in ('stopped', 'late') or self.waits(old)) and settings['code'] == 'write' and old.task['base'] == task['base']:
+        if old.has('kept/changes') and (old.read('outcome')['status'] in ('stopped', 'late') or self.gave_way(old)) and settings['code'] == 'write' and old.task['base'] == task['base']:
             shutil.copyfile(place / 'kept/changes', folder / 'kept.bundle')
 
-    def waits(self, s):
+    def gave_way(self, s):
         """This builder stopped by itself, because the Mac was not free. It goes on with its files."""
         out = s.read('outcome', {})
         return s.command['task'] == 'build' and out.get('status') == 'ok' and isinstance(out.get('answer'), dict) and out['answer'].get('outcome') == 'waits'
@@ -369,7 +369,7 @@ class Runner:
             fact['away'] = True
         elif not program and out['status'] in ('ok', 'red', 'conflict', 'late'):
             fact['result'] = {'result': {'ok': 'passed', 'conflict': 'conflict'}.get(out['status'], 'failed')}
-        elif self.waits(s):
+        elif self.gave_way(s):
             fact['result'] = {'waits': 'mac'}
         else:
             answer = out.get('answer') if out['status'] == 'ok' else None
