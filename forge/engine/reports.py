@@ -197,6 +197,9 @@ class Reports:
         back = w and db.value('SELECT max(session) FROM verdict WHERE work = ? AND head = ? AND NOT passed', w['id'], w['head'])
         if w and w['stage'] == 'workshop' and not (back and self.rests(w)):
             return 'known'                 # somebody repairs it already
+        if back and w['stage'] == 'workshop' and result['state'] == 'passed':
+            self.db.write('''INSERT INTO public VALUES (?, ?, 'passed', '{"mac": ""}', ?) ON CONFLICT DO UPDATE SET state = 'passed', failed = excluded.failed''', w['id'], w['head'], back)
+            return 'taken'                 # it is only said to the manager: this commit was sent back for something else
         if not w or result['state'] != 'failed' or 'mac' not in json.loads(w['checks']) or self.slow_build(w['id'], w['head']):
             return 'known'
         db.write('''INSERT INTO public VALUES (?, ?, 'failed', ?, coalesce(?, (SELECT max(id) FROM session), 0)) ON CONFLICT DO UPDATE SET state = 'failed', failed = excluded.failed, after = excluded.after''',
@@ -425,11 +428,12 @@ class Reports:
         w = self.unfinished(f)
         if not w or w['head'] != f['head']:
             return 'gone'
-        if self.db.value("SELECT 1 FROM public WHERE work = ? AND head = ? AND json_type(failed) = 'object'", w['id'], f['head']):
-            return 'known'                 # the Mac already sent it back, with a reason
+        mac = self.db.value("SELECT state FROM public WHERE work = ? AND head = ? AND json_type(failed) = 'object'", w['id'], f['head'])
         failed, state = [n for n in f['failed'] if n != 'mac' or 'mac' not in json.loads(w['checks'])], f['state']
         if state == 'failed' and f['failed'] and not failed:
             state = 'running'              # only the Mac: its own check says whose fault that is
+        if mac == 'failed' or mac and state != 'failed':
+            return 'known'                 # what the Mac said stays
         self.db.write('''INSERT INTO public VALUES (?, ?, ?, ?, (SELECT coalesce(max(id), 0) FROM session)) ON CONFLICT DO UPDATE SET state = excluded.state, failed = excluded.failed''',
                       w['id'], f['head'], state, json.dumps(failed))
         return 'taken'

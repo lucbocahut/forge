@@ -230,7 +230,7 @@ class Stuck(unittest.TestCase):
     def test_the_manager_reads_how_each_try_ended_and_what_was_found(self):
         w, bad = play(number['An evening with a blocked job and one that comes closer each time'])
         self.assertEqual(bad, [])
-        [event] = w.db.all("SELECT * FROM event WHERE kind = 'tries'")
+        [event] = [e for c in w.seen.values() for e in c['events'] if e['kind'] == 'tries']
         more = json.loads(event['data'])
         self.assertEqual([t['ended'] for t in more['tries']], ['it handed in a commit'] * 4)
         self.assertEqual([(f['commit'], f['check'], 'missing' in f['finding']) for f in more['findings']], [(t['commit'], 'code', True) for t in more['tries']])
@@ -243,6 +243,24 @@ class Stuck(unittest.TestCase):
         self.assertEqual(list(reasons(w.db, 1).values()) + list(reasons(w.db, 2).values()), ['It could not go on: The commit in the assignment is not here. Missing: the older commit'])
         works = {r['id'] for r in w.db.all('SELECT id FROM work')}
         self.assertIn('stopped: It could not go on: The commit in the assignment is not here.', ' '.join(x for n in works for x in Picture(w.db).past({'id': n})))
+
+    def test_what_the_mac_said_after_the_event_was_written(self):
+        """Also for an event of the version before, which kept the findings of that moment."""
+        db = Store()
+        furnish(db)
+        ids = {r['name']: r['id'] for r in db.all('SELECT * FROM agent')}
+        project = db.value("SELECT id FROM project WHERE name = 'pocket'")
+        work = db.add('work', project=project, title='x', why='', checks=['test', 'code', 'mac'], minutes_limit=1, made_at=0, head='h1')
+        manager = db.value('SELECT id FROM agent WHERE manages = ?', project)
+        s = db.add('session', agent=manager, about='', fence='s1', project=project, machine=2, memory_mb=1, started_at=0, progress_at=0, deadline=900, reason='', task='manage', tip='pocket@0')
+        db.add('event', project=project, kind='tries', key='tries:1:0', work=work, at=0, session=s, data={'findings': [], 'commit': 'h0'})
+        read = lambda: [json.loads(e['data']) for c in Engine(db).commands() if c.get('fence') == 's1' for e in c['events']]
+        [more] = read()
+        self.assertEqual((more['mac_build'], more['commit'], more['findings']), ('not known', 'h1', []))
+        db.write("INSERT INTO public VALUES (?, 'h1', 'failed', ?, 1)", work, json.dumps({'mac': 'test X failed'}))
+        [more] = read()
+        self.assertEqual((more['mac_build'], [f['finding'] for f in more['findings']]), ('failed', ['test X failed']))
+        self.assertEqual(read(), [more])
 
 
 class GitHub(unittest.TestCase):
