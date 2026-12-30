@@ -21,7 +21,7 @@ for id, fact in p.facts():
 | Command | Does | Answer |
 |---|---|---|
 | `publish` | One commit from an agent's result, on `forge/work-<work>`, with a pull request | `published`: `head`, `pull`, changed `files` |
-| `merge` | Merges `head`, if the main branch still ends at `tip` | `effect`, with the new `tip`, and `on`: what it was really merged onto |
+| `merge` | Merges `head` onto `tip`, and only if the main branch still ends there | `effect`, with the new `tip`, and `on`: what it was really merged onto |
 | `update` | One commit that joins the branch of `work` at `head` with the main version `tip`, made by Forge itself | `published`, with the new `head` |
 | `again` | Closes the pull request of `work` at `head` and opens it again, so that GitHub builds the same commit once more | `effect` |
 | `issue`, `close` | A new issue; closes one that did not change since | `effect` |
@@ -42,12 +42,15 @@ An issue is `trusted` when a person on the list put on `ready` and nobody else c
 Every job is saved first, starts from the top each time, and looks before each step.
 
 - A branch only moves from the commit Forge knows to the next one, in one step at GitHub. There is no force.
-- GitHub allows one open pull request for a branch, and merges it once, only at the named commit.
+- GitHub allows one open pull request for a branch.
+- For a merge, Forge first makes the commit with both parents: `tip`, the main version it was tested with, and `head`. Then it moves the main branch from `tip` to that commit in one step. If anybody was faster, GitHub refuses and nothing happened. After a lost answer Forge looks whether that very commit is in the main branch.
 - An issue or comment carries a hidden mark. After a lost answer it is looked for during two minutes before it is written again.
 - Closing counts how often Forge closed the issue before, so one that a person opened again stays open.
 - `again` notes each half before it does it. After a crash the pull request always ends open.
 
-One gap is left: GitHub cannot be told which main branch to merge onto. It is read right before, and `on` in the answer says what it was.
+GitHub sees by itself that the pull request is merged, because its commit is now in the main branch. Until it says so, the branch stays.
+
+**A protected main branch** often takes changes only through the pull request. There GitHub merges, and it can be told only the head. The main version is read right before, and `on` in the answer says what it was; if that is not what was tested, the engine tests the main version before it releases anything. To close this gap too, switch on "Require branches to be up to date before merging" there.
 
 After a limit or an outage nothing is asked until the time GitHub gave, or 30 seconds, then longer each time up to 15 minutes.
 
