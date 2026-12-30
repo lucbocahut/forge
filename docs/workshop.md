@@ -1,6 +1,6 @@
 # A builder works with the Mac
 
-Issue 140. A builder for iPhone apps writes on Linux, where Swift for an iPhone cannot be built. With a workshop it can build and test on the Mac while it works. **Nothing uses this yet:** so far there are the builder's tools and Forge's side, tested with a pretend Mac.
+Issue 140. A builder for iPhone apps writes on Linux, where Swift for an iPhone cannot be built. With a workshop it can build and test on the Mac while it works. **Nothing uses this yet:** the builder's tools, Forge's side and the Mac's program work together in tests with pretend Xcode programs. No agent has the tools yet, and no project has the job.
 
 ## How it goes
 
@@ -11,6 +11,14 @@ Issue 140. A builder for iPhone apps writes on Linux, where Swift for an iPhone 
 5. Handing in will need a green build and a green test of exactly these files. The Mac's full check afterwards stays the proof.
 
 A test run in which no test ran is not green.
+
+## On the Mac
+
+`forge/mac/driver/work.py` runs in the job. Before each build it makes the checkout exactly what the builder has, whatever an earlier build did to it. Build products stay, so the next build is fast. The project's own preparation runs again only when one of its files changed. The simulator starts at the first test and is off after two minutes without one. If another account builds or has a simulator, no test starts and the builder is told at once.
+
+When Forge ends the session, or is silent for a minute, a running build ends with everything it started, and the simulator is deleted. A simulator that was killed with the job is left to the Mac's own cleanup.
+
+A project will need a job of its own in `mac.yml` for this, with the action `forge/mac/driver/workshop`. Its text comes with the trial on a real Mac.
 
 ## When the Mac is needed elsewhere
 

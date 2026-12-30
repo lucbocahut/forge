@@ -116,6 +116,8 @@ class Workshops(Phones):
                 raise ValueError('it lacks what nobody has')
             seat.lacks = {n for n in lacks if not self.record.has(seat.work, n)}
             seat.result = {'send': sorted(seat.lacks)}
+        elif said.get('busy') is True:                         # nothing was tried, so nothing is written down
+            seat.result = {'busy': True, 'text': 'Somebody else uses the simulator of this Mac now, so no test ran. `build` still works. Write on, and try the test again later.'}
         else:
             got = result(asked, said)
             self.record.did(seat.work, {'act': asked['act'], 'only': asked.get('only', []), 'at': int(time.time()), **{k: got[k] for k in ('passed', 'tests', 'seconds')}}, shop.files)

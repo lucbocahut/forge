@@ -1,0 +1,33 @@
+name: Let a builder use this Mac
+description: Lets one of Forge's builders build and test its unfinished code in this job. Ends at once when none waits.
+inputs:
+  project:
+    description: The .xcodeproj or .xcworkspace
+    required: true
+  scheme:
+    description: The scheme that has the app and its tests
+    required: true
+  device:
+    description: The kind of iPhone to test on
+    default: iPhone 17
+  prepare:
+    description: A command to run before the first build, such as one that makes a library
+    default: ""
+  sources:
+    description: Files and folders that the command depends on, separated by spaces. It runs again only when one of them changed
+    default: ""
+  port:
+    description: Where Forge listens on 127.0.0.1 of this Mac
+    default: "8792"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: exec /usr/bin/python3 -I "$GITHUB_ACTION_PATH/../work.py"
+      env:
+        FORGE_PROJECT: ${{ inputs.project }}
+        FORGE_SCHEME: ${{ inputs.scheme }}
+        FORGE_DEVICE: ${{ inputs.device }}
+        FORGE_PREPARE: ${{ inputs.prepare }}
+        FORGE_SOURCES: ${{ inputs.sources }}
+        FORGE_PORT: ${{ inputs.port }}

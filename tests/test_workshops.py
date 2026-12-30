@@ -388,5 +388,135 @@ class Files(unittest.TestCase):
         self.assertEqual(record.counts(2), {'builds': 0, 'tests': 0})
 
 
+class OnTheMac(Case):
+    """The real program of the job, with pretend Xcode programs. It runs in the main thread, as it does there; the builder is another one."""
+
+    def setUp(self):
+        super().setUp()
+        self.work = load('work', Path(__file__).parents[1] / 'forge/mac/driver')
+        self.place, self.temp, self.log = self.root / 'repo', self.root / 'temp', self.root / 'log'
+        (self.place / 'App').mkdir(parents=True), (self.place / 'Tests').mkdir(), self.temp.mkdir()
+        (self.place / 'App/App.swift').write_bytes(APP), (self.place / 'Tests/A.swift').write_bytes(TEST), (self.place / 'old.swift').write_text('old')
+        (self.place / 'link').symlink_to('App')
+        for argv in (('init', '-q'), ('add', '-A')):
+            subprocess.run(['git', *argv], cwd=self.place, check=True, capture_output=True)
+        self.program('xcodebuild', '''case "$*" in *test-without*) echo "Executed 2 tests, with 0 failures";; esac
+[ -z "$FORGE_KEY$ACTIONS_ID_TOKEN_REQUEST_TOKEN$GITHUB_TOKEN" ] || echo "App/App.swift:9: error: it saw a key"
+if grep -q SLOW App/App.swift; then sleep 60 & echo $! > ../child; wait; fi
+if grep -q wrong App/App.swift; then echo "$PWD/App/App.swift:1:5: error: that is wrong"; exit 65; fi''')
+        self.program('xcrun', '[ "$2" != create ] || echo 6B6CE405-0DD8-486C-B571-684C95DAE414')
+        self.program('ps', f'cat {self.root}/others 2>/dev/null || true')
+        for name in ('XCODEBUILD', 'XCRUN', 'PS'):
+            self.enterContext(patch.object(self.work, name, [str(self.root / name.lower())]))
+        self.enterContext(patch.object(self.work.look, 'paper', lambda: f'build {MAIN} 1')), self.enterContext(patch.object(self.work, 'BEAT', .2))
+        self.enterContext(patch.dict('os.environ', {'GITHUB_WORKSPACE': str(self.place), 'RUNNER_TEMP': str(self.temp), 'FORGE_PORT': str(self.port), 'FORGE_PROJECT': 'App.xcodeproj', 'FORGE_SCHEME': 'App',
+                                                     'FORGE_DEVICE': 'iPhone 17', 'FORGE_PREPARE': 'echo prepared >> ../log', 'FORGE_SOURCES': 'core', 'GITHUB_TOKEN': 'invented', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN': 'invented'}))
+
+    def program(self, name, text):
+        (self.root / name).write_text(f'#!/bin/bash\necho "{name} $*" >> {self.log}\n{text}\n')
+        (self.root / name).chmod(0o755)
+
+    def ran(self):
+        return [' '.join(w for w in line.split() if w in ('xcodebuild', 'prepared', 'create', 'bootstatus', 'shutdown', 'delete', 'build-for-testing', 'test-without-building') or w.startswith('-only'))
+                for line in self.log.read_text().splitlines() if not line.startswith('ps')]
+
+    def with_a_builder(self, builder):
+        """The builder in a thread, the job here. The job ends when the builder's session does."""
+        wrong = []
+
+        def go():
+            try:
+                builder()
+            except BaseException as error:
+                wrong.append(error)
+            finally:
+                self.shops.leave(())
+        self.shops.seats['s1'].wants = True
+        thread = threading.Thread(target=go)
+        thread.start()
+        self.work.main()
+        thread.join(20)
+        if wrong:
+            raise wrong[0]
+
+    def bring(self, now, *raws):
+        got = self.shops.state('s1', now)
+        self.assertEqual(got, {'send': sorted(map(number, raws))})
+        for raw in raws:
+            self.shops.put('s1', number(raw), raw)
+
+    def test_exactly_the_files_of_the_builder_and_only_what_changed(self):
+        wrong, core = b'wrong\n', b'fn a() {}\n'
+
+        def builder():
+            self.bring(state(**{'App/App.swift': wrong, 'core/a.rs': core}), wrong, core)
+            got = self.shops.act('s1', {'act': 'build'})
+            self.assertIn('- App/App.swift:1: that is wrong', got['text'].replace(str(self.place.resolve()) + '/', ''))
+            self.assertFalse((self.place / 'old.swift').exists())                                  # the builder has it no more
+            self.assertTrue((self.place / 'link').is_symlink())
+            (self.place / 'Tests/A.swift').write_text('a build changed this')
+            self.bring(state(**{'core/a.rs': core, 'new/deep/copy.swift': APP}))                   # its content is in Forge's record or here
+            got = self.shops.act('s1', {'act': 'test', 'only': ['AppTests/A']})
+            self.assertEqual((got['passed'], got['tests']), (True, 2), got)
+            self.assertEqual([(self.place / f).read_bytes() for f in ('App/App.swift', 'Tests/A.swift', 'new/deep/copy.swift')], [APP, TEST, APP])
+            self.bring(state(new=b'other'), b'other')
+            self.assertTrue(self.shops.act('s1', {'act': 'build'})['passed'])
+            self.assertFalse((self.place / 'new').is_dir())
+        (self.place / 'App/App.swift').write_bytes(b'main\n')
+        self.shops.record.put(7, number(APP), APP)
+        self.with_a_builder(builder)
+        self.assertEqual(self.ran(), ['prepared', 'create', 'xcodebuild build-for-testing',          # the first build
+                                      'xcodebuild build-for-testing', 'bootstatus', 'xcodebuild -only-testing:AppTests/A test-without-building',
+                                      'prepared', 'xcodebuild build-for-testing', 'shutdown', 'delete'])
+
+    def test_somebody_else_has_the_simulator(self):
+        def builder():
+            self.bring(state())
+            (self.root / 'others').write_text('501 launchd_sim\n')
+            self.assertTrue(self.shops.act('s1', {'act': 'build'})['passed'])
+            self.assertIn('Somebody else', self.shops.act('s1', {'act': 'test', 'only': []})['text'])
+            (self.root / 'others').write_text(f'{os.getuid()} launchd_sim\n501 launchd\n')
+            self.assertTrue(self.shops.act('s1', {'act': 'test', 'only': []})['passed'])
+        self.with_a_builder(builder)
+        self.assertEqual(self.shops.record.counts(7), {'builds': 1, 'tests': 1})
+
+    def test_when_the_builder_is_gone_a_running_build_ends_with_all_it_started(self):
+        slow = b'SLOW\n'
+
+        def builder():
+            self.bring(state(**{'App/App.swift': slow}), slow)
+            with patch('forge.mac.workshops.ANSWER', .1):
+                self.shops.act('s1', {'act': 'build'})
+            self.until(lambda: (self.root / 'child').exists() and (self.root / 'child').read_text().strip())
+        began = time.monotonic()
+        with self.assertRaisesRegex(self.work.look.Enough, 'ended it'):
+            self.with_a_builder(builder)
+        self.assertLess(time.monotonic() - began, 20)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int((self.root / 'child').read_text()), 0)
+        self.assertEqual(self.ran()[-1], 'delete')
+
+    def test_no_link_leads_out_of_the_checkout(self):
+        outside = self.root / 'outside'
+        outside.mkdir()
+        checkout = self.work.Checkout(self.place, self.temp)
+        self.addCleanup(os.close, checkout.root)
+        shutil.rmtree(self.place / 'App')
+        (self.place / 'App').symlink_to(outside)
+        with self.assertRaises(self.work.Trouble):
+            checkout.become({'App/App.swift': [number(APP), False]}, lambda one: APP)
+        self.assertEqual(list(outside.iterdir()), [])
+        with self.assertRaises(self.work.Trouble):
+            checkout.become({'a': [number(APP), False]}, lambda one: b'something else')
+
+    def test_nobody_waits(self):
+        with self.assertRaisesRegex(self.work.look.Enough, 'does not want'):
+            self.work.main()
+        for name, value in (('FORGE_PROJECT', 'App'), ('FORGE_SCHEME', '-version'), ('FORGE_PORT', '1; ls')):
+            with self.subTest(name), patch.dict('os.environ', {name: value}), self.assertRaisesRegex(self.work.look.Enough, 'does not say'):
+                self.work.main()
+        self.assertFalse(self.log.exists())
+
+
 if __name__ == '__main__':
     unittest.main()
