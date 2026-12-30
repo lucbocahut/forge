@@ -110,7 +110,8 @@ def network(facts):
 
 
 def git(*args):
-    subprocess.run(['git', *args], check=True, capture_output=True)
+    env = {k: v for k, v in os.environ.items() if k != 'GIT_CONFIG_GLOBAL'}        # Claude Code takes it from its commands too
+    subprocess.run(['git', *args], check=True, capture_output=True, env=env)
 
 
 def main(home):

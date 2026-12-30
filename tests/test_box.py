@@ -60,6 +60,7 @@ class Sessions(Case):
         done = w.finish('f1')
         head = done['result']['head']
         self.assertEqual(git(w.root / 'source/atlas.git', 'show', head + ':new.txt'), 'done')
+        self.assertEqual(git(w.root / 'source/atlas.git', 'log', '-1', '--format=%an', head), 'Forge')
         self.assertEqual(git(w.root / 'source/atlas.git', 'rev-parse', head + '^'), w.commits[1])
         self.assertEqual(set(done['result']), {'head', 'checks'})
         self.assertEqual(w.place.look(), {})

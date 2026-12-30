@@ -29,7 +29,7 @@ for pid in (p for p in os.listdir('/proc') if p.isdigit()):
         pass
 try:
     open('/work/repository/file', 'w').write(os.urandom(8).hex())
-    subprocess.run(['git', '-C', '/work/repository', 'add', 'file'], check=True, capture_output=True)
+    subprocess.run(['git', '-C', '/work/repository', 'add', '-A'], check=True, capture_output=True)
     subprocess.run(['git', '-C', '/work/repository', '-c', 'user.name=x', '-c', 'user.email=x@example.com', 'commit', '-qm', 'x'], check=True, capture_output=True)
 except (OSError, subprocess.CalledProcessError) as error:
     bad.append(f'no work possible: {error} {getattr(error, "stderr", "")}')
