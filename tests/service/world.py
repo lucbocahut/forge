@@ -64,7 +64,7 @@ class Model:
                 elif i['open'] and not any(i['number'] in w['issues'] for w in facts['work']):
                     works.append({'title': i['title'], 'why': i['text'], 'issues': [i['number']], 'checks': [c for c in facts['checks'] if c in i['title']], 'needs': [], 'wish': 'juno', 'urgent': False, 'after': None, 'final': False, 'permit': None})
             named = {n for w in works for n in w['issues']} | {a['number'] for a in ask}
-            return [], done({'works': works, 'ask': ask, 'drop': [], 'go_on': [], 'leave_out': [], 'nothing': sorted({e['issue'] for e in facts['events'] if e['issue']} - named)})
+            return [], done({'works': works, 'ask': ask, 'drop': [], 'go_on': [], 'because': [], 'leave_out': [], 'nothing': sorted({e['issue'] for e in facts['events'] if e['issue']} - named)})
         if c['task'] == 'build':
             return ['.2', 'commit'], done({'title': 'Add it', 'changes': ['A new file.'], 'how_tested': 'By hand.'})
         if self.once('refuse'):

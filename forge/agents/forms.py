@@ -32,7 +32,7 @@ RESULTS = {
         works=many(form(title=TEXT, why=TEXT, issues=many(WHOLE), checks=many(TEXT), needs=many(TEXT), wish=maybe(TEXT), urgent=YES,
                         after=maybe(WHOLE, form(work=WHOLE)), final=YES, permit=maybe(WHOLE))),
         ask=many(form(number=WHOLE, text=TEXT, why=TEXT, options=many(form(text=TEXT, then=TEXT, allows=YES)), advice=WHOLE, final=YES)),
-        drop=many(WHOLE), go_on=many(form(work=WHOLE, why=TEXT, wish=maybe(TEXT), needs=many(TEXT))), leave_out=many(form(work=WHOLE, check=TEXT, why=TEXT)), nothing=many(WHOLE)),
+        drop=many(WHOLE), go_on=many(form(work=WHOLE, why=TEXT, wish=maybe(TEXT), needs=many(TEXT), lacks=maybe(TEXT))), because=many(form(work=WHOLE, text=TEXT)), leave_out=many(form(work=WHOLE, check=TEXT, why=TEXT)), nothing=many(WHOLE)),
 }
 
 
@@ -99,8 +99,8 @@ def plan(result):
             raise Wrong('after is the place of other work in this list, counted from 0')
         if x['final'] != (x['permit'] is not None):
             raise Wrong('exactly a final step has the question that allowed it')
-    if any(not x['why'].strip() for x in result['go_on']):
-        raise Wrong('go_on needs words for the next builder')
+    if any(not x['text'].strip() for x in result['because']):
+        raise Wrong('because needs words')
     for x in result['ask']:
         if not 2 <= len(x['options']) <= 3 or not 0 <= x['advice'] < len(x['options']):
             raise Wrong('a question has two or three answers, and advice is the place of one, counted from 0')

@@ -204,7 +204,7 @@ def _(w):
     day(w, 4)
     w.at(9 * H, lambda: setattr(w, 'n', w.issue('atlas', 30, impossible=True)))
     return lambda: say(never_asked=not asked(w, 'stuck'), too_many_tries=count(w, "session s JOIN work_issue i ON i.work = s.work WHERE i.project = 1 AND i.number = ? AND task = 'build' AND s.work = ?", w.n, w.issues['atlas'][w.n]['works'][0]) > 8,
-                       manager_not_first=count(w, "event e JOIN question q ON q.kind = 'stuck' WHERE e.kind = 'tries' AND e.handled_at < q.asked_at") == 0)
+                       manager_not_first=count(w, "event e JOIN question q ON q.kind = 'stuck' WHERE e.kind = 'failed' AND e.handled_at < q.asked_at") < 7)
 
 
 @scenario('A job that stays impossible when made smaller', 8)
@@ -223,57 +223,95 @@ def _(w):
     evening(w)
     reason = lambda: count(w, "history WHERE did LIKE 'It could not go on: The commit in the assignment is not here.%older commit'")
     lost = lambda: count(w, "session s WHERE task = 'build' AND head IS NULL AND EXISTS (SELECT 1 FROM session o WHERE o.work = s.work AND o.id < s.id AND o.made IS NOT NULL)")
-    return lambda: say(asked_the_person=asked(w), not_shipped=len(w.merged) != 2, put_a_commit_aside=lost(), no_reason=not reason(), blocked_again=count(w, "event WHERE kind = 'blocked'") != 1, manager_decided=count(w, "event WHERE kind = 'tries'") != 1)
+    return lambda: say(asked_the_person=asked(w), not_shipped=len(w.merged) != 2, put_a_commit_aside=lost(), no_reason=not reason(), causes={r[0]: r[1] for r in w.db.all("SELECT json_extract(data, '$.cause'), count(*) FROM event WHERE kind = 'failed' GROUP BY 1")} != {'lacks something': 1, 'finding': 5})
 
 
-@scenario('The same evening, begun with the version before it')
+@scenario('An evening begun with a version that did not tell the manager')
 def _(w):
     now, w.person = w.without, False
-    w.without = w.engine.without = frozenset(now) | {'advice', 'blocked', 'sound'}
+    w.without = w.engine.without = frozenset(now) | {'each', 'sound'}
     evening(w)
-    before = {}
+    then = []
 
-    def update():
-        if len(asked(w, 'stuck')) == 2:
-            before.update({r['id']: r['head'] for r in w.db.all('SELECT id, head FROM work')})
+    def update():                                              # both failed twice, and somebody is at work on one
+        running = w.db.all("SELECT id, work FROM session WHERE task = 'build' AND project = 1 AND ended_at IS NULL")
+        if running and count(w, "verdict WHERE NOT passed") >= 2:
+            then.append((running[-1]['id'], running[-1]['work'], w.db.value('SELECT head FROM work WHERE id = ?', running[-1]['work'])))
             w.without = w.engine.without = frozenset(now)
         else:
             w.at(w.now + 1, update)
-    w.at(10 * H, update)
-    begins = lambda work: w.db.value("SELECT head FROM session WHERE work = ? AND task = 'build' AND id > (SELECT fresh_from FROM work WHERE id = ?) ORDER BY id LIMIT 1", work, work)
-    return lambda: say(not_both=len(before) != 2, still_there=count(w, "question WHERE how IS NOT 'withdrawn'"), not_shipped=len(w.merged) != 2, commit_lost=[x for x, head in before.items() if begins(x) != head or not head])
+    w.at(9 * H + 30, update)
+    first = lambda: w.db.value("SELECT min(started_at) FROM session WHERE task = 'manage' AND id IN (SELECT session FROM event WHERE kind = 'failed' AND work = ?)", then[0][1])
+    return lambda: say(never_began=not then, cut_off=w.db.value('SELECT ending FROM session WHERE id = ?', then[0][0]) != 'done', manager_not_told=not first() or first() < w.db.value('SELECT ended_at FROM session WHERE id = ?', then[0][0]),
+                       commit_lost=count(w, "session s WHERE task = 'build' AND id > ? AND head IS NULL AND EXISTS (SELECT 1 FROM session o WHERE o.work = s.work AND o.id < s.id AND o.made IS NOT NULL)", then[0][0]), asked_something=asked(w), not_shipped=len(w.merged) != 2)
+
+
+@scenario('A job is described wrongly')
+def _(w):
+    w.at(9 * H, lambda: w.issue('atlas', 20, fail=0, astray=True))
+    return lambda: say(tried_the_same_again=built(w) != 2, no_new_words=w.db.value('SELECT why FROM work') != 'Everything that matters, in words.', no_cause=not count(w, "history WHERE did = 'Why it failed (finding): It was like that.'"),
+                       asked_something=asked(w), not_shipped=len(w.merged) != 1)
+
+
+@scenario('No agent here is right for the job')
+def _(w):
+    for k in (0, 1):
+        w.at(9 * H + k, lambda: w.issue('atlas', 20, fail=0, ability='a drawing tool'))
+    before = []
+
+    def learn():
+        before.append((built(w), len(asked(w)), len(asked(w, 'nobody')), len(w.merged)))
+        w.db.write("UPDATE agent SET can = json_insert(can, '$[#]', 'a drawing tool') WHERE role = 'builder'")
+    w.at(3 * DAY, learn)
+    w.person = False
+    return lambda: say(burned_tries=before[0][0] != 2, not_one_question=before[0][1:3] != (1, 1), did_not_rest=before[0][3], still_there=count(w, 'question WHERE ended_at IS NULL'), not_shipped=len(w.merged) != 2)
+
+
+@scenario('The manager says nothing about a failure', 2)
+def _(w):
+    w.at(9 * H, lambda: w.issue('atlas', 20, fail=0, rounds=3))
+
+    def hang():
+        w.hang_some(9, task='manage')
+        w.at(w.now + 1, hang)
+    w.at(9 * H + 15, hang)
+    return lambda: say(stood_still=took(w, 'atlas', 1) > 5 * H, manager_answered=count(w, "event WHERE kind = 'failed' AND session IS NOT NULL"), asked_something=asked(w), not_shipped=len(w.merged) != 1)
+
+
+@scenario('Every container of the machine is gone at once')
+def _(w):
+    for k in range(4):
+        w.at(9 * H + k, lambda: w.issue('atlas', 40, fail=0))
+    lost = []
+
+    def kill():
+        if len(w.running(task='build')) > 2:
+            lost.append(len(w.running(task='build')))
+            w.crash_some(task='build')
+        else:
+            w.at(w.now + 1, kill)
+    w.at(9 * H + 15, kill)
+    return lambda: say(nothing_lost=not lost, manager_not_told_once=count(w, "session WHERE id IN (SELECT session FROM event WHERE json_extract(data, '$.cause') = 'machine')") != 1,
+                       not_every_work=count(w, "event WHERE json_extract(data, '$.cause') = 'machine'") != lost[0], blamed_a_builder=count(w, "session s WHERE task = 'build' AND EXISTS (SELECT 1 FROM session o WHERE o.work = s.work AND o.id < s.id AND o.task = 'build' AND o.agent <> s.agent)"), asked_something=asked(w))
 
 
 def told(w):
-    """What the manager read about each stuck job, when its session began, and how many minutes after the fourth failure that was."""
+    """What the manager read about each stuck job, when its session began, and how many minutes after the failure that was."""
     return [(json.loads(e['data']), (w.db.value('SELECT started_at FROM session WHERE fence = ?', c['fence']) - w.db.value('SELECT at FROM event WHERE id = ?', e['id'])) / 60)
-            for c in w.seen.values() for e in c['events'] if e['kind'] == 'tries']
+            for c in w.seen.values() for e in c['events'] if e['kind'] == 'failed']
 
 
-@scenario('The Mac answers after the fourth failure')
+@scenario('An iPhone job fails while the Mac is away')
 def _(w):
-    w.at(8 * H, lambda: w.issue('pocket', 20, fail=0, rounds=5, mac_finds=[4]))
-    right = lambda more: more['mac_build'] == 'failed' and [f['commit'] for f in more['findings'] if f['check'] == 'mac'] == [more['commit']]
-    return lambda: say(not_once=len(told(w)) != 1, decided_without_the_mac=not all(right(more) for more, _ in told(w)), asked_something=asked(w), not_shipped=len(w.merged) != 1)
-
-
-@scenario('An inspector claims what the Mac denies')
-def _(w):
-    w.at(8 * H, lambda: w.issue('pocket', 20, fail=0, rounds=5))
-    return lambda: say(not_once=len(told(w)) != 1, not_told=[more['mac_build'] for more, _ in told(w)] != ['passed'], asked_something=asked(w), not_shipped=len(w.merged) != 1)
-
-
-@scenario('A job is stuck and the Mac is away')
-def _(w):
-    w.at(8 * H, lambda: w.issue('pocket', 20, fail=0, rounds=5))
+    w.at(8 * H, lambda: w.issue('pocket', 20, fail=0, first='code'))
 
     def look():
-        if built(w) == 4:
-            w.mac_free = w.now + 8 * H                         # it takes no build for so long
+        if built(w):
+            w.mac_free = w.now + 5 * H                         # it takes no build for so long
         else:
             w.at(w.now + 1, look)
     w.at(8 * H, look)
-    return lambda: say(not_once=len(told(w)) != 1, waited_for_ever=any(minutes > 70 for _, minutes in told(w)), claimed_to_know=[more['mac_build'] for more, _ in told(w)] != ['not known'], not_shipped=len(w.merged) != 1)
+    return lambda: say(not_once=len(told(w)) != 1, waited_for_the_mac=any(minutes > 2 for _, minutes in told(w)), claimed_to_know=[more['mac_build'] for more, _ in told(w)] != ['not known'], asked_something=asked(w), not_shipped=len(w.merged) != 1)
 
 
 @scenario('A builder is blocked whatever the manager says', 8)
@@ -286,7 +324,9 @@ def _(w):
 def _(w):
     w.ways = ('split',)
     w.at(9 * H, lambda: w.issue('atlas', 30, impossible=True, splits=99))
-    return lambda: say(never_asked=not asked(w, 'stuck'), asked_too_early=len(w.issues['atlas'][1]['works']) < 3, too_many_pieces=len(w.issues['atlas'][1]['works']) > 9)
+    first = lambda: asked(w, 'stuck')[0]['asked_at']
+    return lambda: say(never_asked=not asked(w, 'stuck'), asked_too_early=len(w.issues['atlas'][1]['works']) < 3, too_many_pieces=count(w, 'work WHERE made_at <= ?', first()) > 9 or len(w.issues['atlas'][1]['works']) > 25,
+                       asked_for_each_piece=len(asked(w, 'stuck')) > 2)
 
 
 @scenario('A job only one model can do')
@@ -446,21 +486,21 @@ def _(w):
             w.at(w.now + .5, look)
     w.at(8 * H, look)
     told = lambda: any(c['task'] == 'build' and {'code', 'mac'} <= {f['check'] for f in c['findings']} for c in w.seen.values())
-    return lambda: say(builder_not_told=not told(), builds=count(w, "session WHERE task = 'build' AND ending = 'done'") != 2, asked_something=asked(w))
+    return lambda: say(manager_told_twice=count(w, "event WHERE kind = 'failed' AND json_extract(data, '$.cause') NOT IN ('machine', 'no result')") != 1, builder_not_told=not told(), builds=count(w, "session WHERE task = 'build' AND ending = 'done'") != 2, asked_something=asked(w))
 
 
 @scenario('Nobody can do an extra check')
 def _(w):
     w.at(8 * H, lambda: w.issue('pocket', 20, fail=0, checks=['simulator'], cannot='simulator'))
     w.at(8 * H + 50, lambda: w.push('pocket'))                 # so that it is needed again on a newer commit
-    return lambda: say(manager_not_told_once=count(w, "event WHERE kind = 'cannot'") != 1, asked_too_often=w.db.value("SELECT max(n) FROM (SELECT count(*) AS n FROM session WHERE about = 'simulator' GROUP BY head)") != 1,
+    return lambda: say(manager_not_told_once=count(w, "event WHERE kind = 'failed' AND json_extract(data, '$.check') = 'simulator'") != 1, asked_too_often=w.db.value("SELECT max(n) FROM (SELECT count(*) AS n FROM session WHERE about = 'simulator' GROUP BY head)") != 1,
                        not_marked=not count(w, "verdict WHERE name = 'simulator' AND passed AND NOT counts AND finding <> ''"), built_again=built(w) != 1, asked_something=asked(w))
 
 
 @scenario('Nobody can do a check that the project always wants', 4)
 def _(w):
     w.at(8 * H, lambda: w.issue('atlas', 20, fail=0, cannot='code'))
-    return lambda: say(not_told=not count(w, "event WHERE kind = 'cannot'"), left_out=count(w, 'verdict WHERE passed AND NOT counts'), not_asked=not asked(w, 'stuck'), shipped=w.merged)
+    return lambda: say(not_told=not count(w, "event WHERE kind = 'failed' AND json_extract(data, '$.cause') = 'check not done'"), left_out=count(w, 'verdict WHERE passed AND NOT counts'), not_asked=not asked(w, 'stuck'), shipped=w.merged)
 
 
 @scenario('The Mac fails once, not the code')
@@ -745,7 +785,7 @@ def _(w):
 
 @scenario('One part of an issue is made smaller while the other goes on', 4)
 def _(w):
-    w.at(8 * H, lambda: w.issue('atlas', parts=[{'size': 10, 'impossible': True, 'splits': 1, 'fail': 0}, {'size': 200, 'fail': 0, 'first': 'code'}]))
+    w.at(8 * H, lambda: w.issue('atlas', parts=[{'size': 4, 'impossible': True, 'splits': 1, 'fail': 0}, {'size': 230, 'fail': 0, 'first': 'code'}]))
     seen = []
 
     def look():
@@ -984,7 +1024,7 @@ def chaos(seed, crash=True, without=(), layout='one mac'):
     w.crash_rate, w.words = .03 if crash else 0, .3
     w.twice, w.slow, w.flaky, w.garbage, w.lost_hooks = r.choice((0, .1, .3)), r.choice((0, .5, 6)), r.choice((0, .05, .15)), r.choice((0, .02, .1)), r.choice((0, .05, .2))
     w.stubborn, w.late_results, w.grows = r.choice((0, 2, 25)), r.random() < .5, r.choice((0, .01))
-    w.ways = ('go on', 'go on', 'split', 'drop')
+    w.ways, w.wishes = ('go on', 'go on', 'split', 'drop'), .3
     projects = [p[0] for p in PROJECTS]
     for d in range(6):
         for k in range(r.randint(4, 13)):
