@@ -627,6 +627,14 @@ class Reports:
                 option = None if text is not None else json.loads(q['options'])[f['choice']]['text']
                 self.wake(q['project'], 'late answer', f'late:{q["id"]}', number=json.loads(q['data'])['number'], data={'question': q['id'], 'said': text, 'text': option})
                 return 'taken'
+            if q['how'] == 'default' and q['kind'] in ('stuck', 'nobody', 'mac') and f.get('choice') in range(len(json.loads(q['options']))) and self.rule('back'):
+                if json.loads(q['data']).keys() & {'later', 'fine'}:
+                    return 'known'
+                if f['choice'] != q['choice']:
+                    self.take_back(q, f['choice'])
+                else:                      # the person saw it and leaves it so
+                    self.db.write('UPDATE question SET data = json_set(data, ?, 1) WHERE id = ?', '$.fine', q['id'])
+                return 'taken'
             return 'known' if q['how'] in ('answered', 'text') else 'gone'
         if text is None:
             if f['choice'] not in range(len(json.loads(q['options']))):

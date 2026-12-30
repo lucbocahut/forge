@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import unittest
 
 from forge.engine import RULES, Engine, Store
+from forge.engine.needed import unneeded
 from forge.engine.reports import awaits_simulator, reasons
 from forge.github.project import Project
 from forge.service import briefs
@@ -563,6 +564,179 @@ class Overdue(unittest.TestCase):
         self.said('h1', 336)
         self.assertFalse(self.db.all("SELECT 1 FROM event WHERE kind = 'mac said'"))
         self.assertEqual(self.db.value('SELECT head FROM work WHERE id = 1'), 'h1b')
+
+
+class Needed(unittest.TestCase):
+    """A build that has just got the Mac asks whether its commit is still needed."""
+
+    def setUp(self):
+        self.db = db = Store()
+        furnish(db)
+        self.p = p = db.value("SELECT id FROM project WHERE name = 'pocket'")
+        db.set('time', 100000.0), db.set('clock', 100000.0), db.set('mode', 'running')
+        db.write("UPDATE machine SET up = 1, heard_at = 100000")
+        db.write("UPDATE project SET tip = 'm1' WHERE id = ?", p)
+        self.agent = db.row("SELECT id, model FROM agent WHERE role = 'builder' AND needs = '[]' ORDER BY id LIMIT 1")
+        self.code = db.row("SELECT id, model FROM agent WHERE role = 'code' ORDER BY id LIMIT 1")
+        self.linux = db.value("SELECT id FROM machine WHERE name = 'linux'")
+        self.one = self.work('h1', 'm1')
+
+    def work(self, head, on, checks=('test', 'code', 'mac')):
+        w = self.db.add('work', project=self.p, title='job ' + head, why='Words.', checks=list(checks), minutes_limit=100, made_at=0, head=head, built_on=on)
+        self.db.add('effect', key='publish:' + head, project=self.p, work=w, kind='publish', data={'head': head}, state='done', made_at=100000, ended_at=100000)
+        return w
+
+    def session(self, work, head, about='code', task='check', agent=None):
+        a = agent or self.code
+        return self.db.add('session', fence=f'{task}:{work}:{head}:{about}', task=task, about=about, project=self.p, work=work, head=head, agent=a['id'], model=a['model'], machine=self.linux,
+                           reason='x', memory_mb=1, started_at=0, progress_at=0, deadline=200000)
+
+    def says(self, head='h1', project='pocket'):
+        before = self.db.db.total_changes
+        try:
+            return unneeded(Engine(self.db), project, head)
+        finally:
+            self.assertEqual(self.db.db.total_changes, before)
+
+    def pass_all_but_the_mac(self, work, head):
+        s = self.checked(work, head, 1)
+        self.db.add('trial', session=s, project=self.p, head=head, tip='m1', result='passed')
+
+    def checked(self, work, head, passed):
+        s = self.finished(work, head)
+        self.db.add('verdict', work=work, head=head, name='code', passed=passed, session=s, finding='' if passed else 'A.swift:3: wrong')
+        return s
+
+    def finished(self, work, head):
+        s = self.session(work, head)
+        self.db.write("UPDATE session SET ended_at = 10, released_at = 10, ending = 'done' WHERE id = ?", s)
+        return s
+
+    def test_what_can_be_merged_is_built_and_so_is_what_forge_does_not_know(self):
+        self.assertEqual([self.says(), self.says('h9'), self.says('h1', 'atlas'), self.says('h1', 'nothing')], [None] * 4)
+        self.pass_all_but_the_mac(self.one, 'h1')
+        self.assertIsNone(self.says())
+
+    def test_dropped_work(self):
+        self.db.write("UPDATE work SET dropped = 'you chose to' WHERE id = ?", self.one)
+        self.assertEqual(self.says(), 'over')
+
+    def test_a_newer_commit_took_its_place(self):
+        self.finished(self.one, 'h1')
+        self.db.write("UPDATE work SET head = 'h2' WHERE id = ?", self.one)
+        self.assertEqual((self.says(), self.says('h2')), ('replaced', None))
+        self.db.add('effect', key='update:x', project=self.p, work=self.one, kind='update', data={'head': 'h2', 'tip': 'm1'}, made_at=100000)      # GitHub may be ahead of Forge
+        self.assertEqual((self.says(), self.says('h2')), (None, None))
+
+    def test_a_refused_commit(self):
+        self.checked(self.one, 'h1', 0)
+        self.assertIsNone(self.says())                         # nobody repairs it yet, and nobody else waits: what the Mac says helps the next builder
+        two = self.work('h2', 'm1')
+        self.assertEqual((self.says(), self.says('h2')), ('refused', None))
+        self.db.write("UPDATE work SET dropped = 'x' WHERE id = ?", two)
+        self.assertIsNone(self.says())
+        self.session(self.one, 'h1', about='', task='build', agent=self.agent)
+        self.assertEqual(self.says(), 'refused')
+
+    def test_a_commit_behind_the_main_branch(self):
+        self.db.write("UPDATE project SET tip = 'm2' WHERE id = ?", self.p)
+        self.assertIsNone(self.says())                         # an early failure is worth something while other checks run
+        two = self.work('h2', 'm2')
+        self.assertEqual((self.says(), self.says('h2')), ('behind', None))       # but not while one waits that can be merged
+        self.db.write("UPDATE work SET dropped = 'x' WHERE id = ?", two)
+        self.assertIsNone(self.says())
+        s = self.checked(self.one, 'h1', 1)
+        self.db.add('trial', session=s, project=self.p, head='h1', tip='m2', result='passed')
+        self.assertEqual(self.says(), 'behind')                # all it still needs is the Mac, so it gets a new commit first
+
+    def test_an_inspector_with_an_open_session_gets_its_app(self):
+        self.db.write("UPDATE work SET dropped = 'x' WHERE id = ?", self.one)
+        w = self.work('h3', 'm1', ['test', 'code', 'mac', 'simulator'])
+        self.pass_all_but_the_mac(w, 'h3')
+        a = self.db.row("SELECT id, model FROM agent WHERE role = 'simulator'")
+        self.db.write('UPDATE agent SET machine = ? WHERE id = ?', self.linux, a['id'])
+        self.session(w, 'h3', about='simulator', agent=a)
+        self.db.write("UPDATE project SET tip = 'm2' WHERE id = ?", self.p)
+        self.assertIsNone(self.says('h3'))
+
+    def test_a_commit_left_out_once_is_built_when_its_turn_comes(self):
+        """No verdict, no failure and nothing for the manager: only one more order to build it."""
+        self.pass_all_but_the_mac(self.one, 'h1')
+        no = {'head': 'h1', 'state': 'machine', 'what': 'not needed', 'why': 'x', 'again': True}
+        engine = Engine(self.db)
+        engine.report(100001, {'kind': 'done', 'fence': 'mac:1:h1', 'result': no})
+        engine.step(100002)
+        s = self.db.row("SELECT * FROM session WHERE about = 'mac' AND ended_at IS NULL")
+        self.assertEqual(s['head'], 'h1')
+        engine.report(100003, {'kind': 'done', 'fence': s['fence'], 'result': no})
+        self.assertEqual([r[0] for r in self.db.all("SELECT kind FROM effect WHERE state = 'open' AND work = ?", self.one)], ['again'])
+        self.assertEqual([self.db.value('SELECT count(*) FROM ' + x) for x in ("verdict WHERE name = 'mac'", 'public', "event WHERE kind IN ('machine', 'failed')", 'question')], [0] * 4)
+
+    def test_the_question_is_what_keeps_the_next_to_merge_from_waiting(self):
+        i = next(i for i, (name, *_) in enumerate(ALL) if name == 'The Mac is asked for commits that the main branch has moved past')
+        self.assertEqual(play(i)[1], [])
+        self.assertIn('the next to merge waited behind them', play(i, asks=False)[1])
+
+
+class Advice(unittest.TestCase):
+    """When nobody answers: what can be undone is done after an hour, twice for one issue. Each time an engine that has just started."""
+
+    def setUp(self):
+        self.db = db = Store()
+        furnish(db)
+        self.p = db.value("SELECT id FROM project WHERE name = 'atlas'")
+        self.t = 100000.0
+        db.set('mode', 'running')
+
+    def job(self, n):
+        w = self.db.add('work', project=self.p, title=f'job {n}', why='Words.', checks=['test', 'code'], minutes_limit=100, made_at=0, repairs='main')
+        return self.db.row('SELECT * FROM work WHERE id = ?', w)
+
+    def asks(self, w, after=0):
+        """How long the question stays, in minutes, and what it says."""
+        self.db.set('time', self.t + after)
+        engine = Engine(self.db)
+        engine.stuck(w, [{'id': 'x', 'cause': 'finding'}])
+        q = self.db.row('SELECT * FROM question ORDER BY id DESC LIMIT 1')
+        return round((q['default_at'] - q['asked_at']) / 60), q
+
+    def follow(self, q):
+        self.db.set('time', q['default_at'])
+        Engine(self.db).settle(q, 'default', q['advice'])
+
+    def test_twice_and_then_a_day(self):
+        w = self.job(1)
+        for k, minutes in enumerate((60, 60, 1440, 1440)):
+            got, q = self.asks(w, k * 200000)
+            self.assertEqual(got, minutes)
+            self.assertIn('After an hour' if minutes == 60 else 'After a day', q['quiet'])
+            self.follow(q)
+
+    def test_a_merge_begins_anew(self):
+        w = self.job(1)
+        for k in range(2):
+            self.follow(self.asks(w, k * 200000)[1])
+        self.db.db.execute('DROP TRIGGER merge_checked')       # that it passed its checks does not matter here
+        self.db.add('effect', key='merge:1:0', project=self.p, work=w['id'], kind='merge', data={}, state='done', made_at=self.t, ended_at=self.t + 390000)
+        self.assertEqual(self.asks(w, 400000)[0], 60)
+
+    def test_what_was_taken_back_does_not_count(self):
+        w = self.job(1)
+        for k in range(2):
+            self.follow(self.asks(w, k * 200000)[1])
+        engine = Engine(self.db)
+        self.assertEqual(engine.report(self.t + 300000, {'kind': 'answer', 'question': 1, 'choice': 1}), 'taken')
+        self.assertEqual(engine.report(self.t + 300001, {'kind': 'answer', 'question': 1, 'choice': 0}), 'known')
+        self.assertEqual(self.asks(w, 400000)[0], 60)
+
+    def test_the_setting(self):
+        self.db.set('advice_minutes', 25)
+        minutes, q = self.asks(self.job(1))
+        self.assertEqual((minutes, 'After 25 minutes' in q['quiet']), (25, True))
+
+    def test_what_is_final_never_answers_itself(self):
+        q = Engine(self.db).ask('x', 'manager', self.p, 'Delete it?', '', [{'text': 'Yes', 'allows': True}, {'text': 'No'}], 1, 'It waits.', final=True, after=60)
+        self.assertIsNone(self.db.value('SELECT default_at FROM question WHERE id = ?', q))
 
 
 class Progress(unittest.TestCase):

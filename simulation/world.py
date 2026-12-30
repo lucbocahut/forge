@@ -9,6 +9,7 @@ import json
 import random
 
 from forge.engine import Engine, Store
+from forge.engine.needed import unneeded
 from forge.engine.reports import awaits_simulator
 
 H, DAY = 60, 1440
@@ -84,12 +85,14 @@ class World:
         self.public_fails, self.install_fails, self.takes = 0.0, False, True
         self.vague = False                    # a model at its limit does not say until when
         self.iphone, self.unread = {MAC_PROJECT}, set()      # projects that the Mac builds; those whose answers nobody can read
+        self.no_repair = False                # nobody can put the main branch right
         self.builds, self.mac_free, self.mac_silent = {}, 0.0, 0.0     # what GitHub's runner on the Mac did with each commit; until when the Mac is off; how often it fails by itself
         self.on_mac, self.asked_for = None, None     # the one build that has the Mac, also while it holds its simulator; since when a builder with a workshop wants to be next
         self.behind_main = 0                 # minutes the Mac held a simulator for a commit that the main branch had moved past
         self.idle, self.once_more = 0.0, []   # minutes the Mac held a simulator for an inspector that nothing but Forge kept away; good commits built again only for their inspector
         self.workshop, self.desks, self.shop = workshop, {}, None      # a builder that tries things on the Mac: what is left of each of its jobs, and who has the Mac
         self.line, self.behind, self.mac_minutes = [], [], (15, 20)    # builds that came meanwhile; minutes they waited for a workshop; how long a build takes, at least and by chance
+        self.asks, self.waits_behind = True, 0  # whether a build asks first if it is needed; minutes a commit on top of the main branch waited for builds of commits that were behind it when they began
         self.blind = None                     # how often an iPhone builder without a workshop hands in what the Mac refuses. None: as often as other mistakes
         self.stays_away = 0                   # how often a builder gave its place back
         self.wishes = 0                       # how often the manager names a builder after a failure
@@ -352,7 +355,7 @@ class World:
 
     def spec(self, c):
         if c['title'] == 'Repair the main version':
-            return {'size': 20, 'area': None, 'fail': .1, 'repairs': 'main'}
+            return {'size': 20, 'area': None, 'fail': .1, 'repairs': 'main', 'impossible': self.no_repair}
         if c['title'] == 'Repair the failed release':
             return {'size': 25, 'area': None, 'fail': .1, 'repairs': 'release'}
         return self.specs[c['title']]
@@ -507,10 +510,20 @@ class World:
         """In the order in which the commits came, whatever Forge is waiting for."""
         if self.on_mac or self.asked_for is not None or not self.line:
             return
-        self.on_mac = b = self.line.pop(0)
+        b = self.line.pop(0)
+        p, work, head = b['about']
+        if self.asks and self.now >= self.mac_free and unneeded(self.engine, p, head):
+            b.update(result='not needed', begin=self.now, end=self.now)
+            return self.next_build()
+        self.on_mac = b
+        behind, others = self.is_behind(b), [x for x in self.line if not self.is_behind(x)]
         b['begin'] = max(b['put'] + .5, self.now, self.mac_free)
         b['end'] = b['begin'] + b['long']
+        self.waits_behind += b['long'] if behind and others else 0
         self.at(b['end'], self.built, b)
+
+    def is_behind(self, b):
+        return bool(self.db.value('SELECT w.built_on <> p.tip FROM work w JOIN project p ON p.id = w.project WHERE w.id = ? AND w.head = ?', b['about'][1], b['about'][2]))
 
     def built(self, b):
         if self.now < b['end']:                # the Mac was off in between
@@ -543,7 +556,7 @@ class World:
             return True
         if any(x['end'] > self.now for x in builds):
             return False
-        if len(builds) >= 4:
+        if sum(x['result'] != 'not needed' for x in builds) >= 4:
             return True                        # it starts without one, and would say so
         self.once_more.append(c['head'])
         self.build(c['project'], c['work'], c['head'])
@@ -562,10 +575,12 @@ class World:
         if c['over']:
             return self.tell(kind='gone', **f)
         state = builds[-1]['result']
+        if state == 'not needed':
+            return self.tell(kind='done', **f, result={'head': c['head'], 'state': 'machine', 'why': 'It was not needed.', 'again': True})
         if state == 'passed':
             self.passed.add((c['head'], 'mac'))
         self.tell(kind='done', **f, result={'head': c['head'], 'state': state, **({'finding': 'A.swift:3: it does not compile'} if state == 'failed' else
-                                            {'why': 'The app or its tests did not start.', 'again': len(builds) < 2} if state == 'machine' else {})})
+                                            {'why': 'The app or its tests did not start.', 'again': sum(x['result'] != 'not needed' for x in builds) < 2} if state == 'machine' else {})})
 
     def do_again(self, c):
         pull = self.pulls[c['work']]
@@ -986,6 +1001,9 @@ class World:
                     out.append(f'lost: {p} {n} was never planned')
                 elif set(stages) <= {'shipped', 'dropped'}:
                     why = db.value('SELECT dropped FROM work WHERE id = ?', i['works'][-1])
+                    if db.value('''SELECT 1 FROM question q JOIN question_work x ON x.question = q.id WHERE x.work = ?
+                            AND json_extract(q.options, '$[' || json_extract(q.data, '$.later') || '].do') = 'drop' ''', i['works'][-1]):
+                        why = 'you chose to'       # after it was made smaller: work that is over never changes
                     if 'shipped' in stages and not set(i['works']) & self.by_person or why != 'you chose to' and not i['declined']:
                         out.append(f'lost: {p} {n} {stages} {why}')
                 else:

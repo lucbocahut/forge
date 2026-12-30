@@ -62,6 +62,7 @@ class Settings:
     phones: int = 8792                # where the simulators of the Mac connect, on 127.0.0.1
     power: Path | None = None         # the file with the key of the Mac's reader; without it nobody listens
     readers: int = 8793               # where that reader sends its numbers, on 127.0.0.1
+    advice: int = 60                  # minutes until the advice about a job that failed too often is followed, if nobody answers
     ship_as: tuple = ()               # put in front of every release program, such as sudo -n -u forge-release --
     profile: str = 'forge-box'        # the name of the protection profile
     filter: str | None = None         # the file with the system calls an agent may use
@@ -126,7 +127,7 @@ def read(path):
         data = tomllib.loads(path.read_text())
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise Refused(f'{path.name} cannot be read ({error}).') from None
-    top = take(path.name, data, root=str, agents=str, machine=dict, github=dict, logins=dict, screens=dict, phone=dict, power=dict, release=dict, projects=dict)
+    top = take(path.name, data, root=str, agents=str, machine=dict, github=dict, logins=dict, screens=dict, phone=dict, power=dict, release=dict, questions=dict, projects=dict)
     if top.get('machine', {}).get('name') == MAC:
         raise Refused('machine: "mac" is the name of the Mac that GitHub builds on.')
     machine = take('machine', top.get('machine', {}), name=str, keep=int, tests=int, minutes_a_day=float, profile=str, filter=str)
@@ -136,6 +137,7 @@ def read(path):
     power = take('power', top.get('power', {}), key=str, port=int)
     if power and not Path(power.get('key', '')).is_absolute():
         raise Refused('power: key must be the full path of a file.')
+    questions = take('questions', top.get('questions', {}), advice_after_minutes=int)
     release = take('release', top.get('release', {}), **{'as': list})
     logins = take('logins', top.get('logins', {}), claude=str, codex=str)
     folder = path.parent / top.get('agents', 'agents')
@@ -162,7 +164,8 @@ def read(path):
         minutes=machine.get('minutes_a_day'), profile=machine.get('profile', 'forge-box'), filter=machine.get('filter'), logins={k: Path(v) for k, v in logins.items()},
         app=github.get('app'), key=Path(github['key']) if 'key' in github else None, me=github.get('me', 'forge[bot]'),
         screens=files.number('screens', 'port', screens['port'], 1024, 65535) if 'port' in screens else 8790, address=address, phones=files.number('phone', 'port', phone.get('port', 8792), 1024, 65535), power=Path(power['key']) if power else None,
-        readers=files.number('power', 'port', power.get('port', 8793), 1024, 65535), ship_as=release.get('as', ()))
+        readers=files.number('power', 'port', power.get('port', 8793), 1024, 65535), ship_as=release.get('as', ()),
+        advice=files.number('questions', 'advice_after_minutes', questions.get('advice_after_minutes', 60), 10, 1440))
 
 
 def on_a_phone(settings, a):
@@ -183,6 +186,7 @@ def furnish(db, settings, size_mb, processors):
             db.set('mode', 'stopped')
         if s.minutes is not None:
             db.set('day_minutes', s.minutes)
+        db.set('advice_minutes', s.advice)
         for name in ('claude', 'codex'):
             db.write('INSERT INTO model (name) VALUES (?) ON CONFLICT DO NOTHING', name)
         meant = {n: None for x in (*s.crew.values(), *s.projects.values()) for n in x.needs if n in ORDER}      # until it is proven; without it the engine would ask who can do the work
