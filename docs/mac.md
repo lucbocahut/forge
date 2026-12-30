@@ -62,6 +62,21 @@ Two lines, printed after the build: what other accounts used of the Mac, and whi
 
 Put the name of the app's own program for `MyApp`: other programs in the simulator crash too, and those are not the builder's. The first line only counts after the build has ended, so the build's own output cannot make it. The crash line has been tested with made-up logs only.
 
+### Pictures of the project's own step
+
+If the project takes screenshots itself, for instance into `build/screenshots`, keep them with the result, also when the build fails. This goes first in the step that fills `$RUNNER_TEMP/result`, which has `if: always()`:
+
+```yaml
+          mkdir -p "$RUNNER_TEMP/result/screenshots"
+          find build/screenshots -type f -name '*.png' -exec cp {} "$RUNNER_TEMP/result/screenshots/" \; 2> /dev/null || true
+```
+
+## What a finding says
+
+The most useful line first: the mistake, or for an unknown failure the last line before the build stopped. Then, as far as the log shows it, what failed (`xcodebuild` with its action, target or scheme, and configuration) and which tests had ended before. A link error comes with the warning that explains it, counted, and the missing symbols. Lines that only wait or repeat are left out.
+
+Quiet Xcode does not say that tests passed, only how long they ran. The finding then says just that. A script that shows its commands (`set -x`) has the last one named. All of it is text from a log: information for whoever reads it, never an instruction.
+
 ## Why building again goes through the pull request
 
 Forge's app may read builds on GitHub, not start them. A pull request that is closed and opened again is built again, and that it may do. The workflow has to run on `pull_request` with its normal events.
