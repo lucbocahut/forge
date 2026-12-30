@@ -11,7 +11,6 @@ from forge.machines import power
 BAD = (KeyError, TypeError, ValueError, IndexError, AttributeError, sqlite3.IntegrityError)
 FLOOD = 5
 EXTRA = ('tryout', 'privacy', 'security', 'simulator')      # the checks that a manager may add
-TIMES = 4            # so often a job may be blocked
 UNKNOWN = 900        # nobody said when a model can be used again: try after so long
 FAILED = ('It failed: ', 'An answer could not be used: ', 'It could not go on: ')      # how a line about a failed session begins
 STOP = {'text': 'Stop this project', 'then': 'Nothing starts there until you switch it on.', 'do': 'stop'}
@@ -34,6 +33,12 @@ def reasons(db, work):
     failed = [r[0] for r in db.all("SELECT id FROM session WHERE work = ? AND ending = 'failed' ORDER BY id DESC", work)]
     lines = [r[0] for r in db.all('SELECT did FROM history WHERE work = ? AND (did LIKE ? OR did LIKE ? OR did LIKE ?) ORDER BY id DESC', work, *(x + '%' for x in FAILED))]
     return {s: next(x[len(f):] if f == FAILED[0] else x for f in FAILED if x.startswith(f)) for s, x in zip(failed, lines)}
+
+
+def mac_said(db, work, head):
+    """'passed' or 'failed', or None while the Mac has not answered about this commit."""
+    got = db.value("SELECT passed FROM verdict WHERE work = ? AND head = ? AND name = 'mac'", work, head)
+    return ('failed', 'passed')[got] if got is not None else db.value("SELECT state FROM public WHERE work = ? AND head = ? AND json_type(failed) = 'object'", work, head)
 
 
 class Reports:
@@ -131,14 +136,17 @@ class Reports:
             self.end(s, 'away')
             return 'taken'
         if isinstance(f['result'], dict) and f['result'].get('failed'):
-            self.end(s, 'failed')
             why = str(f['result']['failed'])[:600]
-            if s['task'] == 'build' and 'missing' in f['result'] and self.rule('blocked'):
-                self.blocked(s, why, f['result']['missing'])
+            if f['result'].get('cannot') is True and s['task'] == 'check' and self.left_out_before(s):
                 return 'taken'
-            self.note(FAILED[0] + why, s['project'], s['work'])
-            if f['result'].get('cannot') is True and s['task'] == 'check' and s['work'] and self.rule('cannot'):
-                self.cannot(s, why)
+            self.end(s, 'failed')
+            missing = f['result'].get('missing') if s['task'] == 'build' else None
+            names = '; '.join(m['name'] for m in missing or ())
+            self.note(FAILED[0 if missing is None else 2] + why + (f' Missing: {names}' if names else ''), s['project'], s['work'])
+            if s['work'] and s['task'] in ('build', 'check') and (missing is not None or f['result'].get('machine') is True) and self.rule('each'):
+                w = self.db.row('SELECT * FROM work WHERE id = ?', s['work'])
+                one = next(x for x in self.failures(w) if x['id'] == f's{s["id"]}')
+                self.tell(w, {**one, 'cause': 'machine' if missing is None else 'lacks something'}, **({} if missing is None else {'missing': missing}))
             return 'taken'
         try:
             with self.db.attempt():
@@ -212,30 +220,14 @@ class Reports:
         self.note('The Mac build failed, so it goes back at once.', w['project'], w['id'])
         return 'taken'
 
-    def blocked(self, s, why, missing):
-        """A builder lacks something. That is no failed try: its manager hears what. After the fourth time it decides as after four failures."""
+    def left_out_before(self, s):
+        """This check cannot be done, and the manager left it out for an earlier commit of this work: that still holds."""
         w = self.db.row('SELECT * FROM work WHERE id = ?', s['work'])
-        names = '; '.join(m['name'] for m in missing)
-        self.note(FAILED[2] + why + (f' Missing: {names}' if names else ''), s['project'], s['work'])
-        before = self.blocks(w)
-        self.wake(s['project'], 'blocked', f'blocked:{s["id"]}', work=w['id'], data={'by': self.db.value('SELECT name FROM agent WHERE id = ?', s['agent']), 'why': why, 'missing': missing, 'may_be_dropped': not w['repairs']})
-        if before + 1 >= TIMES:
-            self.db.write('UPDATE event SET handled_at = ? WHERE project = ? AND key = ?', self.t, s['project'], f'blocked:{s["id"]}')
-
-    def cannot(self, s, why):
-        """Not a finding: this agent cannot do this check. Another one may try, then the manager decides."""
-        db, w, name = self.db, self.db.row('SELECT * FROM work WHERE id = ?', s['work']), s['about']
-        if w['head'] != s['head'] or w['merged'] or w['dropped']:
-            return
-        extra = self.may_go(w, name)
-        if extra and db.value('SELECT 1 FROM verdict WHERE work = ? AND name = ? AND passed AND NOT counts', w['id'], name):
-            return self.leave_out(w, name, 'as decided before')          # the same check on a newer commit
-        by = db.value("SELECT a.model FROM session x JOIN agent a ON a.id = x.agent WHERE x.work = ? AND x.task = 'build' AND x.ending = 'done' ORDER BY x.id DESC LIMIT 1", w['id'])
-        crew = db.all('SELECT a.id, a.model FROM agent a JOIN allowed l ON l.agent = a.id WHERE l.project = ? AND a.role = ? AND a.active', w['project'], name)
-        tried = {r[0] for r in db.all("SELECT agent FROM session WHERE work = ? AND head = ? AND about = ? AND ending = 'failed'", w['id'], w['head'], name)}
-        if len(tried) < 2 and [a for a in [a for a in crew if a['model'] != by] or crew if a['id'] not in tried]:
-            return
-        self.wake(w['project'], 'cannot', f'cannot:{s["id"]}', work=w['id'], data={'check': name, 'why': why, 'may_be_left_out': extra, 'otherwise': 'The same check is tried once more.'})
+        if not w or w['head'] != s['head'] or not self.may_go(w, s['about']) or not self.db.value('SELECT 1 FROM verdict WHERE work = ? AND name = ? AND passed AND NOT counts', w['id'], s['about']):
+            return False
+        self.end(s, 'done')
+        self.leave_out(w, s['about'], 'as decided before')
+        return True
 
     def may_go(self, w, name):
         """Only what a manager added. What the project always wants, or wants for such files, stays."""
@@ -282,13 +274,23 @@ class Reports:
     def done_manage(self, s, result):
         """The manager's answer to its events: work to drop, work to make, questions to ask. All of it counts, or none."""
         db, p, made = self.db, self.db.row('SELECT * FROM project WHERE id = ?', s['project']), []
-        gone = set()
+        gone, decided = set(), {x['work'] for x in result.get('leave_out', [])}
+        again = {n for x in result.get('works', []) for n in x['issues']}
         for number in result.get('drop', []):
             w = db.row('SELECT * FROM work WHERE id = ? AND project = ?', number, p['id'])
             need(w and not w['repairs'], 'that is not its work')
+            if again & set(self.numbers(w)) and self.too_often(w) and db.value("SELECT 1 FROM event WHERE session = ? AND work = ? AND kind = 'failed'", s['id'], w['id']):
+                decided.add(w['id'])       # planned anew too often already: it stays, and the person is asked
+                self.note('It was planned anew too often, so the owner decides.', p['id'], w['id'])
+                continue
             if self.drop(w, 'the manager planned it differently'):
                 gone |= set(self.numbers(w))
-        self.go_on(s, result.get('go_on', []))
+        self.go_on(s, result.get('go_on', []), decided)
+        for x in result.get('because', []):
+            cause = db.value("SELECT coalesce(json_extract(data, '$.cause'), kind) FROM event WHERE session = ? AND work = ?", s['id'], x['work'])
+            if cause:                      # kept, so that causes can be counted
+                self.note(f'Why it failed ({cause}): {words(x["text"], 1000)}', p['id'], x['work'])
+                db.write("UPDATE event SET data = json_set(data, '$.because', ?) WHERE session = ? AND work = ?", x['text'], s['id'], x['work'])
         for x in result.get('leave_out', []):
             w = db.row('SELECT * FROM work WHERE id = ? AND project = ? AND merged IS NULL AND dropped IS NULL', x['work'], p['id'])
             if w and self.may_go(w, x['check']):
@@ -348,23 +350,30 @@ class Reports:
             self.build_again(e, f'again:event:{e["event"]}')       # it did not drop the work, so the same commit is built once more
         db.write('UPDATE event SET handled_at = ? WHERE session = ? AND handled_at IS NULL', self.t, s['id'])
 
-    def go_on(self, s, decisions):
-        """Work that was blocked, or failed four times: new words, and for the second kind new tries. It keeps its last commit."""
+    def go_on(self, s, decisions, decided):
+        """Work that failed: who goes on, and with what words. An empty `why` keeps the old one. The next builder begins at its last commit."""
         db = self.db
-        open_ = {w['id']: w for w in db.all('''SELECT w.*, max(e.kind = 'tries') AS tries FROM event e JOIN work w ON w.id = e.work
-            WHERE e.session = ? AND e.kind IN ('blocked', 'tries') AND w.merged IS NULL AND w.dropped IS NULL AND w.stop IS NULL AND w.strange IS NULL GROUP BY w.id''', s['id'])}
+        open_ = {w['id']: w for w in db.all('''SELECT w.* FROM work w WHERE id IN (SELECT work FROM event WHERE session = ? AND kind IN ('failed', 'blocked', 'tries'))
+            AND merged IS NULL AND dropped IS NULL AND stop IS NULL AND strange IS NULL''', s['id'])}
         for x in decisions:
             w = open_.pop(x['work'], None)
             if not w:
                 self.note(f'Nobody asked how work {int(x["work"])} goes on, so it stays as it is.', s['project'])
                 continue
             wish = db.value("SELECT a.id FROM agent a JOIN allowed l ON l.agent = a.id WHERE a.name = ? AND l.project = ? AND a.role = 'builder'", x.get('wish'), s['project'])
-            db.write('UPDATE work SET why = ?, needs = ?, fresh_from = ? WHERE id = ?', words(x['why'], 20000), json.dumps([words(n, 40) for n in x.get('needs', [])]),
-                     db.value('SELECT max(id) FROM session') if w['tries'] else w['fresh_from'], w['id'])
+            why, needs, lacks = str(x['why']), [words(n, 100) for n in x.get('needs', [])], x.get('lacks')
+            if why.strip():
+                words(why, 20000)
+            else:
+                why, needs = w['why'], needs or json.loads(w['needs'])
+            if lacks:                      # no agent here is right for it, so it rests; `nobody` asks the person
+                needs = needs + [n for n in [words(lacks, 100)] if n not in needs]
+                db.write("UPDATE event SET data = json_set(data, '$.lacks', ?) WHERE session = ? AND work = ? AND kind = 'failed'", lacks, s['id'], w['id'])
+            db.write('UPDATE work SET why = ?, needs = ? WHERE id = ?', why, json.dumps(needs), w['id'])
             if w['wish_by'] != 'person':
                 db.write('UPDATE work SET wish = ?, wish_by = ? WHERE id = ?', wish, wish and 'manager', w['id'])
-            self.note('The manager said how it goes on' + (', and gave it new tries.' if w['tries'] else '.'), s['project'], w['id'])
-        need(not open_, f'it does not say how work {", ".join(map(str, open_))} goes on: `go_on` or `drop`')
+            self.note(f'The manager says that no agent here can do it: {lacks}.' if lacks else 'The manager said how it goes on.', s['project'], w['id'])
+        need(not set(open_) - decided, f'it does not say how work {", ".join(map(str, open_))} goes on: `go_on` or `drop`')
 
     # ---- GitHub
 

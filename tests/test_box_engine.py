@@ -48,6 +48,8 @@ class Together(unittest.TestCase):
         self.given.append(c)
         if c['task'] == 'manage':
             result = {'works': [{'title': 'Say done', 'issues': [1], 'checks': ['a check that nobody knows']}]}
+            if failed := [e['work'] for e in c['events'] if e['kind'] == 'failed']:
+                result = {'go_on': [{'work': w, 'why': '', 'wish': None, 'needs': [], 'lacks': None} for w in failed], 'because': [{'work': w, 'text': 'It ended too early.'} for w in failed]}
         elif c['task'] == 'build':
             do = ['crash'] if 'build' in self.refuse else ['commit']
             self.refuse.discard('build')

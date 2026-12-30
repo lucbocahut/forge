@@ -34,7 +34,7 @@ def holds(content, secrets):
 def read(fence, got, secrets):
     """-> the report, scrubbed, as a dict that always has a status. The conversation in `got` is dropped when it may not be kept."""
     if got['memory']:
-        return {'status': 'failed', 'why': 'It needed more memory than it has.'}
+        return {'status': 'failed', 'why': 'It needed more memory than it has.', 'machine': True}
     raw = got['report'] or b''
     try:
         out = json.loads(scrub(raw.decode(), secrets))

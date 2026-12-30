@@ -230,37 +230,105 @@ class Stuck(unittest.TestCase):
     def test_the_manager_reads_how_each_try_ended_and_what_was_found(self):
         w, bad = play(number['An evening with a blocked job and one that comes closer each time'])
         self.assertEqual(bad, [])
-        [event] = [e for c in w.seen.values() for e in c['events'] if e['kind'] == 'tries']
-        more = json.loads(event['data'])
+        events = [(e, json.loads(e['data'])) for c in w.seen.values() for e in c['events'] if e['kind'] == 'failed']
+        event, more = max((e for e in events if e[1]['cause'] == 'finding' and len(e[1]['tries']) == 4), key=lambda e: e[0]['id'])
         self.assertEqual([t['ended'] for t in more['tries']], ['it handed in a commit'] * 4)
         self.assertEqual([(f['commit'], f['check'], 'missing' in f['finding']) for f in more['findings']], [(t['commit'], 'code', True) for t in more['tries']])
-        self.assertEqual((more['commit'], more['may_be_dropped']), (more['tries'][-1]['commit'], True))
+        self.assertEqual((more['commit'], more['may_be_dropped'], more['owner_is_next']), (more['tries'][-1]['commit'], True, False))
         project = SimpleNamespace(repo='atlas', about='', test='')
         told = briefs.facts(w.db, {'task': 'manage', 'project': 'atlas', 'events': [event]}, project, lambda n: {'number': n, 'title': 't', 'author': 'a', 'trusted': True, 'open': True, 'body': '', 'comments': []}, None, None)['facts']
         self.assertEqual(([i['number'] for i in told['issues']], told['events'][0]['more']), ([1], more))
-        lines = [json.loads(e['data']) for e in w.db.all("SELECT data FROM event WHERE kind = 'blocked'")]
-        self.assertEqual([(e['why'], e['missing'][0]['name']) for e in lines], [('The commit in the assignment is not here.', 'the older commit')])
+        self.assertEqual([(m['tries'][0]['ended'], m['missing'][0]['name']) for _, m in events if m['cause'] == 'lacks something'], [('It could not go on: The commit in the assignment is not here. Missing: the older commit', 'the older commit')])
         self.assertEqual(list(reasons(w.db, 1).values()) + list(reasons(w.db, 2).values()), ['It could not go on: The commit in the assignment is not here. Missing: the older commit'])
         works = {r['id'] for r in w.db.all('SELECT id FROM work')}
         self.assertIn('stopped: It could not go on: The commit in the assignment is not here.', ' '.join(x for n in works for x in Picture(w.db).past({'id': n})))
 
-    def test_what_the_mac_said_after_the_event_was_written(self):
-        """Also for an event of the version before, which kept the findings of that moment."""
+    def store(self, project, checks, works=1):
         db = Store()
         furnish(db)
-        ids = {r['name']: r['id'] for r in db.all('SELECT * FROM agent')}
-        project = db.value("SELECT id FROM project WHERE name = 'pocket'")
-        work = db.add('work', project=project, title='x', why='', checks=['test', 'code', 'mac'], minutes_limit=1, made_at=0, head='h1')
-        manager = db.value('SELECT id FROM agent WHERE manages = ?', project)
-        s = db.add('session', agent=manager, about='', fence='s1', project=project, machine=2, memory_mb=1, started_at=0, progress_at=0, deadline=900, reason='', task='manage', tip='pocket@0')
-        db.add('event', project=project, kind='tries', key='tries:1:0', work=work, at=0, session=s, data={'findings': [], 'commit': 'h0'})
+        db.set('mode', 'running')
+        p = db.value('SELECT id FROM project WHERE name = ?', project)
+        db.write('INSERT INTO issue VALUES (?, 1, 1, 1, 1, ?, ?)', p, 'Issue 1', 'a')
+        for n in range(works):
+            db.add('work', project=p, title=f'job {n + 1}', why='Old words.', checks=checks, minutes_limit=100, made_at=0, head=f'h{n + 1}')
+            db.add('work_issue', work=n + 1, project=p, number=1)
+        return db, p
+
+    def session(self, db, p, name, task, made=None, ended=False, **more):
+        agent = db.row('SELECT id, memory_mb FROM agent WHERE name = ?', name)
+        n = db.value('SELECT count(*) FROM session')
+        s = db.add('session', **{'agent': agent['id'], 'about': '', 'fence': f's{n + 1}', 'project': p, 'machine': 2, 'memory_mb': agent['memory_mb'], 'started_at': n, 'progress_at': n, 'deadline': 9e9, 'reason': '', 'task': task, 'tip': 't', **more})
+        if made or ended:
+            db.write("UPDATE session SET ended_at = ?, ending = 'done', released_at = ?, made = ? WHERE id = ?", n + .5, n + .5, made, s)
+        return s
+
+    def manager(self, db, p):
+        return db.value('SELECT name FROM agent WHERE manages = ?', p)
+
+    def test_what_the_mac_said_after_the_event_was_written(self):
+        """The manager reads what is known when its session starts, and the next builder too."""
+        db, p = self.store('pocket', ['test', 'code', 'mac'])
+        s = self.session(db, p, self.manager(db, p), 'manage')
+        db.add('event', project=p, kind='failed', key='failed:1:h1', work=1, at=0, session=s, data={'cause': 'finding'})
         read = lambda: [json.loads(e['data']) for c in Engine(db).commands() if c.get('fence') == 's1' for e in c['events']]
         [more] = read()
         self.assertEqual((more['mac_build'], more['commit'], more['findings']), ('not known', 'h1', []))
-        db.write("INSERT INTO public VALUES (?, 'h1', 'failed', ?, 1)", work, json.dumps({'mac': 'test X failed'}))
+        db.write("INSERT INTO public VALUES (1, 'h1', 'failed', ?, 1)", json.dumps({'mac': 'test X failed'}))
         [more] = read()
-        self.assertEqual((more['mac_build'], [f['finding'] for f in more['findings']]), ('failed', ['test X failed']))
+        self.assertEqual((more['cause'], more['mac_build'], [f['finding'] for f in more['findings']]), ('finding', 'failed', ['test X failed']))
         self.assertEqual(read(), [more])
+        project = SimpleNamespace(repo='pocket', about='', test='')
+        text = lambda n: {'number': n, 'title': 't', 'author': 'a', 'trusted': True, 'open': True, 'body': '', 'comments': []}
+        brief = lambda: briefs.facts(db, {'task': 'build', 'project': 'pocket', 'work': 1, 'head': 'h1', 'tip': 't', 'reason': '', 'findings': []}, project, text, lambda s: '', None)
+        self.assertEqual(brief()['mac_build'], 'failed')
+        db.write("UPDATE public SET state = 'passed'")
+        self.assertEqual(brief()['mac_build'], 'passed')
+        db.write('DELETE FROM public')
+        self.assertNotIn('mac_build', brief())
+
+    def test_the_manager_answers_shortly(self):
+        """Empty words keep the old ones, also what the job needs. The cause is kept, for the history and for a question."""
+        db, p = self.store('atlas', ['test', 'code'])
+        db.write("UPDATE work SET needs = '[\"database\"]'")
+        s = self.session(db, p, self.manager(db, p), 'manage')
+        db.add('event', project=p, kind='failed', key='failed:1:h1', work=1, at=0, session=s, data={'cause': 'conflict'})
+        answer = {'go_on': [{'work': 1, 'why': '', 'wish': 'Juno', 'needs': [], 'lacks': None}], 'because': [{'work': 1, 'text': 'The main branch moved.'}]}
+        engine = Engine(db)
+        self.assertEqual(engine.report(5, {'kind': 'done', 'fence': 's1', 'result': answer}), 'taken')
+        w = db.row('SELECT why, needs, wish_by, (SELECT name FROM agent WHERE id = wish) AS wish, fresh_from FROM work')
+        self.assertEqual(tuple(w), ('Old words.', '["database"]', 'manager', 'Juno', 0))
+        self.assertTrue(db.value("SELECT 1 FROM history WHERE did = 'Why it failed (conflict): The main branch moved.' AND work = 1"))
+        self.assertEqual(db.value("SELECT json_extract(data, '$.because') FROM event WHERE handled_at IS NOT NULL"), 'The main branch moved.')
+
+    def test_an_update_while_the_person_is_asked_too_early(self):
+        """The version before asked the person after four failures of a work that replaced another one: its manager had one turn for the first, and never heard of the second."""
+        db, p = self.store('atlas', ['test', 'code'], works=2)
+        db.write('UPDATE work SET head = NULL')
+        for work in (1, 2):
+            for n in range(4):
+                self.session(db, p, 'Cleo', 'build', work=work, made=f'c{work}{n}')
+                db.write('UPDATE work SET head = ? WHERE id = ?', f'c{work}{n}', work)
+                s = self.session(db, p, 'Rune', 'check', about='code', work=work, head=f'c{work}{n}', ended=True)
+                db.add('verdict', work=work, head=f'c{work}{n}', name='code', passed=0, session=s, finding=f'finding {n}')
+        s = self.session(db, p, self.manager(db, p), 'manage', ended=True)
+        db.add('event', project=p, kind='tries', key='tries:1:0', work=1, at=1, session=s, handled_at=2)
+        db.write("UPDATE work SET dropped = 'the manager planned it differently' WHERE id = 1")
+        q = db.add('question', project=p, kind='stuck', cause='stuck:2', text='"job 2" failed 4 times.', why='', options=[{'text': 'a'}, {'text': 'b'}], advice=0, quiet='x', asked_at=3, default_at=9e9)
+        db.write('INSERT INTO question_work VALUES (?, 2)', q)
+        engine = Engine(db)
+        for m in db.all('SELECT name, version FROM machine'):
+            engine.report(10, {'kind': 'machine', 'name': m['name'], 'version': m['version'] + 1, 'up': True, 'running': [], 'moved': []})
+        commands = engine.step(11)
+        self.assertEqual(tuple(db.row('SELECT how, choice FROM question')), ('withdrawn', None))
+        self.assertEqual(tuple(db.row('SELECT head, dropped FROM work WHERE id = 2')), ('c23', None))
+        [e] = [e for c in commands if c['do'] == 'start' and c['task'] == 'manage' for e in c['events'] if e['kind'] == 'failed']
+        more = json.loads(e['data'])
+        self.assertEqual((e['work'], more['cause'], [f['finding'] for f in more['findings']], more['commit'], more['owner_is_next']), (2, 'finding', [f'finding {n}' for n in range(4)], 'c23', False))
+        self.assertFalse([c for c in commands if c['do'] == 'start' and c['work'] == 2])
+        [start] = [c for c in commands if c['do'] == 'start' and c['task'] == 'manage' and c['project'] == 'atlas']
+        engine.report(12, {'kind': 'done', 'fence': start['fence'], 'result': {'go_on': [{'work': 2, 'why': '', 'wish': 'Cleo', 'needs': [], 'lacks': None}]}})
+        [build] = [c for c in engine.step(13) if c['do'] == 'start' and c['work'] == 2]
+        self.assertEqual((build['task'], build['agent'], build['head'], len(build['findings'])), ('build', 'Cleo', 'c23', 4))
 
 
 class GitHub(unittest.TestCase):
