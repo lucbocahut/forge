@@ -831,7 +831,7 @@ class Engine(Reports):
 
     def turns(self):
         """Every job that could start now, the most important first: (order, task, project, work, about, head, agents, goes on)."""
-        db, out, self.kept = self.db, [], {}
+        db, out, self.kept, self.soon = self.db, [], {}, []
         for p in self.projects():
             asked = {r[0] for r in db.all("SELECT cause FROM question WHERE project = ? AND kind = 'helpless' AND ended_at IS NULL", p['id'])}
             waiting = db.row('''SELECT min(at) AS first, max(at) AS last, count(CASE WHEN at > ? - 60 THEN 1 END) AS n, max(kind = 'failed' AND json_extract(data, '$.cause') IS NOT 'machine') AS urgent FROM event WHERE project = ? AND handled_at IS NULL AND tries < ?''',
@@ -866,6 +866,8 @@ class Engine(Reports):
                 if not left or not set(left) - {'mac', 'simulator'} and w['built_on'] != p['tip'] and 'mac' in json.loads(w['checks']):
                     continue                       # `updates` brings it up to date when it is next
                 if left[0] == 'mac' and (self.builds_again(w) or self.building(w)) or left[0] == 'test' and self.slowed(p, w):
+                    if left[0] == 'mac':
+                        self.soon.append(self.crew(p['id'], 'mac'))      # its place is needed at any moment
                     continue
                 if left[0] == 'test':
                     if self.trials(p['id'], w['head'], p['tip']) == 'failed':
@@ -926,7 +928,7 @@ class Engine(Reports):
         used = 0 if budget is None else db.value("""SELECT coalesce(sum(CASE WHEN s.ended_at IS NULL THEN max((?1 - s.started_at) / 60, CASE s.task WHEN 'build' THEN 40 ELSE 10 END) ELSE s.minutes END), 0)
             FROM session s JOIN agent a ON a.id = s.agent WHERE a.model IS NOT NULL AND s.started_at > ?1 - 86400""", self.t)
         spent = lambda t: budget is not None and used >= budget * (1 if t[0][0] == 0 or t[1] == 'manage' or not self.rule('keep') else .8)     # only its manager can tell that something is urgent
-        wanted = {x for t in turns for x in self.scarce(t)} if self.rule('scarce') else set()
+        wanted = {x for crew in [t[6] for t in turns] + self.soon for x in self.scarce(crew)} if self.rule('scarce') else set()
         for t in turns:
             order, task, p, w, about, head, agents, goes_on = t
             agents = [a for a in agents if not wanted & set(a['needs'])] or agents
@@ -963,10 +965,10 @@ class Engine(Reports):
         for key in before:
             db.write('DELETE FROM waiting WHERE turn = ?', key)
 
-    def scarce(self, turn):
-        """What only one agent at a time can use, and everybody who could take this turn needs. Such as Xcode."""
+    def scarce(self, crew):
+        """What only one agent at a time can use, and everybody who could take a turn needs. Such as Xcode."""
         alone = {x for m in self.machines.values() for x, n in json.loads(m['offers']).items() if n == 1}
-        return set.intersection(*(alone & set(a['needs']) for a in turn[6])) if turn[6] else set()
+        return set.intersection(*(alone & set(a['needs']) for a in crew)) if crew else set()
 
     def look(self):
         db = self.db
