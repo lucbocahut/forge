@@ -577,6 +577,67 @@ class Needed(unittest.TestCase):
         self.assertIn('the next to merge waited behind them', play(i, asks=False)[1])
 
 
+class Advice(unittest.TestCase):
+    """When nobody answers: what can be undone is done after an hour, twice for one issue. Each time an engine that has just started."""
+
+    def setUp(self):
+        self.db = db = Store()
+        furnish(db)
+        self.p = db.value("SELECT id FROM project WHERE name = 'atlas'")
+        self.t = 100000.0
+        db.set('mode', 'running')
+
+    def job(self, n):
+        w = self.db.add('work', project=self.p, title=f'job {n}', why='Words.', checks=['test', 'code'], minutes_limit=100, made_at=0, repairs='main')
+        return self.db.row('SELECT * FROM work WHERE id = ?', w)
+
+    def asks(self, w, after=0):
+        """How long the question stays, in minutes, and what it says."""
+        self.db.set('time', self.t + after)
+        engine = Engine(self.db)
+        engine.stuck(w, [{'id': 'x', 'cause': 'finding'}])
+        q = self.db.row('SELECT * FROM question ORDER BY id DESC LIMIT 1')
+        return round((q['default_at'] - q['asked_at']) / 60), q
+
+    def follow(self, q):
+        self.db.set('time', q['default_at'])
+        Engine(self.db).settle(q, 'default', q['advice'])
+
+    def test_twice_and_then_a_day(self):
+        w = self.job(1)
+        for k, minutes in enumerate((60, 60, 1440, 1440)):
+            got, q = self.asks(w, k * 200000)
+            self.assertEqual(got, minutes)
+            self.assertIn('After an hour' if minutes == 60 else 'After a day', q['quiet'])
+            self.follow(q)
+
+    def test_a_merge_begins_anew(self):
+        w = self.job(1)
+        for k in range(2):
+            self.follow(self.asks(w, k * 200000)[1])
+        self.db.db.execute('DROP TRIGGER merge_checked')       # that it passed its checks does not matter here
+        self.db.add('effect', key='merge:1:0', project=self.p, work=w['id'], kind='merge', data={}, state='done', made_at=self.t, ended_at=self.t + 390000)
+        self.assertEqual(self.asks(w, 400000)[0], 60)
+
+    def test_what_was_taken_back_does_not_count(self):
+        w = self.job(1)
+        for k in range(2):
+            self.follow(self.asks(w, k * 200000)[1])
+        engine = Engine(self.db)
+        self.assertEqual(engine.report(self.t + 300000, {'kind': 'answer', 'question': 1, 'choice': 1}), 'taken')
+        self.assertEqual(engine.report(self.t + 300001, {'kind': 'answer', 'question': 1, 'choice': 0}), 'known')
+        self.assertEqual(self.asks(w, 400000)[0], 60)
+
+    def test_the_setting(self):
+        self.db.set('advice_minutes', 25)
+        minutes, q = self.asks(self.job(1))
+        self.assertEqual((minutes, 'After 25 minutes' in q['quiet']), (25, True))
+
+    def test_what_is_final_never_answers_itself(self):
+        q = Engine(self.db).ask('x', 'manager', self.p, 'Delete it?', '', [{'text': 'Yes', 'allows': True}, {'text': 'No'}], 1, 'It waits.', final=True, after=60)
+        self.assertIsNone(self.db.value('SELECT default_at FROM question WHERE id = ?', q))
+
+
 class Progress(unittest.TestCase):
     def test_a_question_asked_too_early_goes_away_and_the_job_goes_on(self):
         w = World(0, without=('progress',))

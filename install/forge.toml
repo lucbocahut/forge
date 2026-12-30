@@ -13,6 +13,9 @@ filter = "/opt/forge/seccomp.json"
 port = 8790                            # on 127.0.0.1 only
 # address = "https://forge.example.ts.net"    # the private address in front of it, if you set one up
 
+# [questions]
+# advice_after_minutes = 60            # a job that failed too often goes on after so long without your answer
+
 # [power]                              # only for a Mac with a battery, see docs/power.md
 # key = "/etc/forge/power.key"
 

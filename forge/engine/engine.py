@@ -60,6 +60,9 @@ RULES = {
     'leftover': 'the pull request of dropped work is closed, unless somebody else added to it',
     'whole': 'before an issue is closed the manager says whether everything it asks for is there',
     'close': 'signs of a break-in: close and stop first, then call the person',
+    'soon': 'the advice about a job that failed too often can be undone, so it is followed after an hour and not after a day',
+    'twice': 'after two such decisions about one issue without a merge the next one waits for a day',
+    'back': 'what was decided without the person can still be taken back',
     'default': 'a day without an answer: the advice is followed, if it can be undone',
     'withdraw': 'a question that no longer matters disappears',
     'one cause': 'one cause, one question',
@@ -72,6 +75,11 @@ RULES = {
 REPLACED = '''SELECT o.id FROM work_issue x JOIN work_issue y ON y.project = x.project AND y.number = x.number JOIN work o ON o.id = y.work WHERE x.work = ?1 AND o.id <> ?1 AND o.dropped IS NOT NULL'''
 ENDED = {'lost': 'its container was gone', 'quiet': 'it made no progress for ten minutes', 'late': 'it ran out of time'}
 SMALLER = {'text': 'Make it smaller', 'then': 'The manager cuts it into smaller jobs.', 'do': 'split'}
+
+
+def long(seconds):
+    minutes = round(seconds / 60)
+    return 'a day' if minutes >= 1440 else 'an hour' if 55 <= minutes <= 65 else f'{minutes} minutes' if minutes < 120 else f'{round(minutes / 60)} hours'
 
 
 class Engine(Reports):
@@ -484,7 +492,14 @@ class Engine(Reports):
             names = self.db.value("SELECT group_concat(json_extract(m.value, '$.name'), '; ') FROM json_each((SELECT data FROM event WHERE project = ? AND key = ?), '$.missing') m", w['project'], f'failed:{w["id"]}:{failed[-1]["id"]}')
             text, why = f'"{w["title"]}" cannot go on: its builders lack something.', (f'Missing: {names}. ' if names else '') + why
         numbers = self.numbers(w)          # one question for all pieces of an issue
-        self.ask(f'stuck:{w["project"]}:{numbers[0]}' if numbers else f'stuck:{w["id"]}', 'stuck', w['project'], text, why, options, advice, quiet, works=[w['id']])
+        self.ask(f'stuck:{w["project"]}:{numbers[0]}' if numbers else f'stuck:{w["id"]}', 'stuck', w['project'], text, why, options, advice, quiet, works=[w['id']],
+                 after=self.db.setting('advice_minutes', 60) * 60 if self.rule('soon') and (self.followed(w) < 2 or not self.rule('twice')) else DAY)
+
+    def followed(self, w):
+        """How often the advice was followed for this work or its issues since something of them was merged. What the person took back does not count."""
+        return self.db.value('''WITH near AS (SELECT ?1 AS work UNION SELECT o.work FROM work_issue i JOIN work_issue o ON o.project = i.project AND o.number = i.number WHERE i.work = ?1)
+            SELECT count(DISTINCT q.id) FROM question q JOIN question_work x ON x.question = q.id WHERE q.kind = 'stuck' AND q.how = 'default' AND json_extract(q.data, '$.later') IS NULL AND x.work IN near
+                AND q.ended_at > coalesce((SELECT max(ended_at) FROM effect WHERE kind = 'merge' AND state = 'done' AND work IN near), -1)''', w['id'])
 
     def answered(self, w):
         """How often the person already decided about a job for the same issues."""
@@ -524,14 +539,15 @@ class Engine(Reports):
 
     # ---- questions for the person
 
-    def ask(self, cause, kind, project, text, why, options, advice, quiet, works=(), rings=False, final=False, waits=False, data=None):
-        """One cause, one question. `waits`: no answer is assumed."""
+    def ask(self, cause, kind, project, text, why, options, advice, quiet, works=(), rings=False, final=False, waits=False, data=None, after=DAY):
+        """One cause, one question. `waits`: no answer is assumed. `after`: so many seconds until the advice is followed."""
         if not self.rule('one cause') and works:
             cause = f'{cause}:{works[0]}'
         q = self.db.value('SELECT id FROM question WHERE cause = ? AND ended_at IS NULL', cause)
         if q is None:
+            quiet = quiet.replace('After a day', f'After {long(after)}')
             q = self.db.add('question', project=project, kind=kind, cause=cause, text=text, why=why, options=options, advice=advice, quiet=quiet, rings=int(rings),
-                            final=int(final), default_at=None if waits or final or not self.rule('default') else self.t + DAY, data=data or {}, asked_at=self.t)
+                            final=int(final), default_at=None if waits or final or not self.rule('default') else self.t + after, data=data or {}, asked_at=self.t)
         for w in works:
             self.db.write('INSERT OR IGNORE INTO question_work VALUES (?, ?)', q, w)
         return q
@@ -576,15 +592,33 @@ class Engine(Reports):
     def settle(self, q, how, choice):
         db, option = self.db, json.loads(q['options'])[choice]
         db.write('UPDATE question SET ended_at = ?, how = ?, choice = ? WHERE id = ?', self.t, how, choice, q['id'])
-        self.note(f'{"No answer for a day, so I followed the advice" if how == "default" else "You answered"}: {q["text"]} {option["text"]}.', q['project'])
+        self.note(f'{f"No answer for {long(self.t - q["asked_at"])}, so I followed the advice" if how == "default" else "You answered"}: {q["text"]} {option["text"]}.', q['project'])
         works = db.all('SELECT w.* FROM question_work x JOIN work w ON w.id = x.work WHERE x.question = ? AND w.merged IS NULL AND w.dropped IS NULL', q['id'])
-        data, do = json.loads(q['data']), option.get('do')
+        self.follow(q, option, how, choice, works)
+
+    def take_back(self, q, choice):
+        """The person sees what was decided without them and wants the other thing. What was merged meanwhile stays."""
+        db, option = self.db, json.loads(q['options'])[choice]
+        db.write('UPDATE question SET data = json_set(data, ?, ?) WHERE id = ?', '$.later', choice, q['id'])       # a question ends once, so what it was stays
+        self.note(f'You took it back: {q["text"]} {option["text"]}.', q['project'])
+        for e in db.all("SELECT * FROM event WHERE project = ? AND handled_at IS NULL AND (key LIKE 'split:' || ? || ':%' OR key LIKE 'again:' || ? || ':%')", q['project'], q['id'], q['id']):
+            s = e['session'] and db.row('SELECT * FROM session WHERE id = ? AND ended_at IS NULL', e['session'])
+            if s:
+                self.end(s, 'dropped')         # it plans what nobody wants any more
+            db.write('UPDATE event SET handled_at = ? WHERE id = ?', self.t, e['id'])
+        works = db.all('SELECT w.* FROM question_work x JOIN work w ON w.id = x.work WHERE x.question = ? AND w.merged IS NULL', q['id'])
+        numbers = {(w['project'], n) for w in works for n in self.numbers(w)}
+        new = [w for w in db.all('SELECT * FROM work WHERE made_at >= ? AND merged IS NULL AND dropped IS NULL', q['ended_at']) if numbers & {(w['project'], n) for n in self.numbers(w)}]
+        self.follow(q, option, 'answered', choice, works + [w for w in new if w['id'] not in {x['id'] for x in works}])
+
+    def follow(self, q, option, how, choice, works):
+        db, data, do = self.db, json.loads(q['data']), option.get('do')
         if q['kind'] == 'manager':
             self.wake(q['project'], 'answer', f'answer:{q["id"]}', number=data['number'], data={'question': q['id'], 'how': how, 'choice': choice, 'text': option['text']})
         elif do in ('split', 'again', 'drop'):
             for w in works:
                 why = {'split': 'it is made smaller', 'again': 'it starts again', 'drop': 'you chose to'}[do]
-                if not self.drop(w, why):              # a merge is on its way: as soon as that is answered
+                if not w['dropped'] and not self.drop(w, why):              # a merge is on its way: as soon as that is answered
                     db.write('UPDATE work SET stop = ? WHERE id = ?', why, w['id'])
                 for n in self.numbers(w) if do != 'drop' else ():
                     self.wake(q['project'], do, f'{do}:{q["id"]}:{w["id"]}:{n}', number=n, data={'was': w['title'], 'others': [r[0] for r in db.all('''SELECT o.title FROM work o JOIN work_issue x ON x.work = o.id

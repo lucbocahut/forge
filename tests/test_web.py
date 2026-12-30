@@ -14,6 +14,7 @@ from forge.machines.allocate import CODES
 from forge.web.picture import Picture, shown, take
 from forge.web.server import FILES, PAGE, Live, Server, fact
 from forge.web.simulate import OPENS, Shop, Simulation, essence
+from simulation.world import World
 
 
 class Pictures(unittest.TestCase):
@@ -97,6 +98,29 @@ class People(unittest.TestCase):
                       {'do': 'answer', 'question': 3, 'text': 'x' * 5000}, {'do': 'switch', 'on': 'no'}, {'do': 'give', 'work': 1}):
             with self.assertRaises((ValueError, KeyError)):
                 fact(wrong)
+
+    def test_what_was_decided_without_the_person(self):
+        """The page says when, shows each decision once, and takes it back."""
+        w = World(3)
+        w.person = False
+        w.at(9 * 60, lambda: w.issue('atlas', 30, impossible=True, splits=99))
+        while not w.db.value("SELECT 1 FROM question WHERE kind = 'stuck'"):
+            w.run(w.now + 5)
+        q = w.db.row("SELECT * FROM question WHERE kind = 'stuck'")
+        p = take(w.db)
+        said = next(x['quiet'] for x in p['questions'] if x['id'] == q['id'])
+        self.assertRegex(said, r'^(Tomorrow at|At) \d\d:\d\d the manager makes it smaller\.$')
+        self.assertEqual(p['settled'], [])
+        w.run(w.now + 75)
+        for tries in range(2):
+            p = take(w.db)
+            self.assertEqual([(s['id'], s['did'], [b['text'] for b in s['back']]) for s in p['settled']], [(q['id'], 'Make it smaller', ['Drop it'])])
+            self.assertFalse([x for x in p['log'] if x['did'].startswith('no answer')])
+        order = fact({'do': 'answer', 'question': q['id'], 'choice': p['settled'][0]['back'][0]['choice']})
+        self.assertEqual(w.engine.report(w.clock(), order), 'taken')
+        self.assertEqual(take(w.db)['settled'], [])
+        self.assertTrue([x for x in take(w.db)['log'] if x['who'] == 'You' and x['did'].startswith('took it back')])
+        self.assertFalse(w.db.all('SELECT 1 FROM work WHERE dropped IS NULL AND merged IS NULL'))
 
     def test_answers_and_orders_change_the_shop_at_once(self):
         shop = Shop(7)
