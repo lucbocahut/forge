@@ -7,11 +7,9 @@ import json
 
 from forge.machines import allocate, power
 
-from .reports import DROP, STOP, TRY, Reports, mac_said, reasons
+from .reports import DROP, MOST, STOP, TRIES, TRY, Reports, mac_said, reasons
 
 QUIET, DAY = 600, 86400
-TRIES = 4            # failures of the same kind in a row before something else is done
-MOST = 8             # failures of one job before the person is asked; the manager hears of each
 SOONEST = 60         # when a second message came within the last minute, let the burst end first
 SYNC = 1800          # ask GitHub for everything this often, whatever it reported
 JUMP = 600           # a longer gap between two calls means the engine was off or the clock moved
@@ -57,6 +55,7 @@ RULES = {
     'place': 'a builder that waits long or often for the Mac is a matter for the manager',
     'ready': 'installed packages are made once for each lock file of the main branch',
     'leftover': 'the pull request of dropped work is closed, unless somebody else added to it',
+    'whole': 'before an issue is closed the manager says whether everything it asks for is there',
     'close': 'signs of a break-in: close and stop first, then call the person',
     'default': 'a day without an answer: the advice is followed, if it can be undone',
     'withdraw': 'a question that no longer matters disappears',
@@ -525,7 +524,7 @@ class Engine(Reports):
             return bool(state) and state.get('charger_w') == data['charger_w'] and bool(state['sinks'] or state['level'] != 'enough')
         if q['kind'] == 'machine':
             return bool(db.value('SELECT 1 FROM machine WHERE id = ? AND (NOT up OR disk >= ?)', data['machine'], FULL))
-        if q['kind'] == 'manager':
+        if q['kind'] in ('manager', 'missing'):
             return bool(db.value('SELECT 1 FROM issue WHERE project = ? AND number = ? AND open AND trusted', q['project'], data['number']))
         if q['kind'] == 'down':
             return db.value('SELECT state FROM release WHERE project = ? ORDER BY id DESC LIMIT 1', q['project']) == 'failed'
@@ -551,6 +550,8 @@ class Engine(Reports):
                 for n in self.numbers(w) if do != 'drop' else ():
                     self.wake(q['project'], do, f'{do}:{q["id"]}:{w["id"]}:{n}', number=n, data={'was': w['title'], 'others': [r[0] for r in db.all('''SELECT o.title FROM work o JOIN work_issue x ON x.work = o.id
                         WHERE x.project = ? AND x.number = ? AND o.id <> ? AND o.dropped IS NULL ORDER BY o.id''', w['project'], n, w['id'])]})      # these parts stay: only the dropped one is planned again
+        elif do == 'more':
+            self.wake(q['project'], 'missing', f'missing:{q["id"]}', number=data['number'], data={'missing': data['missing']})
         elif do == 'try':
             last = db.value('SELECT coalesce(max(id), 0) FROM session')
             for w in works:
@@ -680,14 +681,19 @@ class Engine(Reports):
         for p in self.projects():
             if self.rule('sync') and self.t - p['synced_at'] > SYNC and not db.value("SELECT 1 FROM effect WHERE project = ? AND kind = 'sync' AND state = 'open'", p['id']):
                 db.add('effect', key=f'sync:{p["id"]}:{db.value("SELECT coalesce(max(id), 0) + 1 FROM effect")}', project=p['id'], kind='sync', data={}, made_at=self.t)
-            for i in db.all('''SELECT number, version FROM issue i WHERE project = ? AND open AND trusted
+            for i in db.all('''SELECT number, version, (SELECT max(work) FROM work_issue x WHERE x.project = i.project AND x.number = i.number) AS last,
+                    EXISTS (SELECT 1 FROM work_issue x JOIN stage g ON g.work = x.work WHERE x.project = i.project AND x.number = i.number AND g.stage = 'dock') AS dock FROM issue i WHERE project = ? AND open AND trusted
                     AND NOT EXISTS (SELECT 1 FROM work_issue x JOIN work w ON w.id = x.work WHERE x.project = i.project AND x.number = i.number AND w.merged IS NULL AND w.dropped IS NULL)
-                    AND EXISTS (SELECT 1 FROM work_issue x JOIN stage g ON g.work = x.work WHERE x.project = i.project AND x.number = i.number AND g.stage = 'shipped')
-                    AND NOT EXISTS (SELECT 1 FROM work_issue x JOIN stage g ON g.work = x.work WHERE x.project = i.project AND x.number = i.number AND g.stage NOT IN ('shipped', 'dropped'))
+                    AND EXISTS (SELECT 1 FROM work_issue x JOIN work w ON w.id = x.work WHERE x.project = i.project AND x.number = i.number AND w.merged IS NOT NULL)
                     AND NOT EXISTS (SELECT 1 FROM event e WHERE e.project = i.project AND e.number = i.number AND e.handled_at IS NULL)
-                    AND NOT EXISTS (SELECT 1 FROM question q WHERE q.project = i.project AND q.kind = 'manager' AND q.ended_at IS NULL AND json_extract(q.data, '$.number') = i.number)''', p['id']):
-                db.write('INSERT OR IGNORE INTO effect (key, project, kind, data, made_at) VALUES (?, ?, ?, ?, ?)',
-                         f'close:{p["id"]}:{i["number"]}:{i["version"]}', p['id'], 'close', json.dumps({'number': i['number'], 'version': i['version']}), self.t)
+                    AND NOT EXISTS (SELECT 1 FROM question q WHERE q.project = i.project AND q.kind IN ('manager', 'missing') AND q.ended_at IS NULL AND json_extract(q.data, '$.number') = i.number)''', p['id']):
+                key = f'merged:{i["number"]}:{i["last"]}'
+                asked = db.row('SELECT s.ending FROM event e LEFT JOIN session s ON s.id = e.session WHERE e.project = ? AND e.key = ?', p['id'], key)
+                if self.rule('whole') and not asked:       # at once, so that a missing part is not planned only after a release
+                    self.wake(p['id'], 'merged', key, number=i['number'], data={'merged': self.merged(p, i['number'])})
+                elif not i['dock'] and (not self.rule('whole') or asked['ending'] == 'done'):
+                    db.write('INSERT OR IGNORE INTO effect (key, project, kind, data, made_at) VALUES (?, ?, ?, ?, ?)',
+                             f'close:{p["id"]}:{i["number"]}:{i["version"]}', p['id'], 'close', json.dumps({'number': i['number'], 'version': i['version']}), self.t)
             for w in db.all('''SELECT id, dropped FROM work w WHERE project = ? AND dropped IS NOT NULL AND strange IS NULL
                     AND EXISTS (SELECT 1 FROM effect WHERE work = w.id AND kind = 'publish' AND state = 'done')
                     AND NOT EXISTS (SELECT 1 FROM effect WHERE work = w.id AND (kind = 'close' OR state = 'open'))''', p['id']) if self.rule('leftover') else ():
@@ -713,6 +719,12 @@ class Engine(Reports):
             if self.rule('signed out') and not self.asked_lately(cause):
                 self.ask(cause, 'signed out', None, f'{m["name"]} needs you to sign in again.', 'Its agents wait. The others go on.',
                          [{'text': 'I signed in', 'then': 'Its agents go on.', 'do': 'signed in'}, {'text': 'Not now', 'then': 'Its agents wait until you do.'}], 0, 'Its agents wait. The others go on.', waits=True, data={'model': m['name']})
+
+    def merged(self, p, number):
+        """What was built for one issue, in the words of its manager and of its builder."""
+        return [{'work': w['id'], 'title': w['title'], 'why': w['why'][:1500], 'changes': (w['did'] or '')[:1500]} for w in self.db.all('''SELECT w.id, w.title, w.why,
+            (SELECT json_extract(e.data, '$.text') FROM effect e WHERE e.work = w.id AND e.kind = 'publish' AND e.state = 'done' ORDER BY e.id DESC LIMIT 1) AS did
+            FROM work w JOIN work_issue x ON x.work = w.id WHERE x.project = ? AND x.number = ? AND w.merged IS NOT NULL ORDER BY w.id DESC LIMIT 12''', p['id'], number)]
 
     def weak(self, m):
         """The battery sinks although everything looks connected. Said once for each charger, a day long, also when the question went away in between."""

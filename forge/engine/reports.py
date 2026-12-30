@@ -10,6 +10,8 @@ from forge.machines import power
 
 BAD = (KeyError, TypeError, ValueError, IndexError, AttributeError, sqlite3.IntegrityError)
 FLOOD = 5
+TRIES = 4            # failures of the same kind in a row before something else is done
+MOST = 8             # failures of one job before the person is asked, and jobs added to one issue; the manager hears of each
 EXTRA = ('tryout', 'privacy', 'security', 'simulator')      # the checks that a manager may add
 UNKNOWN = 900        # nobody said when a model can be used again: try after so long
 FAILED = ('It failed: ', 'An answer could not be used: ', 'It could not go on: ')      # how a line about a failed session begins
@@ -305,15 +307,37 @@ class Reports:
                 self.leave_out(w, x['check'], words(x['why'], 1000))
             else:
                 self.note(f'The check {str(x["check"])[:40]} cannot be left out.', p['id'], w and w['id'])
-        before = {r[0] for r in db.all('''SELECT x.number FROM work_issue x JOIN work w ON w.id = x.work WHERE x.project = ? AND w.merged IS NULL AND w.dropped IS NULL''', p['id'])}
-        before -= {r[0] for r in db.all("SELECT number FROM event WHERE session = ? AND kind IN ('split', 'again')", s['id'])} | gone     # this replaces a part that was dropped; other parts may go on
-        for x in result.get('works', []):
+        busy = {r[0] for r in db.all('''SELECT x.number FROM work_issue x JOIN work w ON w.id = x.work WHERE x.project = ? AND w.merged IS NULL AND w.dropped IS NULL''', p['id'])}
+        whole = {r[0] for r in db.all("SELECT number FROM event WHERE session = ? AND kind IN ('split', 'again')", s['id'])} | gone      # this replaces a part that was dropped; other parts may go on
+        more = {r[0] for r in db.all('''SELECT number FROM event WHERE session = ?1 AND kind IN ('refused', 'merged', 'missing')
+            UNION SELECT x.number FROM event e JOIN work_issue x ON x.work = e.work WHERE e.session = ?1 AND e.kind = 'failed' ''', s['id'])} - whole      # a part that nobody planned, beside what goes on
+        heard = {r[0] for r in db.all("SELECT number FROM event WHERE session = ? AND kind = 'refused'", s['id'])}
+        open_ = db.all('SELECT w.*, x.number FROM work w JOIN work_issue x ON x.work = w.id WHERE w.project = ? AND w.merged IS NULL AND w.dropped IS NULL', p['id'])
+        same = lambda a, b: bool(a.strip()) and ' '.join(a.casefold().split()) == ' '.join(b.casefold().split())
+        for k, x in enumerate(result.get('works', [])):
             numbers = x['issues']
             need(isinstance(numbers, list) and numbers, 'work without an issue')
             wanted = [n for n in numbers if db.value('SELECT 1 FROM issue WHERE project = ? AND number = ? AND open AND trusted', p['id'], n)]
-            if len(wanted) < len(numbers) or before & set(numbers):
-                made.append(None)          # closed meanwhile, not allowed, or already being done
-                self.note(f'Not planned: "{str(x["title"])[:200]}". Its issue is closed, not allowed or already being done.', p['id'])
+            twin = next((w for w in open_ if w['number'] in numbers and w['number'] not in whole and (same(w['title'], str(x['title'])) or same(w['why'], str(x.get('why', ''))))), None)
+            full = next((n for n in numbers if n in more and self.pieces(p, n) <= 0), None)
+            if len(wanted) < len(numbers):
+                why = f'Issue {next(n for n in numbers if n not in wanted)} is closed or its author may not ask for work.'
+            elif twin:
+                why = f'Work {twin["id"]} is the same and still open.'
+            elif taken := set(numbers) & busy - whole - more:
+                why = f'Issue {min(taken)} already has open work. If this is another part of it, plan it again.'
+            elif full is not None:
+                why = f'Issue {full} was given too many further jobs, so the owner decides.'
+                self.ask(f'missing:{p["id"]}:{full}', 'missing', p['id'], f'Something is still missing in issue {full}: {words(x["title"], 300)}. Build that too?', f'{MOST} jobs or more were added to it already.',
+                         [{'text': 'Build it', 'then': 'The manager plans it.', 'do': 'more'}, {'text': 'It is enough', 'then': 'The issue is closed once its other jobs are done.'}], 0, 'The issue stays open.', waits=True, data={'number': full, 'missing': str(x['title'])[:300]})
+            else:
+                why = None
+            if why:
+                made.append(None)
+                self.note(f'Not planned: "{str(x["title"])[:200]}". {why}', p['id'])
+                for n in wanted if full is None else ():       # once: who hears it again has decided
+                    if n not in heard:
+                        self.wake(p['id'], 'refused', f'refused:{s["id"]}:{k}:{n}', number=n, data={'title': str(x['title'])[:300], 'wanted': str(x.get('why', ''))[:4000], 'refused': why})
                 continue
             checks = json.loads(p['checks'])
             asked = [words(c, 40) for c in x.get('checks', []) if c not in checks]
@@ -357,6 +381,14 @@ class Reports:
         for e in db.all("SELECT e.id AS event, w.* FROM event e JOIN work w ON w.id = e.work WHERE e.session = ? AND e.kind = 'machine' AND w.head = json_extract(e.data, '$.head') AND w.merged IS NULL AND w.dropped IS NULL", s['id']):
             self.build_again(e, f'again:event:{e["event"]}')       # it did not drop the work, so the same commit is built once more
         db.write('UPDATE event SET handled_at = ? WHERE session = ? AND handled_at IS NULL', self.t, s['id'])
+
+    def pieces(self, p, number):
+        """How many more jobs the manager may add to an issue after its first plan. The owner allows four more with each answer, and changing the issue begins anew."""
+        db = self.db
+        since = db.value("SELECT coalesce(max(at), -1) FROM event WHERE project = ? AND number = ? AND kind = 'issue'", p['id'], number)
+        made = [r[0] for r in db.all('SELECT w.made_at FROM work w JOIN work_issue x ON x.work = w.id WHERE x.project = ? AND x.number = ? AND w.made_at >= ? ORDER BY w.made_at', p['id'], number, since)]
+        said = db.value("SELECT count(*) FROM question WHERE cause = ? AND how = 'answered' AND choice = 0 AND ended_at >= ?", f'missing:{p["id"]}:{number}', since)
+        return MOST + TRIES * said - sum(t > made[0] for t in made)
 
     def go_on(self, s, decisions, decided):
         """Work that failed: who goes on, and with what words. An empty `why` keeps the old one. The next builder begins at its last commit."""
