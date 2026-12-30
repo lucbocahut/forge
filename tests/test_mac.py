@@ -86,6 +86,18 @@ class JudgeTest(unittest.TestCase):
             self.assertEqual((answer['state'], answer['findings'][0]['file']), ('failed', WORKFLOW))
         self.is_machine(ask(trusted=None, used=None), 'no workflow', False)
 
+    def test_a_build_that_forge_did_not_need_says_nothing(self):
+        steps = lambda asked='success': [dict(name='Ask Forge', conclusion=asked), dict(name='Build and test', conclusion='skipped')]
+        for builds, runs in ((0, 1), (1, 2), (3, 4)):          # however often it was built before
+            answer = ask(None, [job(steps=steps())], builds=builds, runs=runs)
+            self.is_machine(answer, 'not needed', True)
+            self.assertEqual((answer['builds'], answer['runs'], 'finding' in answer), (builds, runs, False))
+        self.is_machine(ask(None, [job(steps=steps())], builds=0, runs=12), 'not needed', False)       # never for ever
+        self.assertEqual(ask(run(status='in_progress', conclusion=None), [job(steps=steps())])['state'], 'waiting')
+        self.is_machine(ask(None, [job(steps=steps('skipped'))]), 'not run', True)                     # left out by something else
+        self.is_machine(ask(run(conclusion='failure'), [job(conclusion='failure', steps=steps())]), 'setup', True)     # it was wanted, and then the simulator could not be made
+        self.assertEqual(ask(used='changed', jobs=[job(steps=steps())])['state'], 'failed')
+
     def test_waiting_has_an_end(self):
         busy = run(status='in_progress', conclusion=None)
         for most, what, jobs in ((ANSWER, 'no answer', lambda ago: [job(None, status='queued', conclusion=None, runner_id=0, created_at=stamp(ago))]),
@@ -314,6 +326,17 @@ class LookTest(unittest.TestCase):
         self.api = lambda method, path: dict(jobs=[{**stopped, 'run_id': 101}]) if '/runs/101/' in path else api(method, path)
         self.assertEqual((self.look()['builds'], self.look()['state'], self.look()['sure']), (3, 'failed', 'likely'))
         self.assertNotIn(f'/repos/{NAME}/actions/jobs/201/logs', [path for path, _ in self.asked])
+
+    def test_a_build_that_was_not_needed_uses_up_no_try(self):
+        left = job(steps=[dict(name='Ask Forge', conclusion='success'), dict(name='Build and test', conclusion='skipped')])
+        self.runs = [run(), run(id=101, run_number=6), run(id=102, run_number=7, conclusion='failure')]
+        api = self.api
+        self.api = lambda method, path: dict(jobs=[{**left, 'run_id': int(path.split('/')[3])}]) if re.search('/runs/10[01]/', path) else api(method, path)
+        answer = self.look()
+        self.assertEqual((answer['what'], answer['again'], answer['builds'], answer['runs']), ('waited', True, 1, 3))           # the first real build, so the Mac gets its second chance
+        self.runs = self.runs[:2]
+        answer = self.look()
+        self.assertEqual((answer['what'], answer['again'], answer['builds'], answer['runs']), ('not needed', True, 0, 2))
 
     def test_builds_of_something_else_do_not_count(self):
         for other in (dict(head_sha=BASE), dict(path='.github/workflows/other.yml'), dict(event='push'), dict(head_repository=dict(full_name='fork/thing')), dict(head_repository=None)):

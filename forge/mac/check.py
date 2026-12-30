@@ -13,11 +13,13 @@ from . import log as logs
 
 WORKFLOW = '.github/workflows/mac.yml'
 LABEL, JOB, STEP = 'forge-mac', 'mac', 'Build and test'   # only a failure of this step can be about the code
+ASK = 'Ask Forge'                                         # the step that can end a build before it begins, see driver/ask.py
 LOOK = 'Let Forge look'                                   # the step in which the iPhone tester uses the app, see phones.py
 ARTIFACT = 'mac-result'                                   # followed by the attempt: mac-result-1
 ANSWER = 60 * 60                                          # seconds a build may wait before a Mac takes it
 BUILD = 100 * 60                                          # longer than the limit in the workflow
 BUILDS = 2                                                # a machine's fault is tried once more, then it is the manager's
+RUNS = 12                                                 # with those that ended before they began: more is not usual, so somebody has to look
 WORDS, PLACE = 4000, 700
 
 WHY = {
@@ -26,6 +28,7 @@ WHY = {
     'no answer': 'No Mac has picked up the build.',
     'stuck': 'The Mac build started but never finished.',
     'wrong runner': 'The build did not run on the Mac meant for it.',
+    'not needed': 'Forge did not need this commit when the Mac had time for it, so it was not built.',
     'not run': 'GitHub finished without running the Mac build.',
     'stopped': 'The Mac build was stopped before it finished.',
     'setup': 'The Mac could not prepare or run the build.',
@@ -48,7 +51,10 @@ def look(project, now, head, base, since, runner):
             log = text(project, f'/actions/jobs/{job["id"]}/logs')
             artifacts = listed(project, f'/actions/runs/{run["id"]}/artifacts', 'artifacts')
             before = earlier(project, runs, run)
-    return judge(now, head, run, jobs, since=since, runner=runner, trusted=trusted, used=used, builds=sum(r['run_attempt'] for r in runs), log=log, before=before, artifacts=artifacts)
+    tries = sum(r['run_attempt'] for r in runs)
+    left_out = sum(not_needed(only(r, jobs if r is run else listed(project, f'/actions/runs/{r["id"]}/attempts/{r["run_attempt"]}/jobs', 'jobs')))
+                   for r in runs if r['conclusion'] == 'success')
+    return judge(now, head, run, jobs, since=since, runner=runner, trusted=trusted, used=used, builds=tries - left_out, runs=tries, log=log, before=before, artifacts=artifacts)
 
 
 def ours(project, run, head):
@@ -56,10 +62,11 @@ def ours(project, run, head):
             and all((run.get(k) or {}).get('full_name') == project.name for k in ('repository', 'head_repository')))
 
 
-def judge(now, head, run, jobs, *, since, runner, trusted, used, builds=1, log=None, before=None, artifacts=()):
-    """`trusted` and `used`: git's number of the workflow file at the base and at the head. `before`: the log of the build of this commit before this one."""
+def judge(now, head, run, jobs, *, since, runner, trusted, used, builds=1, runs=None, log=None, before=None, artifacts=()):
+    """`trusted` and `used`: git's number of the workflow file at the base and at the head. `before`: the log of the build of this commit before this one.
+    `builds`: how often it was built. `runs`: with those that Forge did not need."""
     def answer(state, **more):
-        return dict(kind='mac', head=head, state=state, url=run and run['html_url'], builds=builds, **more)
+        return dict(kind='mac', head=head, state=state, url=run and run['html_url'], builds=builds, runs=runs or builds, **more)
 
     def failed(findings, sure):
         if len(findings) > logs.FINDINGS:
@@ -103,6 +110,8 @@ def judge(now, head, run, jobs, *, since, runner, trusted, used, builds=1, log=N
     if taken is None:                                     # GitHub gave up, and calls that a failure
         return machine('no answer')
     built = step(job).get('conclusion')
+    if not_needed(job):                                   # no answer about the code. Whoever needs one now has it built
+        return answer('machine', what='not needed', why=WHY['not needed'], again=(runs or builds) < RUNS, sure='certain', seen=[]) if done else answer('waiting')
     if job['conclusion'] == 'success':
         if built != 'success' or done and run['conclusion'] != 'success':
             return machine('not run')
@@ -129,6 +138,11 @@ def judge(now, head, run, jobs, *, since, runner, trusted, used, builds=1, log=N
     *before, last = seen.tail.split('\n')
     return failed([logs.Finding('', None, 'The Mac build failed. The last line before it stopped: ' + last.strip()),
                    *([logs.Finding('', None, 'The lines before that:\n' + '\n'.join(before))] if before else [])], 'likely')
+
+
+def not_needed(job):
+    """Forge said so before anything was built. The workflow is the trusted one, so nothing else leaves the build out and ends well."""
+    return bool(job) and job['conclusion'] == 'success' and step(job).get('conclusion') == 'skipped' and step(job, ASK).get('conclusion') == 'success'
 
 
 def earlier(project, runs, run):
