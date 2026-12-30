@@ -464,7 +464,7 @@ class Place(unittest.TestCase):
         self.assertEqual(self.mac(10), [1, 2])                 # so that the reason is shown
         self.db.write("UPDATE machine SET up = 1 WHERE name = 'mac'")
         self.db.set('time', self.t)
-        for minute in range(0, 181, 5):                         # the manager hears of both, and the place on the Mac stays free
+        for minute in range(0, 336, 5):                         # the manager hears of both, and the place on the Mac stays free
             self.db.write('UPDATE machine SET heard_at = ?', self.t + minute * 60)
             Engine(self.db).step(self.t + minute * 60)
         self.assertEqual([r[0] for r in self.db.all("SELECT work FROM event WHERE kind = 'machine' ORDER BY work")], [1, 2])
@@ -519,32 +519,48 @@ class Overdue(unittest.TestCase):
         self.asked(1, 10, 'again')
         self.until(100)
         self.said('h2', 100)
-        self.until(250)
-        self.assertEqual(self.told(), [])
-        self.until(275)
-        self.assertIn([x for x in self.told() if x[0] == 1], ([(1, 260)], [(1, 265)], [(1, 270)]))        # it is looked at every eight minutes
+        self.until(415)
+        self.assertEqual([x for x in self.told() if x[0] == 1], [])
+        self.until(435)                                        # nothing at all from the Mac since then: twice as long
+        self.assertIn([x for x in self.told() if x[0] == 1], ([(1, 420)], [(1, 425)], [(1, 430)]))        # it is looked at every eight minutes
+
+    def test_a_long_line_is_no_silence(self):
+        """Earlier commits are answered one after the other; only when a later one is does somebody hear of it."""
+        for n in range(3, 9):
+            self.db.add('work', project=self.other, title=f'job {n}', why='Words.', checks=['mac'], minutes_limit=100, made_at=0, head=f'h{n}', built_on='x')
+            self.asked(n, 0 if n < 8 else 20)
+        self.asked(1, 10, 'again')
+        for n in range(3, 8):
+            self.until(100 * (n - 2))
+            self.said(f'h{n}', 100 * (n - 2))
+        self.assertNotIn(1, [w for w, _ in self.told()])
+        self.said('h8', 505)
+        self.until(530)
+        self.assertNotIn(1, [w for w, _ in self.told()])
+        self.until(550)
+        self.assertIn(1, [w for w, _ in self.told()])
 
     def test_time_without_listening_does_not_count(self):
         self.until(100)
         self.db.write("UPDATE project SET state = 'off'")
         self.until(300)
         self.db.write("UPDATE project SET state = 'on'")
-        self.until(400)
+        self.until(600)
         self.assertEqual(self.told(), [])
-        self.until(480)
+        self.until(640)
         self.assertEqual({w for w, _ in self.told()}, {1, 2})
 
     def test_an_answer_after_all(self):
-        self.until(170)
+        self.until(335)
         self.assertEqual({w for w, _ in self.told()}, {1, 2})
         self.db.write('UPDATE event SET session = NULL, handled_at = NULL')
-        self.said('h1', 171)
+        self.said('h1', 336)
         self.assertEqual([r[0] for r in self.db.all("SELECT work FROM event WHERE kind = 'machine' AND handled_at IS NULL")], [2])
 
     def test_a_late_answer_about_a_replaced_commit(self):
-        self.until(170)
+        self.until(335)
         self.db.write("UPDATE work SET head = 'h1b' WHERE id = 1")
-        self.said('h1', 171)
+        self.said('h1', 336)
         self.assertFalse(self.db.all("SELECT 1 FROM event WHERE kind = 'mac said'"))
         self.assertEqual(self.db.value('SELECT head FROM work WHERE id = 1'), 'h1b')
 

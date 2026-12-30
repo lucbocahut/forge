@@ -17,6 +17,7 @@ RELEASE_TIME = 7200
 CLEAN, FULL = .85, allocate.FULL
 MINUTES = {'manage': 15, 'scan': 20, 'check': 60, 'ready': 30, 'mac': 160}       # mac: an hour of waiting and 100 minutes of building
 PATIENCE = 3600      # so long a failure waits for the manager, then the job goes on by itself
+PASSED = 1800        # an answer about a commit may come so much later than that of the next one in line
 DEAF = 900           # after so long without listening, a commit's time to be answered begins anew
 PLACE = 1800         # so long a builder waits behind Mac checks, then it has the Mac for the next TURN seconds
 TURN = 1200
@@ -49,7 +50,7 @@ RULES = {
     'clean': 'a disk fills up: remove the copies of finished work',
     'mac': 'a build fails because of the Mac: once more, then the manager, then the person; never the builder',
     'beside': 'what the Mac says is read while the other checks run, and a failure sends the work back at once',
-    'overdue': 'a commit the Mac says nothing about is reported by its own time limit, whatever the Mac says about others, and without the place on the Mac',
+    'overdue': 'a commit the Mac says nothing about is reported when its own time is over and later ones were answered, without the place on the Mac',
     'heard': 'the place on the Mac goes to a commit the Mac has answered about, not to one that GitHub still builds',
     'cannot': 'an inspector that cannot do its check is not asked again and again: the manager hears why',
     'overrule': 'a finding that the manager overrules is taken back: the same commit is inspected again, and no builder is sent',
@@ -234,8 +235,9 @@ class Engine(Reports):
         return since > lately or bool(self.db.value("SELECT 1 FROM event WHERE kind = 'mac said' AND at > ? LIMIT 1", lately))
 
     def unheard(self):
-        """Each commit has its own time to be answered: as long as a build may last, from when it was next on the Mac. Only the answers about commits that came before it can move that,
-        and time in which nobody could listen does not count: Forge or the project was off, or the Mac was."""
+        """Each commit has its own time to be answered: as long as a build may last. After that it was passed over if a commit that came later has its answer for half an hour;
+        until then it may still stand in line behind others, also behind commits that were replaced, about which nobody asks. If the Mac says nothing at all for twice as long, there is no line.
+        Time in which nobody could listen does not count: Forge or the project was off, or the Mac was."""
         for p in self.projects() if self.rule('overdue') else ():
             if 'mac' not in p['checks']:
                 continue
@@ -249,10 +251,11 @@ class Engine(Reports):
                 start = self.t
             self.db.set(f'listens:{p["id"]}', json.dumps([start, self.t]))
             for w in works:
-                since, limit = self.asked_at(w['id']), self.t - MINUTES['mac'] * 60
+                since, limit, silent = self.asked_at(w['id']), self.t - MINUTES['mac'] * 60, self.t - 2 * MINUTES['mac'] * 60
                 key = f'silent:{w["id"]}:{since}'
                 if max(since, start) > limit or self.db.value('SELECT 1 FROM event WHERE project = ? AND key = ?', p['id'], f'machine:{key}') \
-                        or self.db.value("SELECT 1 FROM event WHERE kind = 'mac said' AND at > ? AND json_extract(data, '$.since') < ? LIMIT 1", limit, since) \
+                        or not self.db.value("SELECT 1 FROM event WHERE kind = 'mac said' AND at BETWEEN ? AND ? AND json_extract(data, '$.since') > ? LIMIT 1", since, self.t - PASSED, since) \
+                        and (max(since, start) > silent or self.db.value("SELECT 1 FROM event WHERE kind = 'mac said' AND at > ? LIMIT 1", silent)) \
                         or self.db.value("SELECT 1 FROM verdict WHERE work = ? AND head = ? AND name = 'mac'", w['id'], w['head']):
                     continue
                 other = self.db.value("SELECT max(at) FROM event WHERE kind = 'mac said'")

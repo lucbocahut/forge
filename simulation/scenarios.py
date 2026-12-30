@@ -552,8 +552,10 @@ def _(w):
     for k in range(24):
         w.at(8 * H + 25 * k, lambda: w.issue('pocket', 10, fail=0, files=()))
     silent = lambda: w.db.all("SELECT e.at, (SELECT max(ended_at) FROM effect WHERE work = e.work AND kind IN ('publish', 'update', 'again') AND ended_at <= e.at) AS since FROM event e WHERE e.kind = 'machine' ORDER BY e.id")
-    return lambda: say(never_told=not silent(), told_twice_of_one=len({e['since'] for e in silent()}) != len(silent()), waited_too_long=[(e['at'] - e['since']) / 3600 for e in silent() if e['at'] - e['since'] > 5 * 3600],
-                       place_only_to_find_out=count(w, "session s JOIN project p ON p.id = s.project WHERE s.on_mac AND p.name = 'atlas'"), healthy_stands_still=len(w.merged) < 20, false_alarm=count(w, "event e JOIN project p ON p.id = e.project WHERE e.kind = 'machine' AND p.name = 'pocket'"))
+    hours = lambda: [(e['at'] - e['since']) / 3600 for e in silent()]
+    w.at(30 * H, w.unread.clear)
+    return lambda: say(never_told=not silent(), told_twice_of_one=len({e['since'] for e in silent()}) != len(silent()), waited_too_long=[h for h in hours() if h > 5.7] or hours()[:1] > [3.5],
+                       place_only_to_find_out=count(w, "session s JOIN project p ON p.id = s.project WHERE s.on_mac AND p.name = 'atlas' AND s.started_at < ?", w.start_at + 30 * H * 60), healthy_stands_still=len(w.merged) < 20, false_alarm=count(w, "event e JOIN project p ON p.id = e.project WHERE e.kind = 'machine' AND p.name = 'pocket'"))
 
 
 @scenario('The Mac fails for a day', 4)
