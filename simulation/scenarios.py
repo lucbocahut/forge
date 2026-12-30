@@ -470,6 +470,15 @@ def _(w):
     return lambda: say(updates=kinds(w, 'update') > 5 and kinds(w, 'update'), sent_back=built(w) != 6, asked_something=asked(w))
 
 
+@scenario('The Mac is asked for commits that the main branch has moved past', 3)
+def _(w):
+    for _ in range(6):
+        w.at(8 * H, lambda: w.issue('pocket', 20, fail=0))
+    left_out = lambda: {head for head, builds in w.builds.items() if any(b['result'] == 'not needed' for b in builds)}
+    return lambda: say(built_them_all_the_same=w.asks and not left_out(), the_next_to_merge_waited_behind_them=w.waits_behind, not_merged=len(w.merged) != 6,
+                       sent_back=built(w) != 6, told_the_manager=count(w, "event WHERE kind = 'machine'"), asked_something=asked(w))
+
+
 @scenario('The main branch of the iPhone app keeps moving', 3)
 def _(w):
     w.at(8 * H, lambda: w.issue('pocket', 20, fail=0))

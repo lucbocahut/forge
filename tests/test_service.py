@@ -183,7 +183,7 @@ class OnAPhone(Case):
         seen, builds, drivers = [], [1], []
         def look(project, now, head, base, since, runner):
             seen.append(head)
-            return {'head': head, 'state': 'passed', 'builds': builds[0], 'looking': builds[0] > 1, 'stepped': True}
+            return {'head': head, 'state': 'passed', 'builds': builds[0], 'runs': builds[0], 'looking': builds[0] > 1, 'stepped': True}
         def again(project, now, job, d, plan):
             builds[0] += 1
             with project.store.together():

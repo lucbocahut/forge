@@ -355,6 +355,65 @@ class Step(Case):
         self.assertEqual(self.ran, [])
 
 
+class Asking(Case):
+    """The first step of a build: is this commit still needed?"""
+
+    def setUp(self):
+        super().setUp()
+        self.program = load('ask', Path(__file__).parents[1] / 'forge/mac/driver')
+        self.asked, self.says, self.note = [], lambda paper: None, self.root / 'env'
+        self.mac.unneeded = lambda paper: (self.asked.append(paper), self.says(paper))[1]
+        self.enterContext(patch.dict('os.environ', {'FORGE_PORT': str(self.port), 'GITHUB_ENV': str(self.note)}))
+        self.papers = iter(range(1, 99))
+        self.enterContext(patch.object(self.program.look, 'paper', lambda: f'build {HEAD} {next(self.papers)}'))
+        self.enterContext(patch.object(self.program, 'AGAIN', .01))
+
+    def noted(self):
+        return self.note.read_text() if self.note.exists() else ''
+
+    def test_only_a_clear_no_ends_the_build(self):
+        for why in (None, 'x\nPATH=/evil', 5, True):
+            self.says = lambda paper: why
+            if why in (None, 'x\nPATH=/evil'):
+                self.program.main()
+        self.assertEqual(self.noted(), '')
+        for why in self.program.WHY:
+            self.says = lambda paper: why
+            self.program.main()
+        self.assertEqual(self.noted(), 'FORGE_NEEDED=no\n' * 4)
+        self.assertEqual(self.phones.all, [])                  # it is no phone, and gets no key
+
+    def test_a_second_try_when_github_is_a_moment_late(self):
+        def says(paper):
+            if len(self.asked) == 1:
+                raise proof.Wrong('not a build that runs')
+            return 'over'
+        self.says = says
+        self.program.main()
+        self.assertEqual((len(self.asked), self.noted()), (2, 'FORGE_NEEDED=no\n'))
+
+    def test_no_answer_means_build(self):
+        with patch.dict('os.environ', {'FORGE_PORT': '80/../x'}), self.assertRaises(ValueError):
+            self.program.main()
+        with patch.object(self.program, 'LONGEST', .3), self.assertRaises(OSError):
+            self.says = lambda paper: time.sleep(2)
+            began = time.monotonic()
+            self.program.main()
+        self.assertLess(time.monotonic() - began, 2)
+        self.mac.unneeded = None                            # a Forge that does not know the question
+        with self.assertRaises(OSError):
+            self.program.main()
+        env = {'FORGE_PORT': '1', 'GITHUB_ENV': str(self.note), 'PATH': '/usr/bin:/bin'}
+        done = subprocess.run(['/usr/bin/env', 'python3', '-I', str(Path(__file__).parents[1] / 'forge/mac/driver/ask.py')], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, self.noted()), (0, ''))
+        self.assertIn('so it is built', done.stdout)
+
+    def test_the_same_paper_and_no_other_way_in(self):
+        self.assertEqual(post(self.port, '/needed', {'paper': 'invented'})[0], 400)
+        self.assertEqual(post(self.port, '/needed', {'paper': f'build {HEAD} 1'}, Origin='https://evil.example')[0], 403)
+        self.assertEqual(self.asked, [])
+
+
 class Paper(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -419,6 +478,23 @@ class Build(unittest.TestCase):
                     dict(job={'status': 'completed'}), dict(job={'runner_id': 18}), dict(job={'head_sha': OTHER}), dict(job={'name': 'other'})):
             with self.subTest(bad), self.assertRaises(proof.Wrong):
                 self.wanted(**bad)
+
+    def test_a_build_asks_whether_it_is_needed_with_the_same_proof(self):
+        self.root = Path(mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        run = {'id': 7, 'run_number': 5, 'run_attempt': 2, 'head_sha': HEAD, 'path': '.github/workflows/mac.yml', 'event': 'pull_request', 'head_repository': {'full_name': REPO}}
+        job = {'name': 'mac', 'run_id': 7, 'run_attempt': 2, 'head_sha': HEAD, 'status': 'in_progress', 'runner_id': 17}
+        forge = SimpleNamespace(path=':memory:', settings=SimpleNamespace(projects={REPO: SimpleNamespace(repo=REPO, mac=17, workshop=9)}), logins=SimpleNamespace(github=lambda repo: lambda fresh: 't'), hub_more={})
+        says = {'repository': REPO, 'run_id': '7', 'run_attempt': '2', 'event_name': 'pull_request', 'workflow_ref': REPO + '/.github/workflows/mac.yml@refs/pull/3/merge'}
+        seen = []
+        with patch('forge.service.simulator.Wire.ask', lambda wire, method, path, data=None: {'jobs': [job]} if '/jobs' in path else run), \
+                patch('forge.service.simulator.unneeded', lambda engine, repo, head: seen.append((repo, head)) or 'over'):
+            self.assertEqual(simulator.not_needed(forge, Store, says), 'over')
+            self.assertIsNone(simulator.not_needed(forge, Store, {**says, 'workflow_ref': REPO + '/.github/workflows/mac.yml@refs/pull/9/merge'}))       # the workshop is no commit to check
+            job['runner_id'] = 18
+            with self.assertRaises(proof.Wrong):
+                simulator.not_needed(forge, Store, says)
+        self.assertEqual(seen, [(REPO, HEAD)])
 
     def test_what_github_refuses_is_not_asked_all_the_time(self):
         self.root = Path(mkdtemp())
