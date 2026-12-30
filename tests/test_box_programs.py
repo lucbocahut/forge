@@ -35,6 +35,15 @@ class ProgramTests(unittest.TestCase):
             self.assertEqual((job.home / place).stat().st_mode & 0o777, 0o600)
             self.assertEqual([p for p in job.home.rglob('*') if p.is_file() and LOGIN['key'] in p.read_text()], [job.home / place])
 
+    def test_git_does_not_see_the_device_that_claudes_sandbox_lays_over_a_name(self):
+        repository = self.home / 'repository'
+        (repository / '.git/info').mkdir(parents=True)
+        (repository / '.git/info/exclude').write_text('/packages')
+        job = self.job('claude')
+        job.repository = repository
+        runpy.run_path(str(INSIDE / 'claude.py'))['command'](job, {}, None)
+        self.assertEqual((repository / '.git/info/exclude').read_text().split(), ['/packages', '/.mcp.json'])
+
     def test_nothing_that_would_switch_the_sandbox_off(self):
         for name, program, _ in self.each():
             argv = ' '.join(program['command'](self.job(name), {}, None)[0])

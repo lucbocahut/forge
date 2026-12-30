@@ -62,6 +62,8 @@ class Job:
                 self.git('clean', '-qfd')
         if task.get('code') == 'write':
             self.git('checkout', '-q', '-B', 'work')
+            for name in ('user.name', 'user.email'):         # in the checkout itself: Claude Code hides our own Git settings from the commands it runs
+                self.git('config', name, self.git('config', '--get', name))
         if task.get('merge'):
             done = self.git('merge', '-q', '--no-edit', task['merge'], check=False)
             if done.returncode:

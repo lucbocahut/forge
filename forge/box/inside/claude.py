@@ -22,6 +22,11 @@ def command(job, secret, kept):
         path.parent.mkdir(mode=0o700, exist_ok=True)
         path.touch(0o600)
         path.write_text(json.dumps(login))
+    # Its sandbox lays a device over this name in every command. Git would see a file that nobody made, and `git add -A` would fail on it.
+    ignored = job.repository / '.git/info/exclude'
+    if ignored.is_file():
+        with ignored.open('a') as stream:
+            stream.write('\n/.mcp.json\n')
     env = {**job.env, **secret, 'CLAUDE_CODE_SUBPROCESS_ENV_SCRUB': '1', 'DISABLE_AUTOUPDATER': '1', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1',
            'PATH': '/opt/forge/claude-tools:' + job.env['PATH']}
     more = {name: {'type': 'stdio', 'command': '/usr/local/bin/python3', 'args': ['-I', file]} for name, file in TOOLS.items() if task.get(name)}
