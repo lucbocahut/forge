@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import unittest
 
 from forge.engine import RULES, Engine, Store
-from forge.engine.reports import reasons
+from forge.engine.reports import awaits_simulator, reasons
 from forge.github.project import Project
 from forge.service import briefs
 from forge.web.picture import Picture
@@ -498,6 +498,30 @@ class Overruled(unittest.TestCase):
         w, bad = play(number['An inspector says the same again although it was overruled'])
         told = [json.loads(e['data']) for c in w.seen.values() for e in c['events'] if e['kind'] == 'failed']
         self.assertEqual((bad, [t['may_be_overruled'] for t in told]), ([], [['code'], ['code'], [], []]))
+
+
+class Simulator(unittest.TestCase):
+    def test_it_is_held_only_for_a_commit_that_an_inspector_will_look_at(self):
+        db = Store()
+        furnish(db)
+        p = db.value("SELECT id FROM project WHERE name = 'pocket'")
+        db.write("UPDATE project SET tip = 'm0', state = 'on' WHERE id = ?", p)
+        w = db.add('work', project=p, title='job', why='Words.', checks=['test', 'code', 'mac', 'simulator'], minutes_limit=100, made_at=0, head='h1', built_on='m0')
+        holds = lambda head='h1': awaits_simulator(db, 'pocket', head)
+        self.assertTrue(holds())                               # though its other checks still run
+        self.assertFalse(holds('h0'))
+        db.write("UPDATE project SET tip = 'm1' WHERE id = ?", p)
+        self.assertFalse(holds())                              # the main branch moved on
+        db.write("UPDATE project SET tip = 'm0' WHERE id = ?", p), db.set('mode', 'running')
+        inspector = db.row("SELECT id, model, coalesce(machine, (SELECT id FROM machine WHERE name = 'linux')) AS machine FROM agent WHERE role = 'simulator'")
+        s = db.add('session', agent=inspector['id'], machine=inspector['machine'], memory_mb=1, model=inspector['model'], project=p, work=w, task='check', about='simulator', head='h1', tip='m0', reason='check', fence='s1', started_at=0, progress_at=0, deadline=9)
+        db.write("UPDATE project SET tip = 'm1' WHERE id = ?", p)
+        self.assertTrue(holds())                               # but an inspector is on the way
+        db.write("UPDATE session SET ended_at = 1, ending = 'away', released_at = 1 WHERE id = ?", s)
+        self.assertFalse(holds())
+        db.write("UPDATE work SET head = 'h2', built_on = 'm1' WHERE id = ?", w)
+        self.assertTrue(holds('h2'))                           # brought up to date
+        self.assertFalse(holds())
 
 
 class GitHub(unittest.TestCase):
