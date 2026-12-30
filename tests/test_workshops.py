@@ -95,7 +95,7 @@ class Case(unittest.TestCase):
         for name, value in (('forge.mac.phones.HOLD', 1), ('forge.mac.workshops.ANSWER', 3)):
             self.enterContext(patch(name, value))
         self.shops = Workshops(self.root / 'd', self.root / 'record', Papers(), lambda says: (REPO, says['head'], (says['run'], 1)) if says['head'] == MAIN else None,
-                               lambda repo: self.why, clock=lambda: time.monotonic() + self.late)
+                               lambda repo, what: self.why, clock=lambda: time.monotonic() + self.late)
         self.mac = Mac([self.shops], 0)
         self.port = self.mac.server_address[1]
         threading.Thread(target=self.mac.serve_forever, kwargs={'poll_interval': .02}, daemon=True).start()
@@ -325,11 +325,11 @@ class Tool(Case):
         self.until(lambda: self.shops.openings())
         mac = PretendMac(self.port, self.hello())
         asks.join(20)
-        self.assertEqual(got, [('The build passed after 2 s.', False)])
+        self.assertEqual(got, [('The build passed after 2 s. Before you hand in, these files still need a green test.', False)])
         self.assertEqual(mac.has[number(big)], big)
         self.assertNotIn(number(b'x'), mac.has)                # Git ignores it
         os.remove(self.here / 'App/picture')
-        self.assertEqual(self.call('test', only=['Tests/A']), ('The test run passed after 2 s. Tests that ran: 3.', False))
+        self.assertEqual(self.call('test', only=['Tests/A']), ('The test run passed after 2 s. Tests that ran: 3. Before you hand in, these files still need a green build.', False))
         self.assertNotIn('App/picture', self.shops.seats['s1'].files)
         self.assertEqual(self.shops.record.done(7)[1]['only'], ['Tests/A'])
         self.assertTrue(self.call('test', only=['; ls'])[1])

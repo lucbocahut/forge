@@ -16,6 +16,7 @@ from .wire import No
 NOTHING = '0' * 40
 UNSURE = 120          # seconds after a lost answer until "it is not there" may be believed
 CHECKS = 3600         # how long a merge waits for public checks that still run
+WORKSHOP = 'forge/workshop'
 BLOCK = 3 * 1024**2   # bytes of text in one request
 MOVE = 'mutation($input: UpdateRefsInput!) { updateRefs(input: $input) { clientMutationId } }'
 
@@ -242,6 +243,21 @@ class Writing:
             raise Later(5)
         with self.store.together():
             self.finish(job, True, work=b['work'])
+
+    def do_workshop(self, now, job, d, plan):
+        """Start the job in which a builder uses the Mac: open its pull request again. That one stays for good, holds no change and is never merged."""
+        at = f'/pulls/{int(d["pull"])}'
+        pull = self.api('GET', at)
+        if pull['merged'] or pull['head']['ref'] != WORKSHOP or ((pull['head'].get('repo') or {}).get('full_name') or '').lower() != self.name.lower() or pull['base']['ref'] != self.main or pull['changed_files']:
+            raise Bad(f'Pull request {int(d["pull"])} is not the empty one from {WORKSHOP} to the main branch.')
+        if 'opening' not in plan:
+            if pull['state'] == 'open' and self.api('PATCH', at, dict(state='closed'))['state'] != 'closed':
+                raise Later(5)
+            plan = self.keep(job, plan, opening=True)
+        if self.api('PATCH', at, dict(state='open'))['state'] != 'open':
+            raise Later(5)
+        with self.store.together():
+            self.finish(job, True)
 
     def do_tidy(self, now, job, d, plan):
         """Remove a branch that Forge made, that is merged and that nobody touched since."""

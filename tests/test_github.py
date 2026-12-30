@@ -501,6 +501,27 @@ class WritingTest(Case):
         self.assertIn('was closed', self.finish()[0]['why'])
         self.assertEqual(self.hub.pulls[done['pull']]['state'], 'closed')
 
+    def test_the_job_for_a_builder_on_the_mac_is_started_again(self):
+        """Its pull request has to be the empty one from the one branch, so that nothing of anybody is ever opened or closed instead."""
+        done = self.publish()
+        git(self.hub.repo, 'update-ref', 'refs/heads/forge/workshop', self.base())
+        shop = self.hub.post_pull(dict(head='forge/workshop', title='Workshop', body=''))['number']
+        self.hub.log.clear()
+        for n, state in enumerate(('open', 'closed')):
+            self.hub.pulls[shop]['state'] = state
+            self.p.want(self.now, dict(do='workshop', key=f'workshop:{n}', pull=shop))
+            self.assertTrue(self.finish()[0]['ok'])
+            self.assertEqual(self.hub.pulls[shop]['state'], 'open')
+        self.assertEqual([x[0] for x in self.hub.log if x[0] in ('closed', 'open')], ['closed', 'open', 'open'])
+        self.hub.pulls[shop]['from'] = 'stranger/thing'
+        self.p.want(self.now, dict(do='workshop', key='workshop:fork', pull=shop))
+        self.assertIn('not the empty one', self.finish()[0]['why'])
+        self.hub.pulls[shop].pop('from')
+        self.hub.commit('forge/workshop', {'x': 'y'})
+        for key, pull in (('workshop:full', shop), ('workshop:other', done['pull'])):
+            self.p.want(self.now, dict(do='workshop', key=key, pull=pull))
+            self.assertIn('not the empty one', self.finish()[0]['why'])
+
     def base(self):
         return self.hub.ref('main')
 

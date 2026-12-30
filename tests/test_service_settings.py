@@ -87,6 +87,10 @@ class Settings(unittest.TestCase):
         read = settings.read(self.path)
         name = next(n for n, a in read.crew.items() if a.kind == 'builder')
         read.crew[name] = replace(read.crew[name], needs=('xcode',))
+        repo, p = next(iter(read.projects.items()))
+        settings.furnish(self.db, read, 32000, 8)
+        self.assertFalse(self.db.value('SELECT 1 FROM agent WHERE name = ? AND active', name))      # without a workshop it is set aside: that is how it is switched off
+        read.projects[repo] = replace(p, mac=3, workshop=9)
         for _ in range(2):
             settings.furnish(self.db, read, 32000, 8)
             a = self.db.row('SELECT a.*, m.name AS place, m.offers FROM agent a JOIN machine m ON m.id = a.machine WHERE a.name = ?', name)

@@ -47,7 +47,11 @@ class Phones:
     def __init__(self, folder, proofs, wanted, clock=time.monotonic):
         self.folder, self.proofs, self.wanted, self.clock = Path(folder), proofs, wanted, clock
         self.all, self.change, self.doors = [], threading.Condition(threading.RLock()), {}
-        shutil.rmtree(self.folder, ignore_errors=True)         # doors of an earlier life lead nowhere
+        self.clear()
+
+    def clear(self):
+        """Doors of an earlier life lead nowhere."""
+        shutil.rmtree(self.folder, ignore_errors=True)
         self.folder.mkdir(mode=0o700, parents=True)
 
     # ---- the Mac's side
@@ -337,13 +341,15 @@ class Door:
 
     def __init__(self, phones, fence, folder, why, answers=FromAgent):
         self.phones, self.fence, self.folder, self.why = phones, fence, folder, why
-        folder.mkdir(mode=0o755)
+        folder.mkdir(mode=0o755, exist_ok=True)
+        (folder / 's').unlink(missing_ok=True)                 # of an earlier life of Forge
         folder.chmod(0o755)                                    # the gateway has another user; nobody else gets past the folder around it
         self.server = Local(str(folder / 's'), answers)
         (folder / 's').chmod(0o666)
         self.server.door = self
         threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': .2}, daemon=True).start()
 
-    def shut(self):
+    def shut(self, keep=False):
         self.server.shutdown(), self.server.server_close()
-        shutil.rmtree(self.folder, ignore_errors=True)
+        if not keep:
+            shutil.rmtree(self.folder, ignore_errors=True)

@@ -9,6 +9,7 @@ import json
 # Not in an image: these come with a machine or an account that somebody connected.
 CONNECTED = {
     'iphone': 'Xcode and the iPhone simulator, on a Mac',
+    'xcode': 'a place on the Mac where a builder builds, tests and looks at an iPhone app while it works',
     'claude': 'a Claude subscription',
     'codex': 'a Codex subscription',
     'local': 'a model that runs on the machine itself',

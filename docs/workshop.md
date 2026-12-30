@@ -1,6 +1,6 @@
 # A builder works with the Mac
 
-Issue 140. A builder for iPhone apps writes on Linux, where Swift for an iPhone cannot be built. With a workshop it can build and test on the Mac while it works. **Nothing uses this yet:** the parts work together, also on a real Mac, but no agent has the tools yet and no project has the job.
+Issue 140. A builder for iPhone apps writes on Linux, where Swift for an iPhone cannot be built. With a workshop it can build and test on the Mac while it works. It is on for a project with `workshop` in its settings, and off without.
 
 ## How it goes
 
@@ -9,7 +9,9 @@ Issue 140. A builder for iPhone apps writes on Linux, where Swift for an iPhone 
 3. The Mac says which files it lacks. The builder sends only those that Forge does not have either.
 4. `build`, or `test` with chosen tests or all of them. The answer names file and line. If it takes longer than 45 seconds, the builder writes on and asks with `wait`.
 5. `open` builds and shows the app. Then `look`, `tap`, `hold`, `swipe`, `type`, `erase`, `back`, `restart`, `dark` and `large_text`, each with a picture and the list of what is on the screen, as [Pixel](phone.md) has them. What is open stays as it was built until the next `open`; a test closes it.
-6. Handing in will need a green build and a green test of exactly these files. The Mac's full check afterwards stays the proof.
+6. Forge takes the work only with a green build and a green test of exactly the files in its commit; one other file, and it is refused. The tools say when that is so. The Mac's full check afterwards stays the proof.
+
+A builder that cannot get it green ends with `failed` and says why. That goes to the manager as a failure. A refused hand-in does too, and the next session of the same builder finds the files again. When only the Mac is missing it ends with `waits`: no failure, and it goes on later ([more](engine.md)).
 
 A test run in which no test ran is not green.
 
@@ -94,8 +96,23 @@ The tool runs outside the sandbox of the agent's own commands, in a checkout tha
 
 Tests and the app run outside any sandbox around the build, because macOS itself starts the simulator (measured on 30 December 2026). So unfinished code can reach what the build account can: also the keys of GitHub's runners there. This is not new, since the Mac's check starts as soon as a commit is handed in, next to its inspection. New is how often it happens, and that answers come within seconds. A second account without any keys is being prepared.
 
-## For whoever connects it (`forge/mac/workshops.py`)
+## Switching it on
 
-- `may(repo)` says in one sentence why no workshop may be open now, or `None`.
-- `openings()` names the projects that need one started, `tidy()` ends what has to end, `green(work, files)` answers for the hand-in.
-- `record.counts(work)` gives the number of builds and tests for the screens, `record.keep(works)` deletes what is finished.
+1. The project has the Mac check (`mac`, see [mac.md](mac.md)), and the job above on its main branch.
+2. Once, by hand: a branch `forge/workshop` with one empty commit on the main branch, and a pull request from it. It stays open for good and is never merged. Forge starts the job by closing and opening it, and refuses to touch it when it holds a change or comes from another branch.
+3. A builder with a place on the Mac in `/etc/forge/agents/`, such as `ember.toml` in the examples: `needs = ["rust", "xcode"]`.
+4. The one line, with the number of that pull request, and a start of Forge:
+
+```toml
+[projects."owner/name"]
+workshop = 12
+```
+
+**To switch it off, remove that line** and start Forge again. The builder is set aside, no workshop opens, and the other builders do the work as before. Nothing else has to be undone.
+
+## How the service does it (`forge/service/workshop.py`)
+
+- The engine says whether a workshop may be there: a check of any project goes first, one builder at a time over all projects, and a low battery ends it.
+- A builder's place outlives a new start of Forge. What ran at that moment on the Mac is lost, and the builder is told to ask again.
+- When nothing comes for ten minutes, the job is started once more. If GitHub refuses, the builder hears why, and it is tried again after an hour.
+- The screens show the builds and test runs of a job next to its time. These numbers stay; the code goes when the work is merged or dropped.

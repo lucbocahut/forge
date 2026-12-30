@@ -36,6 +36,7 @@ class Project:
     checks: tuple = ('code',)
     agents: tuple = ()                # empty: everyone
     mac: int = 0                      # GitHub's number of the Mac that builds it, see docs/mac.md
+    workshop: int = 0                 # the pull request that opens that Mac for a builder, see docs/workshop.md
     release: str = ''                 # programs of the owner, outside the project: see docs/service.md
     live: str = ''
     close: str = ''
@@ -86,7 +87,7 @@ def take(where, table, **known):
 def project(repo, table, crew):
     if not REPO.fullmatch(repo):
         raise Refused(f'{repo!r} does not look like owner/name on GitHub.')
-    got = take(repo, table, people=list, ship=str, start=str, about=str, test=str, needs=list, memory=int, lock=str, packages=str, install=str, checks=list, agents=list, mac=int,
+    got = take(repo, table, people=list, ship=str, start=str, about=str, test=str, needs=list, memory=int, lock=str, packages=str, install=str, checks=list, agents=list, mac=int, workshop=int,
                release=str, live=str, close=str, open=str)
     if not got.get('people'):
         raise Refused(f'{repo}: people must name at least one GitHub login. Only their words count.')
@@ -114,6 +115,8 @@ def project(repo, table, crew):
         raise Refused(f'{repo}: the simulator check uses the app of the Mac build, so it needs mac.')
     if p.mac < 0:
         raise Refused(f'{repo}: mac must be the number of a runner on GitHub.')
+    if p.workshop < 0 or p.workshop and not p.mac:
+        raise Refused(f'{repo}: workshop is the number of a pull request, and it needs mac.')
     return p
 
 
@@ -140,6 +143,8 @@ def read(path):
     for agent in crew.values():
         if agent.program not in ('claude', 'codex'):
             raise Refused(f'{agent.name}: the runner has no {agent.program} yet.')
+        if 'xcode' in agent.needs and agent.kind != 'builder':
+            raise Refused(f'{agent.name}: only a builder can have a place on the Mac.')
     managers = [a for a in crew.values() if a.kind == 'manager']
     if len(managers) > 1:
         raise Refused('There is one kind of manager for all projects, so one file: ' + ' or '.join(a.name for a in managers) + '.')
@@ -165,6 +170,11 @@ def on_a_phone(settings, a):
     return a.looks_at == 'simulator' and 'iphone' not in a.needs and any(p.mac for p in settings.projects.values())
 
 
+def on_the_mac(settings, a):
+    """A builder that builds and tests on the Mac while it works. Without a project that has a workshop it is set aside."""
+    return a.kind == 'builder' and 'xcode' in a.needs and any(p.workshop for p in settings.projects.values())
+
+
 def furnish(db, settings, size_mb, processors):
     """Bring the engine's store in line with the settings. Safe to repeat. What the person switched on or off stays so."""
     s = settings
@@ -182,7 +192,7 @@ def furnish(db, settings, size_mb, processors):
         db.write("""INSERT INTO machine (name, size_mb, processors, offers) VALUES (?, 16384, 8, '{"xcode": 1}') ON CONFLICT DO NOTHING""", MAC)
         if not s.power:
             db.write('UPDATE machine SET power = NULL')        # nobody listens any more, so nothing is known
-        if any('xcode' in a.needs for a in s.crew.values()):       # the builder stays on Linux. This is its way to the Mac, for one at a time; the Mac's own place is for checks
+        if any(on_the_mac(s, a) for a in s.crew.values()):       # the builder stays on Linux. This is its way to the Mac, for one at a time; the Mac's own place is for checks
             db.write("UPDATE machine SET offers = json_set(offers, '$.workshop', 1) WHERE id = ?", machine)
         mac = db.value('SELECT id FROM machine WHERE name = ?', MAC)      # only GitHub starts something there; the engine must know that it does one thing at a time
         for rank, p in enumerate(s.projects.values(), 1):
@@ -199,7 +209,7 @@ def furnish(db, settings, size_mb, processors):
         for a in s.crew.values():
             if a.kind == 'manager':                    # one file, one manager for each project
                 people += [(f'Manager of {p.repo}', 'manager', a.program, a.memory, a.needs, p.repo) for p in s.projects.values()]
-            elif a.kind != 'deployer' and (a.looks_at != 'simulator' or on_a_phone(s, a)):
+            elif a.kind != 'deployer' and (a.looks_at != 'simulator' or on_a_phone(s, a)) and ('xcode' not in a.needs or on_the_mac(s, a)):
                 people.append((a.name, a.looks_at or a.kind, a.program, a.memory, a.needs, None))
         people += [(f'tests {n}', 'test', None, max((p.memory for p in s.projects.values()), default=4), (), None) for n in range(1, s.tests + 1)]
         if any(p.mac for p in s.projects.values()):
@@ -218,5 +228,6 @@ def furnish(db, settings, size_mb, processors):
                 db.add('agent', name=name, role=role, model=model, machine=place, memory_mb=memory * 1024, needs=needs, can=list(can), manages=manages)
         db.write('DELETE FROM allowed')
         for p in s.projects.values():
-            db.write('''INSERT INTO allowed SELECT p.id, a.id FROM project p, agent a WHERE p.name = ? AND a.active AND a.role <> 'manager' AND (a.role = 'test' OR a.role = 'mac' AND ? OR a.role <> 'mac' AND ? OR a.name IN (SELECT value FROM json_each(?))) AND (a.role <> 'simulator' OR ?)''',
-                     p.repo, bool(p.mac), not p.agents, json.dumps(p.agents), bool(p.mac))
+            db.write('''INSERT INTO allowed SELECT p.id, a.id FROM project p, agent a WHERE p.name = ? AND a.active AND a.role <> 'manager' AND (a.role = 'test' OR a.role = 'mac' AND ? OR a.role <> 'mac' AND ? OR a.name IN (SELECT value FROM json_each(?))) AND (a.role <> 'simulator' OR ?)
+                AND (? OR a.role = 'mac' OR NOT EXISTS (SELECT 1 FROM json_each(a.can) WHERE value = 'xcode'))''',
+                     p.repo, bool(p.mac), not p.agents, json.dumps(p.agents), bool(p.mac), bool(p.workshop))

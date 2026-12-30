@@ -262,8 +262,13 @@ class Picture:
         return {'id': f'w{w["id"]}', 'project': f'p{p["id"]}', 'title': w['title'], 'why': w['why'], 'from': 'Made by Forge' if w['cause'] else f'Made from issue{"s" if len(numbers) > 1 else ""} {listed(map(str, numbers))}',
                 'room': room, 'line': line, 'ask': q and q['id'], 'on': [f'a{s["agent"]}'] if s and s['agent'] in self.agents else [], 'working': bool(s or going) and not q, 'nap': (nap or broke) and not s, 'hurt': hurt, 'broke': broke, 'going': going, 'still': still,
                 'stops': not (w['merged'] or w['repairs'] or w['stop'] or going), 'issue': bool(numbers),
-                'worked': '' if minutes is None else long(minutes) if minutes >= 1 else 'just started', 'was': f'i{p["id"]}-{numbers[0]}' if numbers else None,
+                'worked': '' if minutes is None else long(minutes) + self.tried(w) if minutes >= 1 else 'just started', 'was': f'i{p["id"]}-{numbers[0]}' if numbers else None,
                 'steps': [{'state': 'Done', 'text': x} for x in self.past(w)[-12:]] + [{'state': 'You' if q else 'Stopped' if still else 'Now', 'text': line}] + [{'state': 'Then', 'text': x} for x in then]}
+
+    def tried(self, w):
+        """What its builder did on the Mac before handing in."""
+        n = json.loads(self.db.setting(f'tried:{w["id"]}', '{}'))
+        return ''.join(f', {some(n[k], one)}' for k, one in (('builds', 'build'), ('tests', 'test run')) if n.get(k)) + (' on the Mac' if any(n.values()) else '')
 
     def doing(self, agent):
         s = self.on[agent]

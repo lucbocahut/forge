@@ -319,7 +319,8 @@ class GitHub:
         except subprocess.CalledProcessError:
             fits = False
         return dict(number=number, state=p['state'], merged=p['merged'], merge_commit_sha=p['commit'], mergeable=None if p['merged'] else fits,
-                    mergeable_state='blocked' if any(r['status'] != 'completed' for r in self.runs.get(head, [])) else 'clean', head=dict(sha=head, ref=p['branch']), base=dict(ref='main'))
+                    mergeable_state='blocked' if any(r['status'] != 'completed' for r in self.runs.get(head, [])) else 'clean', head=dict(sha=head, ref=p['branch'], repo=dict(full_name=p.get('from', NAME))), base=dict(ref='main'),
+                    changed_files=len(git(self.repo, 'diff', '--name-only', f'main...{head}').split()))
 
     def patch_pull(self, d, number):
         p = self.pulls[int(number)]

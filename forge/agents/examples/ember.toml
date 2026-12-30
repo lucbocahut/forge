@@ -1,6 +1,6 @@
 name = "ember"
 kind = "builder"
 model = "claude"
-needs = ["iphone"]
-alone = true
-memory = 14
+needs = ["rust", "xcode"]       # builds, tests and looks at an iPhone app on the Mac while it works, see docs/workshop.md
+memory = 8
+minutes = 120

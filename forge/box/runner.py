@@ -87,12 +87,13 @@ class Runner:
     `login(program, until)` -> {'login': the content of the login file}, or names and values for the environment; or raises Away.
     Both may raise NotYet. `form(command, answer)` -> what the engine wants to know of an agent's answer; it raises ValueError when that cannot be used.
     `offers()` -> what was proven to work on this machine, or None when that is not known yet.
+    `proven(command, files)` -> None, or why the files of a builder that has the Mac cannot be handed in.
     `load()` -> the machine's one minute load, only written down: it decides nothing. A Linux VM does not see the Mac around it."""
 
-    def __init__(self, root, machine, place, source, prepare, login, *, form=plain, offers=lambda: None, load=lambda: os.getloadavg()[0], clock=time.time, boot=None):
+    def __init__(self, root, machine, place, source, prepare, login, *, form=plain, offers=lambda: None, proven=lambda command, files: None, load=lambda: os.getloadavg()[0], clock=time.time, boot=None):
         self.root, self.machine, self.place, self.source = Path(root), machine, place, source
         self.prepare, self.login, self.clock = prepare, login, clock
-        self.form, self.offers, self.load, self.counting = form, offers, load, threading.Lock()
+        self.form, self.offers, self.proven, self.load, self.counting = form, offers, proven, load, threading.Lock()
         self.said = {}
         self.boot = boot or (lambda: Path('/proc/sys/kernel/random/boot_id').read_text().strip())
         self.sessions, self.packages, self.looked = self.root / 'sessions', self.root / 'packages', clock()
@@ -244,7 +245,7 @@ class Runner:
         if old.has('kept/conversation'):
             shutil.copyfile(place / 'kept/conversation', folder / 'conversation')
             task['conversation'] = old.read('outcome')['conversation']
-        if old.has('kept/changes') and (old.read('outcome')['status'] in ('stopped', 'late') or self.gave_way(old)) and settings['code'] == 'write' and old.task['base'] == task['base']:
+        if old.has('kept/changes') and (old.read('outcome')['status'] in ('stopped', 'late') or old.read('outcome').get('unproven') or self.gave_way(old)) and settings['code'] == 'write' and old.task['base'] == task['base']:
             shutil.copyfile(place / 'kept/changes', folder / 'kept.bundle')
 
     def gave_way(self, s):
@@ -346,7 +347,9 @@ class Runner:
             out['status'] = 'stopped'                           # too late: nobody waits for this package any more
         elif out['status'] == 'ok' and s.command['task'] == 'build' and isinstance(out.get('answer'), dict) and out['answer'].get('outcome') == 'done':       # else it says itself why there is none
             try:
-                self.source.accept(s.command['project'], kept / 'changes', out.get('head'), s.task['base'], secrets)
+                files = self.source.accept(s.command['project'], kept / 'changes', out.get('head'), s.task['base'], secrets)
+                if s.settings.get('mac') and (why := self.proven(s.command, files)):
+                    out.update(status='failed', why=why, unproven=True)
             except Unusable as error:
                 out.update(status='failed', why=str(error))
         elif out['status'] == 'ok' and s.command['task'] == 'ready' and not self.keep_packages(s):
