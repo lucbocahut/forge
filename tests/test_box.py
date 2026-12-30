@@ -249,13 +249,18 @@ class Sessions(Case):
         w.start('f1', ['commit'])
         self.assertEqual(w.finish('f1')['result'], {'failed': 'it says nothing'})
 
+    def test_a_blocked_builder_says_what_it_lacks_and_not_that_it_changed_nothing(self):
+        w, lacks = self.world, {'kind': 'access', 'name': 'the older commit', 'why': 'There is no remote.'}
+        w.start('f1', [], answer={'outcome': 'blocked', 'summary': 'That commit is not here.', 'missing': [lacks, 'nonsense']})
+        self.assertEqual(w.finish('f1')['result'], {'failed': 'That commit is not here.', 'cannot': True, 'missing': [lacks]})
+
     def test_an_agent_that_says_it_cannot_is_told_apart(self):
         w = self.world
         for fence, answer in (('f1', {'outcome': 'failed', 'why': 'There is no phone.'}), ('f2', {'outcome': 'blocked', 'summary': 'It needs a key.'})):
             w.start(fence, task='check', about='code', head=w.commits[0], answer=answer)
         w.finish('f1', 'f2')
         self.assertEqual([w.sessions[f]['done']['result'] for f in ('f1', 'f2')],
-                         [{'failed': 'There is no phone.', 'cannot': True}, {'failed': 'It needs a key.', 'cannot': True}])
+                         [{'failed': 'There is no phone.', 'cannot': True}, {'failed': 'It needs a key.', 'cannot': True, 'missing': []}])
 
     def test_a_result_the_engine_names_goes_with_its_work(self):
         w = self.world

@@ -339,7 +339,7 @@ class Runner:
             write(kept / 'conversation', got['conversation'])
         if stop:
             out['status'] = 'stopped'                           # too late: nobody waits for this package any more
-        elif out['status'] == 'ok' and s.command['task'] == 'build':
+        elif out['status'] == 'ok' and s.command['task'] == 'build' and isinstance(out.get('answer'), dict) and out['answer'].get('outcome') == 'done':       # else it says itself why there is none
             try:
                 self.source.accept(s.command['project'], kept / 'changes', out.get('head'), s.task['base'], secrets)
             except Unusable as error:
@@ -377,6 +377,9 @@ class Runner:
                 fact['result'] = {'failed': str(why or 'It ran out of time.')[:600]}
                 if isinstance(answer, dict) and answer.get('outcome') in ('failed', 'blocked'):
                     fact['result']['cannot'] = True             # it says so itself, so the same agent would say it again
+                if isinstance(answer, dict) and answer.get('outcome') == 'blocked':
+                    said = answer.get('missing') if isinstance(answer.get('missing'), list) else []
+                    fact['result']['missing'] = [{k: str(m.get(k, ''))[:300] for k in ('kind', 'name', 'why')} for m in said[:10] if isinstance(m, dict)]
         report(fact)
         s.mark('told')
 

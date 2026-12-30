@@ -201,12 +201,58 @@ def _(w):
 def _(w):
     day(w, 4)
     w.at(9 * H, lambda: setattr(w, 'n', w.issue('atlas', 30, impossible=True)))
-    return lambda: say(never_asked=not asked(w, 'stuck'), too_many_tries=count(w, "session s JOIN work_issue i ON i.work = s.work WHERE i.project = 1 AND i.number = ? AND task = 'build' AND s.work = ?", w.n, w.issues['atlas'][w.n]['works'][0]) > 4)
+    return lambda: say(never_asked=not asked(w, 'stuck'), too_many_tries=count(w, "session s JOIN work_issue i ON i.work = s.work WHERE i.project = 1 AND i.number = ? AND task = 'build' AND s.work = ?", w.n, w.issues['atlas'][w.n]['works'][0]) > 8,
+                       manager_not_first=count(w, "event e JOIN question q ON q.kind = 'stuck' WHERE e.kind = 'tries' AND e.handled_at < q.asked_at") == 0)
 
 
 @scenario('A job that stays impossible when made smaller', 8)
 def _(w):
     w.at(9 * H, lambda: w.issue('atlas', 30, impossible=True, splits=99))
+
+
+def evening(w):
+    """Two jobs as they really were: one whose words name a commit that no builder can see, and one that is sent back four times, each time closer."""
+    w.at(9 * H, lambda: w.issue('pocket', 20, fail=0, blind=True, rounds=2))
+    w.at(9 * H, lambda: w.issue('atlas', 20, fail=0, rounds=5))
+
+
+@scenario('An evening with a blocked job and one that comes closer each time')
+def _(w):
+    evening(w)
+    reason = lambda: count(w, "history WHERE did LIKE 'It could not go on: The commit in the assignment is not here.%older commit'")
+    lost = lambda: count(w, "session s WHERE task = 'build' AND head IS NULL AND EXISTS (SELECT 1 FROM session o WHERE o.work = s.work AND o.id < s.id AND o.made IS NOT NULL)")
+    return lambda: say(asked_the_person=asked(w), not_shipped=len(w.merged) != 2, put_a_commit_aside=lost(), no_reason=not reason(), blocked_again=count(w, "event WHERE kind = 'blocked'") != 1, manager_decided=count(w, "event WHERE kind = 'tries'") != 1)
+
+
+@scenario('The same evening, begun with the version before it')
+def _(w):
+    now, w.person = w.without, False
+    w.without = w.engine.without = frozenset(now) | {'advice', 'blocked', 'sound'}
+    evening(w)
+    before = {}
+
+    def update():
+        if len(asked(w, 'stuck')) == 2:
+            before.update({r['id']: r['head'] for r in w.db.all('SELECT id, head FROM work')})
+            w.without = w.engine.without = frozenset(now)
+        else:
+            w.at(w.now + 1, update)
+    w.at(10 * H, update)
+    begins = lambda work: w.db.value("SELECT head FROM session WHERE work = ? AND task = 'build' AND id > (SELECT fresh_from FROM work WHERE id = ?) ORDER BY id LIMIT 1", work, work)
+    return lambda: say(not_both=len(before) != 2, still_there=count(w, "question WHERE how IS NOT 'withdrawn'"), not_shipped=len(w.merged) != 2, commit_lost=[x for x, head in before.items() if begins(x) != head or not head])
+
+
+@scenario('A builder is blocked whatever the manager says', 8)
+def _(w):
+    w.at(9 * H, lambda: w.issue('atlas', 20, fail=0, blind='always'))
+    return lambda: say(never_asked=not asked(w, 'stuck'), wrong_words=not count(w, "question WHERE text LIKE '%lack something%' AND why LIKE 'Missing: the older commit.%'"), went_on_and_on=count(w, "session WHERE task = 'build' AND work = 1") > 8)
+
+
+@scenario('A manager that only ever cuts into pieces', 8)
+def _(w):
+    w.ways = ('split',)
+    w.at(9 * H, lambda: w.issue('atlas', 30, impossible=True, splits=99))
+    return lambda: say(never_asked=not asked(w, 'stuck'), asked_too_early=len(w.issues['atlas'][1]['works']) < 3, too_many_pieces=len(w.issues['atlas'][1]['works']) > 9)
 
 
 @scenario('A job only one model can do')
@@ -353,6 +399,20 @@ def _(w):
     w.at(8 * H, look)
     reason = lambda: w.db.value("SELECT json_extract(failed, '$.mac') FROM public WHERE state = 'failed'")
     return lambda: say(read_late=late[0] not in (1, 'workshop') and late, no_reason=not reason(), check_went_on=count(w, "session WHERE task = 'check' AND ending = 'dropped'") != 1, builds=built(w) != 2, asked_something=asked(w))
+
+
+@scenario('The Mac finds something in a commit that was sent back already')
+def _(w):
+    w.at(8 * H, lambda: w.issue('pocket', 20, fail=0, first=('code', 'mac')))
+
+    def look():                                                # nobody can repair it for a while
+        if count(w, "verdict WHERE name = 'code' AND NOT passed"):
+            w.model_away('claude', 60), w.model_away('codex', 60)
+        else:
+            w.at(w.now + .5, look)
+    w.at(8 * H, look)
+    told = lambda: any(c['task'] == 'build' and {'code', 'mac'} <= {f['check'] for f in c['findings']} for c in w.seen.values())
+    return lambda: say(builder_not_told=not told(), builds=count(w, "session WHERE task = 'build' AND ending = 'done'") != 2, asked_something=asked(w))
 
 
 @scenario('Nobody can do an extra check')
@@ -890,6 +950,7 @@ def chaos(seed, crash=True, without=(), layout='one mac'):
     w.crash_rate, w.words = .03 if crash else 0, .3
     w.twice, w.slow, w.flaky, w.garbage, w.lost_hooks = r.choice((0, .1, .3)), r.choice((0, .5, 6)), r.choice((0, .05, .15)), r.choice((0, .02, .1)), r.choice((0, .05, .2))
     w.stubborn, w.late_results, w.grows = r.choice((0, 2, 25)), r.random() < .5, r.choice((0, .01))
+    w.ways = ('go on', 'go on', 'split', 'drop')
     projects = [p[0] for p in PROJECTS]
     for d in range(6):
         for k in range(r.randint(4, 13)):
@@ -897,6 +958,10 @@ def chaos(seed, crash=True, without=(), layout='one mac'):
             p = r.choice(projects)
             if p == 'pocket':
                 spec.update(needs=r.choice(([], ['ios'])), checks=r.choice(([], ['simulator'])))
+            if r.random() < .08:
+                spec['blind'] = r.choice((True, True, 'always'))
+            if r.random() < .08:
+                spec['rounds'] = r.randint(2, 9)
             if r.random() < .12:
                 spec['ask'] = {'text': 'Which way?', 'final': r.random() < .3, 'unclear': r.random() < .5}
             if r.random() < .15:

@@ -34,7 +34,10 @@ def facts(db, c, project, read, tail, release):
     """What the agent of command `c` needs to know. `read(number)` gives an issue."""
     p = db.row('SELECT * FROM project WHERE name = ?', c['project'])
     if c['task'] == 'manage':
-        numbers = {e['number'] for e in c['events'] if e['number'] is not None}
+        about = {e['work'] for e in c['events'] if e['kind'] in ('blocked', 'tries')}
+        numbers = {e['number'] for e in c['events'] if e['number'] is not None} | {r[0] for w in about for r in db.all('SELECT number FROM work_issue WHERE work = ?', w)}
+        more = {w: {**{k: r[k] for k in ('why', 'head')}, 'needs': json.loads(r['needs']), 'wish': r['wish']} for w in about
+                for r in db.all('SELECT w.why, w.head, w.needs, a.name AS wish FROM work w LEFT JOIN agent a ON a.id = w.wish WHERE w.id = ?', w)}
         works = db.all('''SELECT w.id, w.title, s.stage, (SELECT json_group_array(number) FROM work_issue WHERE work = w.id) AS issues FROM work w JOIN stage s ON s.work = w.id
             WHERE w.project = ? AND w.merged IS NULL AND w.dropped IS NULL ORDER BY w.id''', p['id'])
         builders = db.all('''SELECT a.name, a.model, a.can FROM agent a JOIN allowed l ON l.agent = a.id WHERE l.project = ? AND a.role = 'builder' AND a.active ORDER BY a.name''', p['id'])
@@ -44,7 +47,7 @@ def facts(db, c, project, read, tail, release):
             'events': [{'kind': e['kind'], 'issue': e['number'], 'work': e['work'], 'more': json.loads(e['data'])} for e in c['events']],
             'issues': [issue(t) for t in map(read, sorted(numbers)) if t],
             'other_open_issues': [dict(r) for r in db.all('SELECT number, title FROM issue WHERE project = ? AND open AND trusted ORDER BY number DESC LIMIT 100', p['id']) if r['number'] not in numbers],
-            'work': [{**dict(w), 'issues': json.loads(w['issues'])} for w in works],
+            'work': [{**dict(w), 'issues': json.loads(w['issues']), **more.get(w['id'], {})} for w in works],
             'agents': [{**dict(b), 'can': json.loads(b['can'])} for b in builders],
             'checks': checks,
             'asked': [{'question': q['id'], 'issue': json.loads(q['data']).get('number'), 'text': q['text'], 'answer': q['said'] or (json.loads(q['options'])[q['choice']]['text'] if q['choice'] is not None else 'none yet')} for q in asked]}}

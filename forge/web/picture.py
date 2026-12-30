@@ -8,6 +8,7 @@ import re
 import time
 
 from forge.engine import Engine
+from forge.engine.reports import reasons
 from forge.machines import power
 
 ROOM = {'waiting': 0, 'workshop': 1, 'inspection': 2, 'dock': 3}
@@ -275,7 +276,7 @@ class Picture:
 
     def past(self, w):
         """What happened to this job, in order."""
-        db, out, built = self.db, [], 0
+        db, out, built, said = self.db, [], 0, reasons(self.db, w['id'])
         for s in db.all('''SELECT s.*, a.name, a.model, t.result, v.passed, v.counts, v.finding FROM session s JOIN agent a ON a.id = s.agent LEFT JOIN trial t ON t.session = s.id
                 LEFT JOIN verdict v ON v.session = s.id AND v.name <> 'test' WHERE s.work = ? AND s.ended_at IS NOT NULL ORDER BY s.ended_at''', w['id']):
             n = shown(s['name'])
@@ -287,7 +288,7 @@ class Picture:
             elif s['ending'] == 'done':
                 text = f'{n} could not check it, and it was left out' if s['passed'] and not s['counts'] else f'{n} passed it' if s['passed'] else f'{n} sent it back: {s["finding"] or "something is missing"}'
             else:
-                text = {'paused': f'{n} made room for something urgent', 'away': f'{n} had to stop: {called(s["model"] or "the machine")} was not there', 'dropped': f'{n} stopped'}.get(s['ending'], f'{n} stopped without a result')
+                text = {'paused': f'{n} made room for something urgent', 'away': f'{n} had to stop: {called(s["model"] or "the machine")} was not there', 'dropped': f'{n} stopped'}.get(s['ending'], f'{n} stopped: {said[s["id"]]}' if s['id'] in said else f'{n} stopped without a result')
             out.append((s['ended_at'], text))
         for q in db.all('SELECT q.* FROM question q JOIN question_work x ON x.question = q.id WHERE x.work = ? AND q.how IS NOT NULL AND q.how <> ?', w['id'], 'withdrawn'):
             out.append((q['ended_at'], f'You wrote: \u201c{q["said"]}\u201d' if q['how'] == 'text' else f'{"You chose" if q["how"] == "answered" else "No answer for a day, so"}: {json.loads(q["options"])[q["choice"]]["text"]}'))
@@ -374,7 +375,8 @@ class Picture:
         for s in db.all('''SELECT s.*, a.name, w.title, t.result, v.passed, v.counts, v.finding FROM session s JOIN agent a ON a.id = s.agent LEFT JOIN work w ON w.id = s.work LEFT JOIN trial t ON t.session = s.id
                 LEFT JOIN verdict v ON v.session = s.id AND v.name <> 'test' WHERE s.id > (SELECT coalesce(max(id), 0) - 60 FROM session) AND s.ended_at IS NOT NULL AND s.work IS NOT NULL'''):
             if s['ending'] in FAILED:
-                did = f'stopped without a result on {s["title"]}. Somebody goes on with it.'
+                why = reasons(db, s['work']).get(s['id'])
+                did = f'stopped on {s["title"]}: {why}' if why else f'stopped without a result on {s["title"]}. Somebody goes on with it.'
             elif s['ending'] == 'paused':
                 did = f'put {s["title"]} aside for something urgent.'
             elif s['ending'] != 'done':

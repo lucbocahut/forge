@@ -200,7 +200,7 @@ class Forms(unittest.TestCase):
         good = json.loads((EXAMPLES / 'answers/manager.json').read_text())
         forms.check('manager', json.dumps(good))
         for where, name, value in (('works', 'after', 2), ('works', 'after', 0), ('works', 'after', -1), ('works', 'after', {'job': 1}), ('works', 'issues', []), ('works', 'title', ' '),
-                                   ('works', 'final', True), ('works', 'permit', 3), ('ask', 'advice', 2), ('ask', 'final', False), ('ask', 'options', []), ('ask', 'text', '')):
+                                   ('works', 'final', True), ('works', 'permit', 3), ('ask', 'advice', 2), ('ask', 'final', False), ('ask', 'options', []), ('ask', 'text', ''), ('go_on', 'why', ' '), ('go_on', 'work', None)):
             bad = json.loads(json.dumps(good))
             bad['result'][where][0][name] = value
             with self.subTest(f'{name} {value}'):
