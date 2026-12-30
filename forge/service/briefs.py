@@ -4,11 +4,12 @@ import json
 from forge.agents import forms
 from forge.agents.build import start
 from forge.agents.instructions import COMMON, INSTRUCTIONS
+from forge.engine.reports import mac_said
 
 KIND = {'manage': 'manager', 'build': 'builder', 'check': 'inspector', 'scan': 'watch'}
 MORE = {
     'manage': '`events` is what happened since you last looked. If the owner is silent for a day after a question, the answer you advise is followed.',
-    'build': 'You have no branch and cannot push: commit where you are. If `sent_back` says something, repair exactly that. If your commit no longer fits together with the main branch, merge the commit in `main` into yours.',
+    'build': 'You have no branch and cannot push: commit where you are. If `sent_back` says something, repair exactly that, except what `goal` says does not count. If `mac_build` is `passed`, this commit compiled on the Mac and its tests passed there, whatever `sent_back` claims. If your commit no longer fits together with the main branch, merge the commit in `main` into yours.',
     'check': 'The change is what `git diff {base}...HEAD` shows. {looks}\n\nForge runs the project\'s tests by itself: `test_run` says how that ended and what they printed. Do not run them all again, and do not install anything. Judge whether they prove enough.',
 }
 LOOKS = {
@@ -34,7 +35,7 @@ def facts(db, c, project, read, tail, release):
     """What the agent of command `c` needs to know. `read(number)` gives an issue."""
     p = db.row('SELECT * FROM project WHERE name = ?', c['project'])
     if c['task'] == 'manage':
-        about = {e['work'] for e in c['events'] if e['kind'] in ('blocked', 'tries')}
+        about = {e['work'] for e in c['events'] if e['kind'] == 'failed'}
         numbers = {e['number'] for e in c['events'] if e['number'] is not None} | {r[0] for w in about for r in db.all('SELECT number FROM work_issue WHERE work = ?', w)}
         more = {w: {**{k: r[k] for k in ('why', 'head')}, 'needs': json.loads(r['needs']), 'wish': r['wish']} for w in about
                 for r in db.all('SELECT w.why, w.head, w.needs, a.name AS wish FROM work w LEFT JOIN agent a ON a.id = w.wish WHERE w.id = ?', w)}
@@ -61,6 +62,8 @@ def facts(db, c, project, read, tail, release):
         back.append({'commit': w['head'] or c['tip'], 'by': 'tests', 'found': 'It does not fit together with the main branch any more.' if trial['result'] == 'conflict' else f'`{project.test}` failed on this commit, together with the main branch.\n' + tail(trial['fence'])})
     if w['repairs'] == 'release' and not w['head']:
         back.append({'commit': c['tip'], 'by': 'release', 'found': release()})
+    if c['task'] == 'build' and c['head'] and 'mac' in json.loads(w['checks']) and (mac := mac_said(db, w['id'], c['head'])):
+        out['mac_build'] = mac
     if c['task'] == 'check':
         out['test_run'] = 'not known yet' if not trial else {'result': trial['result'], 'together_with_main': trial['tip'], 'printed': tail(trial['fence'])}
     return {**out, 'why_you': c['reason'], 'sent_back' if c['task'] == 'build' else 'earlier_findings': back}

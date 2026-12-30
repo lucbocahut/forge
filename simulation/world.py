@@ -80,6 +80,7 @@ class World:
         self.public_fails, self.install_fails, self.takes = 0.0, False, True
         self.vague = False                    # a model at its limit does not say until when
         self.builds, self.mac_free, self.mac_silent = {}, 0.0, 0.0     # what GitHub's runner on the Mac did with each commit; how often the Mac itself fails
+        self.wishes = 0                       # how often the manager names a builder after a failure
         self.begun, self.told, self.ways = {}, set(), ('go on',)       # sessions of builders for each work; works with new words; what a manager does with work that failed four times
         self.left_out = set()                 # checks that a manager left out, for each work
         self.kept, self.packages = {}, []                             # results on the machines; packages made: (machine, project, lock)
@@ -360,9 +361,13 @@ class World:
         self.begun[work] = self.begun.get(work, 0) + 1
         if spec.get('blind') and (spec['blind'] == 'always' or self.begun[work] != 3 and work not in self.told):       # its words name a commit that nobody can see; the third manages it all the same
             return {'failed': 'The commit in the assignment is not here.', 'cannot': True, 'missing': [{'kind': 'access', 'name': 'the older commit', 'why': 'There is only the main branch.'}]}
+        if spec.get('ability') and spec['ability'] not in json.loads(self.db.value('SELECT can FROM agent WHERE name = ?', c['agent'])):
+            return {'failed': 'It cannot be done with what is here.', 'cannot': True, 'missing': [{'kind': 'tool', 'name': spec['ability'], 'why': 'The job needs it.'}]}
         left = self.heads[c['head']].get('left', 0) if c['head'] else spec.get('rounds', 0)
         chance = spec.get('fail', .15) * (.5 if n else 1)
         bugs = {'code'} if spec.get('impossible') or spec.get('hard_for') == c['model'] else {k for k in ('test', 'code', *(['mac'] if p == MAC_PROJECT else []), *spec.get('checks', ())) if self.rnd.random() < chance / 2}
+        if spec.get('astray') and work not in self.told:       # it asks for something that the issue never said; only better words help
+            bugs = {'code'}
         if spec.get('twice'):
             bugs = {'code'} if n < 2 else set()
         if spec.get('rounds'):                                 # each commit repairs one thing, if it goes on from the last
@@ -498,15 +503,12 @@ class World:
 
     def do_manage(self, c):
         """A manager that reads its events. It knows the issue, not what other sessions knew."""
-        out, p = {'works': [], 'ask': [], 'drop': [], 'go_on': [], 'leave_out': [], 'nothing': []}, c['project']
+        out, p = {'works': [], 'ask': [], 'drop': [], 'go_on': [], 'because': [], 'leave_out': [], 'nothing': []}, c['project']
         planned = {e['number'] for e in c['events'] if e['kind'] == 'issue'}
-        for w, data in {e['work']: json.loads(e['data']) for e in c['events'] if e['kind'] in ('blocked', 'tries')}.items():
-            self.advise(out, p, self.db.row('SELECT * FROM work WHERE id = ?', w), data['may_be_dropped'], planned)
+        for w, data in {e['work']: json.loads(e['data']) for e in c['events'] if e['kind'] == 'failed'}.items():
+            self.advise(out, p, self.db.row('SELECT * FROM work WHERE id = ?', w), data, planned)
         for e in c['events']:
             i, data = self.issues[p].get(e['number']), json.loads(e['data'])
-            if e['kind'] == 'cannot' and data['may_be_left_out']:
-                out['leave_out'].append({'work': e['work'], 'check': data['check'], 'why': data['why']})
-                self.left_out.add((e['work'], data['check']))
             if not i or not i['open']:
                 continue
             if i['parts'][0].get('puzzle'):
@@ -546,14 +548,24 @@ class World:
                                      'after': None if after is None else first + after, **({'final': True, 'permit': permit} if permit and k == len(parts) - 1 else {})})
         return out
 
-    def advise(self, out, p, w, may_drop, planned):
-        """Work was blocked or failed four times: go on with new words, make it smaller, or drop it."""
+    def advise(self, out, p, w, data, planned):
+        """Work failed: go on, make it smaller, or drop it. The first failures mostly just go on."""
         if w['merged'] or w['dropped']:
             return
-        way, spec = self.ways[0] if len(self.ways) == 1 else self.rnd.choice(self.ways), self.specs.get(w['title'])
-        if way == 'go on' or not may_drop or spec['number'] in planned:
-            out['go_on'].append({'work': w['id'], 'why': 'Everything that matters, in words.', 'wish': None, 'needs': json.loads(w['needs'])})
-            self.told.add(w['id'])
+        spec = self.specs.get(w['title']) or {}
+        out['because'].append({'work': w['id'], 'text': 'It was like that.'})
+        if data.get('may_be_left_out') and spec.get('cannot') == data['check']:
+            out['leave_out'].append({'work': w['id'], 'check': data['check'], 'why': data['tries'][-1]['ended']})
+            self.left_out.add((w['id'], data['check']))
+            return
+        early = len(data['tries']) + len(data['findings']) < 6 and self.rnd.random() < .97
+        way = self.ways[0] if len(self.ways) == 1 else 'go on' if early else self.rnd.choice(self.ways)
+        if way == 'go on' or not data['may_be_dropped'] or spec['number'] in planned:
+            words = bool(spec.get('astray') or data['cause'] == 'lacks something')          # a clear finding needs no new words
+            wish = self.rnd.choice([r[0] for r in self.db.all("SELECT name FROM agent WHERE role = 'builder' ORDER BY id")]) if self.wishes and self.rnd.random() < self.wishes else None
+            out['go_on'].append({'work': w['id'], 'why': 'Everything that matters, in words.' if words else '', 'wish': wish, 'needs': json.loads(w['needs']) if words else [], 'lacks': spec.get('ability')})
+            if words:
+                self.told.add(w['id'])
             return
         out['drop'].append(w['id'])
         i = self.issues[p][spec['number']]
