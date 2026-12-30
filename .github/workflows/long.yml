@@ -1,0 +1,49 @@
+name: Long simulations
+
+# Started by hand on a branch: gh workflow run long.yml --ref BRANCH
+# The seeds are other ones each day. A line that begins with FAIL names its seed.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: long-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  long:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        what:
+          - crashes
+          - rules 1 8
+          - rules 2 8
+          - rules 3 8
+          - rules 4 8
+          - rules 5 8
+          - rules 6 8
+          - rules 7 8
+          - rules 8 8
+          - scenarios 6 $((DAY * 24))
+          - scenarios 6 $((DAY * 24 + 6))
+          - scenarios 6 $((DAY * 24 + 12))
+          - scenarios 6 $((DAY * 24 + 18))
+          - weeks $((DAY * 100)) $((DAY * 100 + 50))
+          - weeks $((DAY * 100 + 50)) $((DAY * 100 + 100))
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Simulation
+        env:
+          WORKERS: 4
+        # In memory: every simulated engine has a database of its own.
+        run: |
+          mkdir -m 700 /dev/shm/tests
+          export TMPDIR=/dev/shm/tests DAY=$(($(date -u +%s) / 86400))
+          python3 -m simulation.run ${{ matrix.what }}
