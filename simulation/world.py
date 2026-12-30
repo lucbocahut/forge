@@ -514,7 +514,7 @@ class World:
             if i['parts'][0].get('puzzle'):
                 return {'works': 'I do not know'}
             if e['kind'] in ('merged', 'refused', 'missing') or e['kind'] == 'comment' and i['forgets'] == 'until a comment':
-                if i['forgotten'] is True or e['kind'] in ('refused', 'missing') or i['forgets'] == 'for ever':
+                if i['forgets'] and (i['forgotten'] is True or e['kind'] in ('refused', 'missing') or i['forgets'] == 'for ever'):
                     self.remember(out, i)
                 if not any(e['number'] in x['issues'] for x in out['works']):
                     out['nothing'].append(e['number'])

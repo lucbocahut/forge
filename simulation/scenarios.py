@@ -196,7 +196,8 @@ def _(w):
     day(w, 12, 8 * H, 10)
     for k in range(5):
         w.at(9 * H + 50 * k, w.machine_off, w.home, 4)
-    return lambda: say(asked_something=asked(w))
+    killed = lambda: max(sum(b['result'] == 'machine' for b in builds) for builds in w.builds.values())        # a commit whose Mac build was hit again and again is worth a question
+    return lambda: say(asked_something=[q for q in asked(w) if q['kind'] != 'mac'], blamed_the_mac_too_soon=asked(w, 'mac') and killed() < 4)
 
 
 @scenario('A job that can never pass review', 4)
@@ -272,8 +273,9 @@ def _(w):
     w.at(9 * H, lambda: w.issue('atlas', 20, fail=0, rounds=3))
 
     def hang():
-        w.hang_some(9, task='manage')
-        w.at(w.now + 1, hang)
+        if not w.merged:                   # afterwards it is needed: only it can say that nothing is missing
+            w.hang_some(9, task='manage')
+            w.at(w.now + 1, hang)
     w.at(9 * H + 15, hang)
     return lambda: say(stood_still=took(w, 'atlas', 1) > 5 * H, manager_answered=count(w, "event WHERE kind = 'failed' AND session IS NOT NULL"), asked_something=asked(w), not_shipped=len(w.merged) != 1)
 
@@ -353,7 +355,8 @@ def _(w):
     w.flaky = .2
     day(w, 18)
     sent = lambda: count(w, "verdict v JOIN work w ON w.id = v.work WHERE v.name = 'test' AND NOT v.passed AND v.counts")
-    return lambda: say(sent_back_for_nothing=sent() > 5)
+    once = "verdict v WHERE v.name = 'test' AND NOT v.passed AND v.counts AND (SELECT count(*) FROM trial t WHERE t.head = v.head AND t.result = 'failed') < 2"
+    return lambda: say(sent_back_for_nothing=sent() > 5, sent_back_after_one_failure=count(w, once))
 
 
 @scenario('The main version itself is broken')
