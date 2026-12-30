@@ -738,7 +738,7 @@ class Needed(unittest.TestCase):
         self.assertIn('the next to merge waited behind them', play(i, asks=False)[1])
 
 
-class Advice(unittest.TestCase):
+class Unanswered(unittest.TestCase):
     """When nobody answers: what can be undone is done after an hour, twice for one issue. Each time an engine that has just started."""
 
     def setUp(self):
