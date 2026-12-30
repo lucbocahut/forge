@@ -19,6 +19,7 @@ NO_APP = re.compile(r'(\.github|docs|scripts)/.*|.*\.sh|[^/]*\.md|\.gitignore|LI
 UNKNOWN = 900        # nobody said when a model can be used again: try after so long
 FAILED = ('It failed: ', 'An answer could not be used: ', 'It could not go on: ')      # how a line about a failed session begins
 STOP = {'text': 'Stop this project', 'then': 'Nothing starts there until you switch it on.', 'do': 'stop'}
+BY = {'page': 'on the page', 'command': 'with the command'}
 TRY = {'text': 'Try again', 'then': 'It starts once more.', 'do': 'try'}
 DROP = {'text': 'Drop it', 'then': 'The work stops. The issue stays open.', 'do': 'drop'}
 
@@ -93,6 +94,8 @@ class Reports:
         state = json.loads(m['power'] or 'null')
         new = power.follow(None if state and 'on' in state else state, {'at': self.t, **{k: f[k] for k in ('battery', 'charger_w', 'used_w', 'speed', 'theirs')}, 'free_gb': f.get('free_gb')})
         self.db.write('UPDATE machine SET power = ? WHERE id = ?', json.dumps(new), m['id'])
+        if new['level'] != (state or {}).get('level', 'enough'):
+            self.note(f'The power of {first} is {new["level"]} now.', code=f'power {new["level"]}')
         for name in others:
             self.db.write('UPDATE machine SET power = ? WHERE name = ?', json.dumps({'on': first}), name)
         return 'taken'
@@ -104,6 +107,9 @@ class Reports:
 
     def on_waits(self, f):
         """Forge itself still gets something ready for this session. That is not its time: it begins later, and ends as much later."""
+        s = self.db.row('SELECT * FROM session WHERE fence = ? AND ended_at IS NULL AND seen IS NULL', f['fence'])
+        if s and not self.db.write("UPDATE waited SET until = ? WHERE turn = ? AND code = 'made ready'", self.t, f'ready:{s["id"]}').rowcount:
+            self.db.add('waited', turn=f'ready:{s["id"]}', project=s['project'], work=s['work'], code='made ready', since=s['started_at'], until=self.t)
         n = self.db.write('UPDATE session SET deadline = deadline + ? - progress_at, started_at = started_at + ? - progress_at, progress_at = ? WHERE fence = ? AND ended_at IS NULL AND seen IS NULL',
                           self.t, self.t, self.t, f['fence']).rowcount
         return 'taken' if n else 'known'
@@ -131,6 +137,8 @@ class Reports:
         self.db.write('UPDATE model SET version = ?, state = ?, until = ?, sure = ?, used = ?, since = CASE WHEN state = ? THEN since ELSE ? END WHERE name = ?', f['version'], f['state'],
                       self.t + max(60, f['seconds'] if told else UNKNOWN) if f['state'] == 'limit' else None, int(told and f['state'] == 'limit'),
                       f.get('used'), f['state'], self.t, f['name'])
+        if m['state'] != f['state']:
+            self.model_is(f['name'], f['state'])
         return 'taken'
 
     # ---- results
@@ -232,7 +240,8 @@ class Reports:
             return 'known'                 # somebody repairs it already
         if w and w['stage'] == 'inspection':       # the Mac is done with this commit, so it is free for others
             since = db.value("SELECT max(ended_at) FROM effect WHERE work = ? AND kind IN ('publish', 'update', 'again')", w['id'])
-            db.write("INSERT INTO event (project, kind, key, work, data, at, handled_at) VALUES (?, 'mac said', ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING", w['project'], f'mac said:{w["head"]}:{since}', w['id'], json.dumps({'head': w['head'], 'state': result['state']}), self.t, self.t)
+            db.write("INSERT INTO event (project, kind, key, work, data, at, handled_at) VALUES (?, 'mac said', ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING", w['project'], f'mac said:{w["head"]}:{since}', w['id'], json.dumps({'head': w['head'], 'state': result['state'], 'since': since}), self.t, self.t)
+            db.write('UPDATE event SET handled_at = ? WHERE project = ? AND key = ? AND session IS NULL AND handled_at IS NULL', self.t, w['project'], f'machine:silent:{w["id"]}:{since}')      # nobody read yet that it was silent
         if back and w['stage'] == 'workshop' and result['state'] == 'passed':
             self.db.write('''INSERT INTO public VALUES (?, ?, 'passed', '{"mac": ""}', ?) ON CONFLICT DO UPDATE SET state = 'passed', failed = excluded.failed''', w['id'], w['head'], back)
             return 'taken'                 # it is only said to the manager: this commit was sent back for something else
@@ -401,8 +410,9 @@ class Reports:
         said = {n for x in result.get('works', []) for n in x['issues']} | {x['number'] for x in result.get('ask', [])} | set(result.get('nothing', []))
         for e in db.all('''SELECT e.number FROM event e JOIN issue i ON i.project = e.project AND i.number = e.number WHERE e.session = ? AND i.open AND i.trusted''', s['id']):
             need(e['number'] in said, 'it says nothing about one of the issues')
-        for e in db.all("SELECT e.id AS event, w.* FROM event e JOIN work w ON w.id = e.work WHERE e.session = ? AND e.kind = 'machine' AND w.head = json_extract(e.data, '$.head') AND w.merged IS NULL AND w.dropped IS NULL", s['id']):
-            self.build_again(e, f'again:event:{e["event"]}')       # it did not drop the work, so the same commit is built once more
+        for e in db.all("SELECT e.id AS event, e.key, w.* FROM event e JOIN work w ON w.id = e.work WHERE e.session = ? AND e.kind = 'machine' AND w.head = json_extract(e.data, '$.head') AND w.merged IS NULL AND w.dropped IS NULL", s['id']):
+            if not e['key'].startswith('machine:silent:') or not db.value('SELECT 1 FROM event WHERE project = ? AND key = ?', e['project'], f'mac said:{e["head"]}:{e["key"].split(":")[3]}'):
+                self.build_again(e, f'again:event:{e["event"]}')       # it did not drop the work, so the same commit is built once more
         db.write('UPDATE event SET handled_at = ? WHERE session = ? AND handled_at IS NULL', self.t, s['id'])
 
     def pieces(self, p, number):
@@ -631,6 +641,7 @@ class Reports:
             return 'known'
         if self.rule('close'):
             self.db.write("UPDATE project SET state = 'stopped' WHERE id = ?", p['id'])
+            self.turned(False, 'because of signs of a break-in', p['id'])
             self.db.add('effect', key=f'lock:{cause}', project=p['id'], kind='lock', data={}, made_at=self.t)
             for s in self.db.all('SELECT * FROM session WHERE project = ? AND ended_at IS NULL', p['id']):
                 self.end(s, 'paused')
@@ -675,15 +686,28 @@ class Reports:
     def on_switch(self, f):
         """The person turns Forge or one project on or off."""
         if f.get('project'):
-            self.db.write('UPDATE project SET state = ? WHERE name = ?', f['state'], f['project'])
+            p = self.project(f['project'])
+            self.db.write('UPDATE project SET state = ? WHERE id = ?', f['state'], p['id'])
+            if p['state'] != f['state']:
+                self.turned(f['state'] == 'on', BY.get(f.get('by'), 'by hand'), p['id'])
             if f['state'] == 'on':
-                p = self.project(f['project'])
                 last = self.db.row("SELECT kind, id FROM effect WHERE project = ? AND kind IN ('lock', 'unlock') ORDER BY id DESC LIMIT 1", p['id'])
                 if last and last['kind'] == 'lock':
                     self.db.add('effect', key=f'unlock:switch:{last["id"]}', project=p['id'], kind='unlock', data={}, made_at=self.t)
         else:
+            before = self.db.setting('mode', 'stopped')
             self.db.set('mode', f['state'])
+            if before != f['state']:
+                self.turned(f['state'] == 'running', BY.get(f.get('by'), 'by hand'))
         return 'taken'
+
+    def on_began(self, f):
+        """The program started, with this version of Forge."""
+        self.note(f'Forge started with version {f["version"]}.', code='version')
+        return 'taken'
+
+    def model_is(self, name, state):
+        self.note(f'{name.capitalize()} ' + {'ok': 'can work again', 'limit': 'reached its limit', 'signed out': 'is signed out'}[state] + '.', code=f'model {state}')
 
     def on_order(self, f):
         for rank, name in enumerate(f['projects'], 1):

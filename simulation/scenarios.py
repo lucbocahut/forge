@@ -4,6 +4,8 @@ Every scenario must also end with nothing stuck, nothing lost and no broken prom
 """
 import json
 
+from forge.engine.account import account
+
 from .world import DAY, H, PROJECTS, World
 
 ALL = []
@@ -28,7 +30,7 @@ def play(index, seed=0, without=(), **more):
     if not bad:                                # still at rest a while later
         w.run(w.now + 6 * H)
         bad = w.verdict()
-    return w, bad + (test() if test else [])
+    return w, bad + (test() if test else []) + w.accounts()
 
 
 MIX = [('atlas', 30), ('atlas', 12), ('pocket', 45), ('letters', 20), ('atlas', 60), ('pocket', 25)]
@@ -599,6 +601,20 @@ def watch_first(w):
         w.at(w.now + .1, watch_first, w)
 
 
+@scenario('The answers of one project cannot be read, those of another can')
+def _(w):
+    w.also_iphone('atlas')
+    w.unread.add('atlas')
+    w.at(8 * H, lambda: w.issue('atlas', 20, fail=0))
+    for k in range(24):
+        w.at(8 * H + 25 * k, lambda: w.issue('pocket', 10, fail=0, files=()))
+    silent = lambda: w.db.all("SELECT e.at, (SELECT max(ended_at) FROM effect WHERE work = e.work AND kind IN ('publish', 'update', 'again') AND ended_at <= e.at) AS since FROM event e WHERE e.kind = 'machine' ORDER BY e.id")
+    hours = lambda: [(e['at'] - e['since']) / 3600 for e in silent()]
+    w.at(30 * H, w.unread.clear)
+    return lambda: say(never_told=not silent(), told_twice_of_one=len({e['since'] for e in silent()}) != len(silent()), waited_too_long=[h for h in hours() if h > 5.7] or hours()[:1] > [3.5],
+                       place_only_to_find_out=count(w, "session s JOIN project p ON p.id = s.project WHERE s.on_mac AND p.name = 'atlas' AND s.started_at < ?", w.start_at + 30 * H * 60), healthy_stands_still=len(w.merged) < 20, false_alarm=count(w, "event e JOIN project p ON p.id = e.project WHERE e.kind = 'machine' AND p.name = 'pocket'"))
+
+
 @scenario('The Mac fails for a day', 4)
 def _(w):
     w.mac_silent = 1
@@ -1061,6 +1077,28 @@ def _(w):
 
 # ---- the engine itself
 
+@scenario('Where the time of a job went')
+def _(w):
+    """Forge is switched off for a while, the battery gets low, Claude is at its limit and the Mac is busy: each of them is in the account of the jobs, and nothing is left over."""
+    for at, p, size in ((0, 'atlas', 25), (4, 'pocket', 30), (8, 'atlas', 20), (12, 'pocket', 25), (16, 'letters', 25), (20, 'pocket', 30)):
+        w.at(8 * H + at, lambda p=p, size=size: w.issue(p, size))
+    w.at(8 * H + 24, lambda: w.tell(kind='switch', state='stopped', by='command'))
+    w.at(8 * H + 64, lambda: w.tell(kind='switch', state='running', by='page'))
+    w.at(8 * H + 80, w.model_away, 'claude', 60)
+    w.battery(8 * H + 90, [(0, .5), (30, .19), (90, .12), (120, .5), (200, 1), (900, 1)])
+
+    def test():
+        parts = {}
+        for (n,) in w.db.all('SELECT id FROM work'):
+            for what, minutes in account(w.db, n)['parts']:
+                parts[what] = max(parts.get(what, 0), minutes)
+        wanted = dict(off='Forge was switched off', limit='Claude was at its limit', power='little power: one heavy job at a time', mac='the Mac built it, or it was in line there')
+        codes = [r[0] for r in w.db.all('SELECT code FROM history WHERE code IS NOT NULL')]
+        return say(unexplained=parts['nobody knows'] > 1, codes_missing=not {'forge off', 'forge on', 'model limit', 'model ok', 'power little', 'power enough'} <= set(codes),
+                   **{f'no_word_about_{k}': parts.get(v, 0) < 5 for k, v in wanted.items()})
+    return test
+
+
 @scenario('The engine is off for two days', 5)
 def _(w):
     day(w, 12)
@@ -1306,7 +1344,7 @@ def chaos(seed, crash=True, without=(), layout='one mac', workshop=None):
     w.run(7 * DAY)
     w.flaky, w.garbage, w.lost_hooks = min(w.flaky, .05), 0, 0
     bad = w.settle(14)
-    return w, bad, used
+    return w, bad + w.accounts(), used
 
 
 __all__ = ['ALL', 'chaos', 'play']

@@ -5,6 +5,7 @@
 - `schema.sql`: the facts, the views that follow from them (stage of work, place of an agent, room on a machine, inbox), and guards that refuse what may never happen.
 - `reports.py`: `Engine.report(now, fact)` takes in one fact from the world. It may come late, twice or in the wrong order.
 - `engine.py`: `Engine.step(now)` decides, writes the decisions down and returns what should be happening outside. `RULES` lists the recovery rules.
+- `account.py`: where the time of one job went. It only reads.
 - `store.py`: SQLite; each report and each step is one transaction.
 
 Who starts where is the answer of `forge/machines` ([issue 57](https://github.com/lucbocahut/forge/issues/57)). The engine hands it all turns in order: urgent first, then work that has begun, then the rest; within each the person's order of projects, then the oldest. After a day a job counts as begun, so no job waits without limit. The booking is part of the session and counts until its container is proven gone. The table `waiting` says of every turn that cannot start why (`code`, one of `CODES` in `forge/machines/allocate.py` or `day used up`, and in `data` which agent, machine, model or thing it is about), since when, and until when if that is known. An agent that holds something only one can use, such as Xcode, takes other work only when nobody waits for it.
@@ -17,7 +18,9 @@ One session for each machine and lock file installs the packages of the main ver
 
 **The Mac.** A project whose checks have `mac` is also built on a Mac, by GitHub. No container does that, so the command is `look` {fence, work, head, base, since, over}: whoever connects the parts calls `forge.mac.look` with it now and then, and reports `done` with that answer as `result` once its state is not `waiting`. With `over` nobody wants the answer any more: report `gone` when nothing of that commit is building. The session holds the machine's Xcode place for at most 160 minutes. GitHub starts the build itself, so the place only keeps Forge's own agents away.
 
-GitHub builds in the order in which the commits came, and Forge does not know that order. So a commit takes the place only when the Mac has answered about it (the event `mac said`, for exactly this commit and its latest build): the place is taken for a moment, and the iPhone inspector follows while the build still holds its simulator open. If the answer comes while other checks run, it is kept until they end. When the Mac has answered nothing at all for 160 minutes, or is off, the commit takes its turn without an answer, so that somebody hears of it.
+GitHub builds in the order in which the commits came, and Forge does not know that order. So a commit takes the place only when the Mac has answered about it (the event `mac said`, for exactly this commit and its latest build): the place is taken for a moment, and the iPhone inspector follows while the build still holds its simulator open. If the answer comes while other checks run, it is kept until they end. When the Mac is off, the commit takes its turn without an answer.
+
+Each commit has its own time to be answered: 160 minutes from its latest build. After that it counts as passed over when a commit that came later has had its answer for half an hour, or when the Mac said nothing about any commit for twice as long. As long as only earlier ones are answered it still stands in line: also builds of replaced commits run there, and nobody asks about those. Time in which nobody listened does not count: Forge, the project or the Mac was off. When the time is over, the manager hears that this commit has no answer, and when the Mac last said anything about another one. No place on the Mac is taken for that. If the answer comes before the manager read it, the message goes away.
 
 A failure of the machine builds the same commit once more (`again`), then goes to the manager twice, then to the person. It never counts against the work.
 
@@ -83,3 +86,11 @@ python3 -m simulation.timing day.json   # where the time went: working on what, 
 ```
 
 In a recording, `start` is the picture at the first minute and each entry of `events` is one change; `simulation.record.apply` shows what each does to the picture. Besides the changes themselves, `stage` says that work moved because of something else, and `session_queued` / `session_unqueued` say that a turn waits, changes place, or no longer waits.
+
+## Why nothing ran
+
+`waited` keeps for good what a job or a manager waited for: the turn, the work, the reason as a code, what it is about (machine, model or thing), from and until. A new row begins only when the reason changes, and waits under ten seconds are not kept. A job that has no turn has a row too, for example while the Mac builds it or while it is in line to be merged. The table holds no words of an issue or of a person.
+
+A line in `history` has a `code` beside its words when it is about a switch (`forge on`, `project off` ...), a model (`model limit`, `model signed out`, `model ok`), the power (`power little` ...) or the start of the program (`version`).
+
+`account(db, work)` divides the time from the issue to the merge. Each moment counts once, for the first reason that holds, so the parts add up to the whole; what nobody can explain has a line of its own. While the program is off, the engine's clock stands still. That time is added as its own line. `forge time NAME ISSUE` shows it. Every scenario and every random week checks that the parts add up.
