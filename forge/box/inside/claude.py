@@ -5,7 +5,7 @@ import re
 import shutil
 import uuid
 
-PHONE = ['/usr/local/bin/python3', '-I', '/opt/forge/phone.py']       # the policy allows exactly this one
+TOOLS = {'phone': '/opt/forge/phone.py', 'mac': '/opt/forge/workshop.py'}       # the policy allows exactly these
 CONTROL = Path('/opt/forge/claude-control')      # an empty folder of the image, so no settings of a repository are read
 READ, WRITE = 'Bash,Read,Glob,Grep', 'Bash,Read,Edit,Write,Glob,Grep'
 
@@ -24,9 +24,9 @@ def command(job, secret, kept):
         path.write_text(json.dumps(login))
     env = {**job.env, **secret, 'CLAUDE_CODE_SUBPROCESS_ENV_SCRUB': '1', 'DISABLE_AUTOUPDATER': '1', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1',
            'PATH': '/opt/forge/claude-tools:' + job.env['PATH']}
-    phone = {'phone': {'type': 'stdio', 'command': PHONE[0], 'args': PHONE[1:]}} if task.get('phone') else {}
+    more = {name: {'type': 'stdio', 'command': '/usr/local/bin/python3', 'args': ['-I', file]} for name, file in TOOLS.items() if task.get(name)}
     argv = ['claude', '-p', '--output-format', 'stream-json', '--verbose', '--json-schema', json.dumps(task['schema']), '--setting-sources', '',
-            '--strict-mcp-config', '--mcp-config', json.dumps({'mcpServers': phone}), '--tools', tools, '--allowedTools', tools + (',mcp__phone' if phone else ''), '--permission-mode', 'acceptEdits',
+            '--strict-mcp-config', '--mcp-config', json.dumps({'mcpServers': more}), '--tools', tools, '--allowedTools', tools + ''.join(',mcp__' + name for name in more), '--permission-mode', 'acceptEdits',
             '--add-dir', str(job.repository), '--append-system-prompt', task['instructions']]
     argv += ['--resume', kept] if kept else ['--session-id', str(uuid.uuid5(uuid.NAMESPACE_URL, 'forge:' + task['fence']))]
     if task.get('model'):

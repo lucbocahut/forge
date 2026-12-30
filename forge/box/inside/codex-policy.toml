@@ -36,8 +36,10 @@ deny_read = ["/work/credentials.json"]
 ":slash_tmp" = "write"
 [permissions.forge_runner.network]
 enabled = true
-# The iPhone of a session, when it has one. No other server is ever started.
+# The iPhone or the Mac of a session, when it has one. No other server is ever started.
 [mcp_servers.phone.identity]
+command = "/usr/local/bin/python3"
+[mcp_servers.mac.identity]
 command = "/usr/local/bin/python3"
 [features]
 apps = false

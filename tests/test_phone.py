@@ -86,7 +86,7 @@ class Case(unittest.TestCase):
         self.want, self.late = {HEAD}, 0
         self.enterContext(patch('forge.mac.phones.HOLD', 1))
         self.phones = Phones(self.root / 'p', Papers(), lambda p: (REPO, p['head'], (p['run'], 1)) if p['head'] in self.want else None, clock=lambda: time.monotonic() + self.late)
-        self.mac = Mac(self.phones, 0)
+        self.mac = Mac([self.phones], 0)
         self.port = self.mac.server_address[1]
         threading.Thread(target=self.mac.serve_forever, kwargs={'poll_interval': .02}, daemon=True).start()
         self.addCleanup(lambda: (self.phones.shut(), self.mac.shutdown(), self.mac.server_close()))

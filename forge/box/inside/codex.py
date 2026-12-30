@@ -11,10 +11,16 @@ PHONE = '''
 
 The tools of `phone` are in `exec`: `tools.mcp__phone__look({})`, `tap({x, y})`, `hold({x, y})`, `swipe({x, y, tox, toy})`, `type({text})`, `erase({})`, `back({})`, `restart({})`, `dark({})`, `large_text({on})`, all with the same beginning `mcp__phone__`. You see the picture only when you pass it on:
 const r = await tools.mcp__phone__look({}); for (const c of r.content) c.type === "image" ? image(c) : text(c.text)'''
+MAC = '''
+
+The tools of `mac` are in `exec`: `tools.mcp__mac__build({})`, `tools.mcp__mac__test({only: ["AppTests/LoginTests"]})` and `tools.mcp__mac__wait({})`. You see the answer only when you pass it on:
+const r = await tools.mcp__mac__build({}); for (const c of r.content) text(c.text)'''
+TOOLS = {'phone': (PHONE, '/opt/forge/phone.py'), 'mac': (MAC, '/opt/forge/workshop.py')}       # the policy allows exactly these
 
 
 def command(job, secret, kept):
     task, client = job.task, job.home / '.codex'
+    more = {name: x for name, x in TOOLS.items() if task.get(name)}
     client.mkdir(mode=0o700, exist_ok=True)
     login = secret.pop('login', None)
     if login is not None:
@@ -22,11 +28,11 @@ def command(job, secret, kept):
         (client / 'auth.json').write_text(json.dumps(login))
     tools = {**{k: v for k, v in job.env.items() if k in PUBLIC or k.startswith('GIT_') or k in task.get('environment', {})},
              'PATH': job.env['PATH'], 'HOME': '/tmp'}
-    config = ['developer_instructions = ' + json.dumps(task['instructions'] + (PHONE if task.get('phone') else ''), ensure_ascii=False), 'default_permissions = "forge_runner"',
+    config = ['developer_instructions = ' + json.dumps(task['instructions'] + ''.join(text for text, _ in more.values()), ensure_ascii=False), 'default_permissions = "forge_runner"',
               'approval_policy = "never"', 'web_search = "disabled"', 'cli_auth_credentials_store = "file"',
               '[shell_environment_policy]', 'inherit = "none"', '[shell_environment_policy.set]', *(f'{k} = {json.dumps(v)}' for k, v in tools.items())]
-    if task.get('phone'):                                  # the policy allows exactly this one. It has to wait for the slowest action
-        config += ['[mcp_servers.phone]', 'command = "/usr/local/bin/python3"', 'args = ["-I", "/opt/forge/phone.py"]', 'required = true', 'tool_timeout_sec = 120', 'default_tools_approval_mode = "approve"']
+    for name, (_, file) in more.items():                   # it has to wait for the slowest action
+        config += [f'[mcp_servers.{name}]', 'command = "/usr/local/bin/python3"', f'args = ["-I", "{file}"]', 'required = true', 'tool_timeout_sec = 120', 'default_tools_approval_mode = "approve"']
     (client / 'config.toml').write_text('\n'.join(config) + '\n')
     (job.home / 'schema.json').write_text(json.dumps(task['schema']))
     argv = ['codex', '-a', 'never', 'exec', *(['resume'] if kept else ['--cd', str(job.repository)]), '--json', '--output-last-message', str(job.home / 'answer.json'),
