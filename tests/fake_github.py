@@ -47,6 +47,7 @@ class GitHub:
         self.id, self.number, self.away, self.last = 77, 0, False, {}
         self.fault = lambda method, path: None
         self.lock = threading.RLock()
+        self.protected, self.marks = False, True      # marks: it sees at once that a pull request came into the main branch
         if not like:
             self.commit('main', {'readme.md': 'hello\n'}, 'first')
         outer = self
@@ -156,6 +157,8 @@ class GitHub:
                 return self.answer(h, 401, dict(message='Bad credentials'))
             if fault == 'before':
                 return self.answer(h, 502, None)
+            if fault == 'refused':
+                return self.answer(h, 403, dict(message='Resource not accessible by integration'))
             if fault == 'limit':
                 return self.answer(h, 403, dict(message='API rate limit exceeded'), {'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '1000000300', 'Date': 'Sun, 09 Sep 2001 01:46:40 GMT'})
             if fault == 'second limit':
@@ -216,6 +219,7 @@ class GitHub:
     def routes(self):
         return [('GET', '', lambda q: dict(id=self.id, default_branch='main', node_id='R_1')),
                 ('GET', '/git/ref/heads/(.+)', self.get_ref), ('GET', r'/git/commits/(\w+)', self.get_commit),
+                ('GET', '/branches/main', lambda q: dict(name='main', protected=self.protected)), ('GET', r'/compare/(\w+)\.\.\.(\w+)', self.compare),
                 ('POST', '/git/blobs', self.post_blob), ('POST', '/git/trees', self.post_tree), ('POST', '/git/commits', self.post_commit),
                 ('GET', '/issues', self.get_issues), ('POST', '/issues', self.post_issue), ('PATCH', r'/issues/(\d+)', self.patch_issue),
                 ('GET', '/issues/comments', self.get_comments), ('GET', r'/issues/(\d+)/comments', self.get_comments), ('POST', r'/issues/(\d+)/comments', self.post_comment),
@@ -224,6 +228,17 @@ class GitHub:
                 ('GET', r'/commits/(\w+)/check-runs', lambda q, c: dict(check_runs=self.runs.get(c, []))), ('GET', r'/commits/(\w+)/status', lambda q, c: dict(statuses=[]))]
 
     # ---- commits
+
+    def compare(self, q, old, new):
+        ahead, behind = (int(git(self.repo, 'rev-list', '--count', f'{a}..{b}')) for a, b in ((old, new), (new, old)))
+        return dict(status='diverged' if ahead and behind else 'ahead' if ahead else 'behind' if behind else 'identical')
+
+    def mark(self):
+        """A pull request whose commit is in the main branch is merged, however it came there."""
+        for number, p in self.pulls.items():
+            head = self.ref(p['branch'])
+            if p['state'] == 'open' and head and not git(self.repo, 'rev-list', '--max-count=1', head, '^main'):
+                p.update(merged=True, head=head, state='closed', commit=self.ref('main'), by=ME)
 
     def get_ref(self, q, name):
         there = self.ref(name)
@@ -318,7 +333,7 @@ class GitHub:
             git(self.repo, 'merge-tree', '--write-tree', 'main', head)
         except subprocess.CalledProcessError:
             fits = False
-        return dict(number=number, state=p['state'], merged=p['merged'], merge_commit_sha=p['commit'], mergeable=None if p['merged'] else fits,
+        return dict(number=number, title=self.issues[number]['title'], state=p['state'], merged=p['merged'], merge_commit_sha=p['commit'], mergeable=None if p['merged'] else fits,
                     mergeable_state='blocked' if any(r['status'] != 'completed' for r in self.runs.get(head, [])) else 'clean', head=dict(sha=head, ref=p['branch'], repo=dict(full_name=p.get('from', NAME))), base=dict(ref='main'),
                     changed_files=len(git(self.repo, 'diff', '--name-only', f'main...{head}').split()))
 
@@ -354,7 +369,12 @@ class GitHub:
                     if there:
                         git(self.repo, 'merge-base', '--is-ancestor', there, u['afterOid'])
                     git(self.repo, 'update-ref', u['name'], u['afterOid'])
-                self.log.append(('delete' if u['afterOid'] == NOTHING else 'push', name))
+                if name == 'main':
+                    assert not self.protected
+                    self.log.append(('merged', next(n for n, p in self.pulls.items() if self.ref(p['branch']) == git(self.repo, 'rev-parse', 'main^2'))))
+                    self.marks and self.mark()
+                else:
+                    self.log.append(('delete' if u['afterOid'] == NOTHING else 'push', name))
             return dict(data=dict(updateRefs=dict(clientMutationId=None)))
         if 'IssueComment' in query:
             c = self.comments[int(v['id'])]

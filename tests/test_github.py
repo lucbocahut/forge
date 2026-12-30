@@ -364,6 +364,85 @@ class WritingTest(Case):
         self.assertTrue(self.merge(first['head'], n=3)['ok'])
         self.assertEqual(sum(x[0] == 'merged' for x in self.hub.log), 1)
 
+    def test_somebody_is_faster_than_the_merge(self):
+        """The main branch moves after Forge looked for the last time. What was never tested together does not land."""
+        first, theirs, tip = self.publish(), [], self.hub.ref('main')
+
+        def fault(method, path):
+            if path == '/graphql' and not theirs:
+                theirs.append(self.hub.commit('main', {'other.txt': 'x'}))
+        self.hub.fault = fault
+        refused = self.merge(first['head'], tip=tip)
+        self.assertEqual((refused['ok'], refused['tip'], refused['why']), (False, theirs[0], 'The main branch moved.'))
+        self.assertEqual(self.hub.ref('main'), theirs[0])
+        self.assertFalse(self.hub.pulls[first['pull']]['merged'])
+        done = self.merge(first['head'], n=1)
+        self.assertEqual((done['ok'], done['on'], done['tip']), (True, theirs[0], self.hub.ref('main')))
+        self.assertEqual(git(self.hub.repo, 'rev-parse', 'main^@').split(), [theirs[0], first['head']])
+        self.assertEqual(git(self.hub.repo, 'ls-tree', '--name-only', 'main').split(), ['new.txt', 'other.txt', 'readme.md'])
+
+    def test_a_lost_answer_and_somebody_who_goes_on_at_once(self):
+        first, tip = self.publish(), self.hub.ref('main')
+
+        def fault(method, path):
+            if path == '/graphql':
+                self.hub.fault = lambda method, path: self.hub.commit('main', {'other.txt': 'x'}) and setattr(self.hub, 'fault', lambda *a: None)
+                return 'cut'
+        self.hub.fault = fault
+        done = self.merge(first['head'], tip=tip)
+        self.assertEqual((done['ok'], done['on']), (True, tip))
+        self.assertEqual(git(self.hub.repo, 'rev-parse', 'main^'), done['tip'])
+        self.assertEqual([x[0] for x in self.hub.log].count('merged'), 1)
+        self.assertEqual([f['tip'] for f in self.read('tip')], [self.hub.ref('main')])
+
+    def test_a_main_branch_that_github_does_not_move(self):
+        """Then GitHub merges, as it does where the branch is protected. Whatever it refuses, Forge does not stand still."""
+        graph, n = self.hub.graph, 0
+        for kind, most in (('FORBIDDEN', 30), ('UNPROCESSABLE', 200)):
+            for work in (1, 2):
+                n += 1
+                first, before, at = self.publish(name=f'f{n}', work=n), self.hub.ref('main'), self.now
+                self.hub.graph = lambda query, v: dict(data=None, errors=[dict(type=kind, message='A rule says no')]) if 'updateRefs' in query and v['input']['refUpdates'][0]['name'] == 'refs/heads/main' else graph(query, v)
+                with self.assertLogs('forge', 'WARNING') as said:
+                    done = self.merge(first['head'], work=n)
+                self.assertEqual((done['ok'], done['on'], len(said.output)), (True, before, 1))
+                self.assertIn('A rule says no', said.output[0])
+                self.assertLess(self.now - at, most)
+                self.assertEqual(git(self.hub.repo, 'rev-parse', 'main^@').split(), [before, first['head']])
+
+    def test_a_merge_commit_that_github_does_not_take(self):
+        """As for a login that may not write workflows."""
+        first, before = self.publish(), self.hub.ref('main')
+        self.hub.fault = lambda method, path: 'refused' if method == 'POST' and path.endswith('/git/commits') else None
+        with self.assertLogs('forge', 'WARNING'):
+            done = self.merge(first['head'])
+        self.assertEqual((done['ok'], done['on']), (True, before))
+
+    def test_the_branch_stays_until_github_shows_the_merge(self):
+        self.hub.marks = False
+        first = self.publish()
+        self.p.want(self.now, dict(do='merge', key='m', work=1, head=first['head'], tip=self.hub.ref('main')))
+        for _ in range(3):
+            self.now = max(self.now + 1, self.p.step(self.now))
+        self.assertTrue(self.hear('effect')[0]['ok'])
+        self.assertEqual((self.read('pull'), self.hub.ref('forge/work-1')), ([], first['head']))
+        self.hub.mark()
+        self.finish()
+        self.assertIsNone(self.hub.ref('forge/work-1'))
+
+    def test_a_protected_main_branch_is_merged_by_github(self):
+        self.hub.protected, first = True, self.publish()
+        theirs = []
+
+        def fault(method, path):
+            if method == 'PUT' and not theirs:
+                theirs.append(self.hub.commit('main', {'other.txt': 'x'}))
+        self.hub.fault = fault
+        tip = self.hub.ref('main')
+        done = self.merge(first['head'], tip=tip)
+        self.assertEqual((done['ok'], done['on']), (True, theirs[0]))        # it says so, and the engine tests that version
+        self.assertNotEqual(done['on'], tip)
+
     def test_a_merge_that_does_not_fit(self):
         first = self.publish(files={'readme.md': 'mine'})
         self.hub.commit('main', {'readme.md': 'theirs'})

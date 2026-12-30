@@ -3,17 +3,20 @@
 A job may stop after any line here and is started again from the top, so every step first asks whether it already happened.
 """
 import base64
+from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
 import json
+import logging
 import re
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from .reading import SURE, odd_words, parse, stamp
 from .source import Bad, carries
 from .wire import No
 
 NOTHING = '0' * 40
+LOG = logging.getLogger('forge')
 UNSURE = 120          # seconds after a lost answer until "it is not there" may be believed
 CHECKS = 3600         # how long a merge waits for public checks that still run
 WORKSHOP = 'forge/workshop'
@@ -159,8 +162,13 @@ class Writing:
         s, b = self.store, self.store.row('SELECT * FROM branch WHERE work = ?', d['work'])
         if not b or not b['pull']:
             raise Bad('This work has no pull request.')
+        main = self.ref(self.main)
+        if plan.get('moving') and (main == plan['commit'] or main != d['tip'] and self.holds(main, plan['commit'])):
+            return self.merged(now, job, d, b, None, plan['commit'])
         pull = self.api('GET', f'/pulls/{b["pull"]}')
         if pull['merged']:
+            if plan.get('moving') and main == d['tip']:
+                raise Later(5)                                       # one of the two answers is old
             return self.merged(now, job, d, b, pull)
         unsure = job['sent_at'] is not None and now - job['sent_at'] < UNSURE
         if unsure and plan.get('lost'):
@@ -183,6 +191,13 @@ class Writing:
             raise Bad('GitHub says it does not fit with the main branch.')
         if pull.get('mergeable_state') == 'blocked' and self.checks(d['head'])[0] in (None, 'running'):
             self.wait_for(now, job, plan, 'checks', CHECKS, 30, 'GitHub does not allow it yet, also after an hour.')
+        if 'by_github' not in plan and not self.api('GET', f'/branches/{quote(self.main)}')['protected']:
+            why = self.move_main(now, job, d, plan, b, pull)
+            if not why:
+                return
+            LOG.warning('%s: pull request %s is merged by GitHub, which does not check the main version: %s', self.name, b['pull'], why)
+            plan = self.keep(job, plan, by_github=why)
+        # GitHub merges, and knows the head, not the main version: a rule there can ask for that.
         self.keep(job, plan, sent=now, lost=True)
         try:
             self.api('PUT', f'/pulls/{b["pull"]}/merge', dict(sha=d['head'], merge_method='merge'))
@@ -196,6 +211,26 @@ class Writing:
             return self.merged(now, job, d, b, pull)
         raise Later(0)                                               # a kind answer is no proof: look
 
+    def move_main(self, now, job, d, plan, b, pull):
+        """Make the merge first, of exactly the two versions that were tested together. Then move the main branch to it, which GitHub does only if it still ends at `tip`.
+        It then sees by itself that the pull request is merged. -> None, or why GitHub does not let Forge do it. Then nothing was changed."""
+        try:
+            if 'commit' not in plan:
+                self.source.need(self.main, d['head'], d['tip'])
+                result = replace(self.source.join(d['head'], d['tip'], self.hidden()), parents=(d['tip'], d['head']))
+                plan = self.keep(job, plan, commit=self.commit(d['tip'], result, f'Merge pull request #{b["pull"]} from {b["name"]}\n\n{self.say(pull["title"], 200)}'))
+            plan = self.keep(job, plan, sent=now, moving=True)
+            self.move(self.main, d['tip'], plan['commit'])
+        except No as no:
+            if no.status != 403 and not self.persists(now, job, plan, 'refused', UNSURE):
+                raise Later(15) from None
+            return f'{no.status} {plain(no.words, 200)}'
+        self.merged(now, job, d, b, None, plan['commit'])
+
+    def holds(self, commit, older):
+        """Whether `older` is in the history of `commit`, says GitHub"""
+        return self.api('GET', f'/compare/{older}...{commit}')['status'] in ('ahead', 'identical')
+
     def persists(self, now, job, plan, what, seconds):
         """Whether something was already so this long ago -> True, or None for not yet"""
         if what not in plan:
@@ -207,14 +242,16 @@ class Writing:
             raise Bad(why)
         raise Later(pause)
 
-    def merged(self, now, job, d, b, pull):
-        s = self.store
-        if pull['head']['sha'] != d['head']:
+    def merged(self, now, job, d, b, pull, commit=None):
+        """`commit`: the merge Forge made itself, on `tip`. Without it GitHub or a person merged, and it says onto what."""
+        s, on = self.store, d['tip']
+        if not commit and pull['head']['sha'] != d['head']:
             with s.together():
                 s.write("UPDATE branch SET state = 'merged' WHERE work = ?", b['work'])
             raise Bad('Someone merged another commit of this work.')
-        commit = pull['merge_commit_sha']
-        on = self.api('GET', f'/git/commits/{commit}')['parents'][0]['sha']
+        if not commit:
+            commit = pull['merge_commit_sha']
+            on = self.api('GET', f'/git/commits/{commit}')['parents'][0]['sha']
         with s.together():
             s.write("UPDATE branch SET state = 'merged' WHERE work = ?", b['work'])
             if s.get('tip') != commit and s.get('tip') == d['tip']:
@@ -265,6 +302,8 @@ class Writing:
         there = self.ref(b['name'])
         if there is not None:
             pull = self.api('GET', f'/pulls/{b["pull"]}')
+            if there == b['head'] and b['state'] == 'merged' and pull['state'] == 'open':
+                self.wait_for(now, job, plan, 'marked', 3600, 60, 'GitHub does not show the pull request as merged, so its branch stays.')
             if there != b['head'] or not pull['merged'] or pull['head']['sha'] != there or b['name'] != f'forge/work-{b["work"]}':
                 raise Bad('The branch holds something that is not merged, so it stays.')
             self.move(b['name'], there, None)
