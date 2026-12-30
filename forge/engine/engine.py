@@ -19,6 +19,9 @@ RELEASE_TIME = 7200
 CLEAN, FULL = .85, allocate.FULL
 MINUTES = {'manage': 15, 'scan': 20, 'check': 60, 'ready': 30, 'mac': 160}       # mac: an hour of waiting and 100 minutes of building
 PATIENCE = 3600      # so long a failure waits for the manager, then the job goes on by itself
+PLACE = 1800         # so long a builder waits behind Mac checks, then it has the Mac for the next TURN seconds
+TURN = 1200
+LONG = 2 * 3600      # a builder waits so long for the Mac: the manager hears of it
 LINE = 6 * 3600      # so long the others wait for the one that was brought up to date
 
 RULES = {
@@ -49,6 +52,9 @@ RULES = {
     'cannot': 'an inspector that cannot do its check is not asked again and again: the manager hears why',
     'line': 'the main branch moved: only the next to merge is brought up to date and built again',
     'scarce': 'an agent that holds what only one can use takes other work only when nobody waits for it',
+    'way': 'a check goes before a builder that wants to try something on the Mac',
+    'turn': 'after half an hour behind checks that builder has the Mac for twenty minutes',
+    'place': 'a builder that waits long or often for the Mac is a matter for the manager',
     'ready': 'installed packages are made once for each lock file of the main branch',
     'leftover': 'the pull request of dropped work is closed, unless somebody else added to it',
     'close': 'signs of a break-in: close and stop first, then call the person',
@@ -69,6 +75,7 @@ SMALLER = {'text': 'Make it smaller', 'then': 'The manager cuts it into smaller 
 class Engine(Reports):
     def __init__(self, store, without=()):
         self.db, self.without, self.read, self.seen = store, frozenset(without), None, None
+        self.shops = [r[0] for r in store.all("SELECT a.id FROM agent a, json_each(a.needs) n WHERE a.active AND n.value = 'workshop'")]       # builders that try things on the Mac
         self.t = store.setting('time', 0.0)
 
     def rule(self, name):
@@ -107,6 +114,7 @@ class Engine(Reports):
                 self.releases()
                 self.merges()
                 self.updates()
+                self.share()
                 self.outside()
                 self.start()
         return self.commands()
@@ -203,6 +211,60 @@ class Engine(Reports):
         last = self.db.value("SELECT ending FROM session WHERE project = ? AND work IS ? AND task = 'check' AND about = 'test' ORDER BY id DESC LIMIT 1", p['id'], w and w['id'])
         return last == 'away' and self.held()
 
+    # ---- a builder's workshop on the Mac. Only the workshop ends when others need the place, not the builder's session
+
+    def workshop(self, project, what):
+        """May a builder of this project have a workshop on the Mac now? `what`: 'new' or 'open', one that is there already. None: yes. Otherwise why not, in a sentence.
+        It changes nothing, so any thread may ask with a store of its own."""
+        db, t = self.db, self.db.setting('time', 0)
+        m = db.row('''SELECT m.* FROM project p JOIN allowed l ON l.project = p.id JOIN agent a ON a.id = l.agent JOIN machine m ON m.id = a.machine WHERE p.name = ? AND p.state = 'on' AND a.role = 'mac' AND a.active''', project)
+        if not m or db.setting('mode', 'stopped') != 'running':
+            return 'Forge does not build this project on the Mac now.'
+        if not m['up']:
+            return 'The Mac cannot be reached.'
+        has = power.view(json.loads(m['power'] or 'null'), t) or {'level': 'enough', 'theirs_until': None}
+        if has['level'] == 'empty' or what == 'new' and has['level'] == 'very little':
+            return 'The battery of the Mac is low.'
+        if what == 'new' and has['theirs_until'] is not None and t < has['theirs_until']:
+            return 'Somebody else builds an app on the Mac.'
+        if self.rule('way') and json.loads(db.setting('mac', '{}')).get('until', 0) <= t and self.mac_checks(t):
+            return 'The Mac is needed for a check.'
+        return None
+
+    def mac_checks(self, t):
+        """Whether the Mac still owes an answer about a commit in inspection. One that was sent back is no reason to wait, and a build that nobody hears of is not waited for longer than it may last."""
+        return bool(self.db.value("""SELECT 1 FROM session WHERE task = 'check' AND about = 'simulator' AND ended_at IS NULL UNION ALL
+            SELECT 1 FROM (SELECT w.id, w.head, (SELECT max(ended_at) FROM effect WHERE work = w.id AND kind IN ('publish', 'update', 'again')) AS since FROM work w JOIN project p ON p.id = w.project JOIN stage g ON g.work = w.id
+                WHERE w.merged IS NULL AND w.dropped IS NULL AND p.state = 'on' AND g.stage = 'inspection' AND w.id NOT IN (SELECT work FROM held)
+                AND EXISTS (SELECT 1 FROM json_each(w.checks) WHERE value = 'mac') AND NOT EXISTS (SELECT 1 FROM verdict v WHERE v.work = w.id AND v.head = w.head AND v.name = 'mac')) x
+            WHERE x.since > ?1 AND NOT EXISTS (SELECT 1 FROM session WHERE work = x.id AND head = x.head AND on_mac AND ended_at >= x.since)
+                AND NOT EXISTS (SELECT 1 FROM event WHERE work = x.id AND kind = 'mac said' AND json_extract(data, '$.head') = x.head AND at >= x.since) LIMIT 1""", t - MINUTES['mac'] * 60))
+
+    def waits(self, w):
+        """The builder's session that ended only because the Mac was not free, when nobody went on since."""
+        return self.shops and self.db.row("""SELECT s.*, e.at AS waits_since FROM session s JOIN event e ON e.project = s.project AND e.key = 'waits:' || s.id WHERE s.id = (SELECT max(id) FROM session WHERE work = ?)""", w['id'])
+
+    def share(self):
+        """Many checks in a row must not keep a builder from the Mac for ever. Written down only when something changes: `behind` since when it is behind checks, `free` since when not, `waited` before that, `until` its turn."""
+        old = json.loads(self.db.setting('mac', '{}'))
+        wants = any(self.db.value('SELECT 1 FROM session WHERE agent = ? AND ended_at IS NULL', a) for a in self.shops) or self.shops and self.db.value("""SELECT 1 FROM work w JOIN event e
+            ON e.project = w.project AND e.key = 'waits:' || (SELECT max(id) FROM session WHERE work = w.id) WHERE w.merged IS NULL AND w.dropped IS NULL LIMIT 1""")
+        new = dict(old) if wants and self.rule('turn') else {}
+        if new.get('until', self.t + 1) <= self.t:
+            new = {}                       # its turn is over
+        if wants and 'until' not in new and self.rule('turn'):
+            if self.mac_checks(self.t):
+                new.pop('free', None)
+                new.setdefault('behind', self.t)
+                if new.get('waited', 0) + self.t - new['behind'] >= PLACE:
+                    new = {'until': self.t + TURN}
+            elif 'behind' in new:
+                new = {'waited': new.get('waited', 0) + self.t - new['behind'], 'free': self.t}
+            elif 'free' in new and self.t - new['free'] >= TURN:
+                new = {}
+        if new != old:
+            self.db.set('mac', json.dumps(new))
+
     def open_session(self, work):
         return self.db.row('SELECT * FROM session WHERE work = ? AND ended_at IS NULL', work)
 
@@ -287,7 +349,7 @@ class Engine(Reports):
     def failures(self, w):
         """Everything that stopped this job since its last fresh start, the oldest first. `builder`: it says something about the last builder, and not only about a machine or the main branch."""
         db, found, heads = self.db, [], {}
-        since = db.all('SELECT id, task, about, ending, on_mac FROM session WHERE work = ? AND id > ?', w['id'], w['fresh_from'])
+        since = db.all('SELECT id, task, about, ending, on_mac FROM session WHERE work = ? AND id > ? ORDER BY id', w['id'], w['fresh_from'])
         if not since:
             return []                      # nothing tried yet, so nothing failed
         for s in since:
@@ -297,6 +359,11 @@ class Engine(Reports):
             if s['ending'] == 'failed':
                 cause = db.value("SELECT json_extract(data, '$.cause') FROM event WHERE project = ? AND key = ?", w['project'], f'failed:{w["id"]}:s{s["id"]}') or cause
             found.append({'at': s['id'], 'id': f's{s["id"]}', 'cause': cause, 'check': s['about'], 'builder': s['task'] == 'build' and cause != 'lacks something'})
+        waits = db.all("SELECT s.id, e.at FROM session s JOIN event e ON e.project = s.project AND e.key = 'waits:' || s.id WHERE s.work = ? AND s.id > ? ORDER BY s.id", w['id'], w['fresh_from']) if self.shops and self.rule('place') else ()
+        for n, s in enumerate(waits, 1):
+            f = {'at': s['id'], 'id': f'm{s["id"]}', 'cause': 'machine', 'check': '', 'builder': False, 'why': f'The builder waited for the Mac {n} times.' if n > 1 else 'The builder waits for the Mac for a long time.'}
+            if n % TRIES == 0 or s['id'] == since[-1]['id'] and self.t - s['at'] >= LONG or self.event_of(w, f):
+                found.append(f)
         back = [dict(v) for v in db.all("SELECT head, name, counts, session AS at FROM verdict WHERE work = ? AND NOT passed", w['id']) if v['at'] > w['fresh_from']]
         back += [{'head': v['head'], 'name': 'mac' if v['failed'].startswith('{') else 'test', 'counts': 1, 'at': v['after']} for v in db.all("SELECT * FROM public WHERE work = ? AND state = 'failed'", w['id']) if v['after'] > w['fresh_from']]
         for v in sorted(back, key=lambda v: v['at']):
@@ -322,6 +389,8 @@ class Engine(Reports):
         """The manager hears of one failure. What it must know besides is computed when its session starts."""
         if f['check']:
             more = {'check': f['check'], 'may_be_left_out': f['cause'] == 'check not done' and self.rule('cannot') and self.may_go(w, f['check']), **more}
+        if 'why' in f:
+            more = {'why': f['why'], **more}
         self.wake(w['project'], 'failed', f'failed:{w["id"]}:{f["id"]}', work=w['id'], data={'cause': f['cause'], **more})
 
     def too_often(self, w):
@@ -731,7 +800,7 @@ class Engine(Reports):
 
     def turns(self):
         """Every job that could start now, the most important first: (order, task, project, work, about, head, agents, goes on)."""
-        db, out = self.db, []
+        db, out, self.kept = self.db, [], {}
         for p in self.projects():
             asked = {r[0] for r in db.all("SELECT cause FROM question WHERE project = ? AND kind = 'helpless' AND ended_at IS NULL", p['id'])}
             waiting = db.row('''SELECT min(at) AS first, max(at) AS last, count(CASE WHEN at > ? - 60 THEN 1 END) AS n, max(kind = 'failed' AND json_extract(data, '$.cause') IS NOT 'machine') AS urgent FROM event WHERE project = ? AND handled_at IS NULL AND tries < ?''',
@@ -753,6 +822,13 @@ class Engine(Reports):
                 order = (0 if w['urgent'] and self.rule('first') else 1 if begun else 2, p['rank'] - up, w['rank'], since, w['id'])
                 if w['stage'] != 'inspection':
                     agents, goes_on = self.builders(w)
+                    if (last := self.waits(w)) and not (w['wish'] not in (None, last['agent']) and self.decided(w, self.failures(w))):      # the same agent goes on with its files, once the Mac is free
+                        self.kept[w['id']] = why = self.workshop(p['name'], 'new')
+                        first = db.value('''SELECT min(e.at) FROM event e WHERE e.work = ?1 AND e.kind = 'waits' AND e.at > coalesce((SELECT max(ended_at) FROM session WHERE work = ?1 AND task = 'build' AND ending = 'done'), -1)''', w['id'])
+                        order = (*order[:3], first, w['id'])          # who waits longest goes first, however often it tried
+                        same = [a for a in agents if a['id'] == last['agent']] or agents
+                        out.append((order, 'build', p, w, '', last['head'], [] if why else same, True))
+                        continue
                     out.append((order, 'build', p, w, '', w['head'] if self.from_last(w, goes_on) else None, agents, goes_on))
                     continue
                 failed = {r['agent'] for r in self.check_failures(w)}
@@ -844,6 +920,8 @@ class Engine(Reports):
                     continue
             if got['answer'] == 'grant' or not r['options']:
                 why, about_what, until = ('day used up' if t[6] else 'nobody'), '{}', None
+                if w and self.kept.get(w['id']):
+                    why, about_what = 'in use', json.dumps({'thing': 'workshop'})
             no_room = old['no_room_since'] if old and old['no_room_since'] is not None else self.t if got.get('no_room') else None      # until it starts: a busy agent in between changes nothing
             if not old:
                 db.add('waiting', turn=r['id'], project=p['id'], work=w and w['id'], task=task, about=about, since=self.t, no_room_since=no_room, code=why, data=about_what, until=until)
@@ -862,6 +940,7 @@ class Engine(Reports):
     def look(self):
         db = self.db
         self.agents = [{**dict(a), 'can': set(json.loads(a['can'])), 'needs': json.loads(a['needs'])} for a in db.all('SELECT a.*, o.state, o.until FROM agent a LEFT JOIN model o ON o.name = a.model WHERE a.active ORDER BY a.id')]
+        self.shops = [a['id'] for a in self.agents if 'workshop' in a['needs']]
         self.may = {tuple(r) for r in db.all('SELECT project, agent FROM allowed')}
         self.machines = {m['id']: m for m in db.all('SELECT * FROM machine')}
         self.facts = [{'name': m['name'], 'size_mb': m['size_mb'], 'fixed_mb': m['fixed_mb'], 'inside': self.machines[m['inside']]['name'] if m['inside'] else None, 'up': bool(m['up']),
@@ -879,7 +958,9 @@ class Engine(Reports):
         db = self.db
         last = db.row("SELECT id FROM session WHERE work = ? AND task = 'build' AND agent IN (SELECT id FROM agent WHERE model IS ?) ORDER BY id DESC LIMIT 1", w['id'], a['model']) if goes_on else None
         limit = MINUTES['mac'] if task == 'check' and about == 'mac' else MINUTES.get(task) or w['minutes_limit']
-        s = db.add('session', agent=a['id'], machine=machine, memory_mb=a['memory_mb'], model=a['model'], project=p['id'], work=w and w['id'], task=task, about=about, head=head, tip=p['tip'], continues=last and last['id'],
+        before = task == 'build' and goes_on and self.waits(w)
+        tip = before['tip'] if before and before['agent'] == a['id'] else p['tip']         # its kept files fit the version it began with
+        s = db.add('session', agent=a['id'], machine=machine, memory_mb=a['memory_mb'], model=a['model'], project=p['id'], work=w and w['id'], task=task, about=about, head=head, tip=tip, continues=last and last['id'],
                    reason='repair' if w and w['repairs'] else task, fence=f'pending:{a["id"]}', started_at=self.t, progress_at=self.t, deadline=self.t + limit * 60)
         db.write('UPDATE session SET fence = ? WHERE id = ?', f's{s}', s)
         if task == 'manage':
