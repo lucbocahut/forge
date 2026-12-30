@@ -133,6 +133,30 @@ class Case(unittest.TestCase):
         return got.status, json.loads(body) if body else None
 
 
+class Stop(Case):
+    """Forge stops while its runner still looks after the builders. They go on, and so does what they hold."""
+
+    def test_the_runner_looks_once_more_after_the_doors_are_shut(self):
+        self.shops.shut()
+        self.assertEqual(self.shops.take('s1', REPO, 7), self.folder)
+        self.assertTrue(self.shops.take('s2', REPO, 8).is_dir())            # a builder that starts in this moment
+        self.shops.leave({'s1', 's2'})
+        self.assertTrue(self.folder.is_dir())
+
+    def test_the_doors_are_shut_between_two_steps_of_the_runner(self):
+        before = self.folder.stat().st_ino
+        self.shops.take('s1', REPO, 7)
+        self.shops.shut()
+        self.shops.leave({'s1'})
+        self.assertTrue(self.folder.is_dir(), 'the builder lost its place on the Mac')
+        after = Workshops(self.root / 'd', self.root / 'record', Papers(), lambda says: None)
+        self.addCleanup(after.shut)
+        self.folder = after.take('s1', REPO, 7)
+        after.leave({'s1'})
+        self.assertEqual(self.folder.stat().st_ino, before)
+        self.assertEqual(self.door('/act', '{"act": "wait"}')[0], 200)      # Forge is there again, behind the same door
+
+
 class Work(Case):
     def test_only_changed_files_cross_and_the_answer_names_the_line(self):
         wrong, right = b'let a = "1"\n', b'let a = 2\n'

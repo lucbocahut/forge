@@ -9,9 +9,9 @@ from urllib.parse import urlsplit
 from urllib.request import Request
 
 from ..github.wire import Away, No
+from ..github.writing import MAC as WORKFLOW, place
 from . import log as logs
 
-WORKFLOW = '.github/workflows/mac.yml'
 LABEL, JOB, STEP = 'forge-mac', 'mac', 'Build and test'   # only a failure of this step can be about the code
 ASK = 'Ask Forge'                                         # the step that can end a build before it begins, see driver/ask.py
 LOOK = 'Let Forge look'                                   # the step in which the iPhone tester uses the app, see phones.py
@@ -39,10 +39,13 @@ REPEAT = {'not run', 'stopped', 'setup', 'waited'}        # the others do not ge
 
 def look(project, now, head, base, since, runner):
     """`project` is a forge.github Project. `base`: the commit the work began at. `since`: when `head` was published.
-    `runner`: GitHub's number of the Mac meant for this project. Raises Away when GitHub does not answer."""
+    `runner`: GitHub's number of the Mac meant for this project. Raises Away when GitHub does not answer.
+    After it was asked to be built again, only a newer build is an answer: GitHub shows the old one a while longer."""
     trusted, used = file(project, base), file(project, head)
-    runs = [r for r in listed(project, f'/actions/runs?head_sha={head}&event=pull_request', 'workflow_runs') if ours(project, r, head)]
-    run = max(runs, key=lambda r: (r['run_number'], r['run_attempt']), default=None)
+    runs, again = project.builds(head), project.asked_again(head)
+    if again:
+        since = again[1]
+    run = max((r for r in runs if not again or place(r) > again[0]), key=place, default=None)
     jobs, log, before, artifacts = [], None, None, []
     if run:
         jobs = listed(project, f'/actions/runs/{run["id"]}/attempts/{run["run_attempt"]}/jobs', 'jobs')
@@ -54,12 +57,10 @@ def look(project, now, head, base, since, runner):
     tries = sum(r['run_attempt'] for r in runs)
     left_out = sum(not_needed(only(r, jobs if r is run else listed(project, f'/actions/runs/{r["id"]}/attempts/{r["run_attempt"]}/jobs', 'jobs')))
                    for r in runs if r['conclusion'] == 'success')
-    return judge(now, head, run, jobs, since=since, runner=runner, trusted=trusted, used=used, builds=tries - left_out, runs=tries, log=log, before=before, artifacts=artifacts)
-
-
-def ours(project, run, head):
-    return (run['head_sha'] == head and run['path'] == WORKFLOW and run['event'] == 'pull_request'
-            and all((run.get(k) or {}).get('full_name') == project.name for k in ('repository', 'head_repository')))
+    answer = judge(now, head, run, jobs, since=since, runner=runner, trusted=trusted, used=used, builds=tries - left_out, runs=tries, log=log, before=before, artifacts=artifacts)
+    if run and answer['state'] != 'waiting':
+        project.saw_build(head, place(run))
+    return answer
 
 
 def judge(now, head, run, jobs, *, since, runner, trusted, used, builds=1, runs=None, log=None, before=None, artifacts=()):
@@ -147,7 +148,7 @@ def not_needed(job):
 
 def earlier(project, runs, run):
     """The log of the build of this commit before this one that got as far as failing, or None. One that was stopped or never began says nothing."""
-    past = [(r, n) for r in runs for n in range(1, r['run_attempt'] + 1) if (r['run_number'], n) < (run['run_number'], run['run_attempt'])]
+    past = [(r, n) for r in runs for n in range(1, r['run_attempt'] + 1) if (r['run_number'], n) < place(run)]
     for r, n in sorted(past, key=lambda x: (x[0]['run_number'], x[1]), reverse=True)[:5]:
         job = only({**r, 'run_attempt': n}, listed(project, f'/actions/runs/{r["id"]}/attempts/{n}/jobs', 'jobs'))
         if job and step(job).get('conclusion') in ('failure', 'timed_out'):

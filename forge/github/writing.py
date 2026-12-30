@@ -17,6 +17,8 @@ NOTHING = '0' * 40
 UNSURE = 120          # seconds after a lost answer until "it is not there" may be believed
 CHECKS = 3600         # how long a merge waits for public checks that still run
 WORKSHOP = 'forge/workshop'
+MAC = '.github/workflows/mac.yml'
+REBUILD = 3600        # seconds in which a build that was asked for may still appear
 BLOCK = 3 * 1024**2   # bytes of text in one request
 MOVE = 'mutation($input: UpdateRefsInput!) { updateRefs(input: $input) { clientMutationId } }'
 
@@ -232,9 +234,20 @@ class Writing:
         if pull['merged'] or pull['head']['sha'] != d['head']:
             raise Bad('The pull request changed meanwhile.')
         if 'closing' not in plan:
+            newest, last = self.builds(d['head']), self.asked_again(d['head'])
+            seen = self.seen_build(d['head'])
+            before = max([seen, *(place(r) for r in newest)])
+            if last and now - last[1] < REBUILD and seen <= last[0] and not any(place(r) > last[0] and r['status'] == 'completed' for r in newest):
+                # That build is still on its way, and asking again would only stop it.
+                if self.store.value("SELECT 1 FROM job WHERE kind = 'again' AND state = 'open' AND id < ? AND json_extract(data, '$.head') = ?", job['id'], d['head']):
+                    raise Later(5)                                   # it has closed the pull request and still has to open it
+                if pull['state'] == 'open':
+                    with self.store.together():
+                        return self.finish(job, True, work=b['work'])
+        if 'closing' not in plan:
             if pull['state'] != 'open':
                 raise Bad('The pull request of this work was closed.')
-            plan = self.keep(job, plan, closing=True)
+            plan = self.keep(job, plan, closing=True, before=before, at=now)
         if 'opening' not in plan:
             if self.api('PATCH', at, dict(state='closed'))['state'] != 'closed':
                 raise Later(5)
@@ -243,6 +256,30 @@ class Writing:
             raise Later(5)
         with self.store.together():
             self.finish(job, True, work=b['work'])
+
+    def builds(self, head):
+        """The Mac builds of this commit that GitHub shows now. A new one may be missing for a while."""
+        try:
+            runs = self.api('GET', f'/actions/runs?head_sha={head}&event=pull_request&per_page=100')['workflow_runs']
+        except No as no:
+            if no.status != 404:
+                raise
+            return []
+        return [r for r in runs if r['head_sha'] == head and r['path'] == MAC and r['event'] == 'pull_request'
+                and all((r.get(k) or {}).get('full_name') == self.name for k in ('repository', 'head_repository'))]
+
+    def asked_again(self, head):
+        """The last time this commit was to be built once more -> (its newest build before that, when), or None. Only a newer build answers it."""
+        plan = self.store.value("""SELECT plan FROM job WHERE kind = 'again' AND json_extract(data, '$.head') = ? AND json_extract(plan, '$.before') IS NOT NULL ORDER BY id DESC LIMIT 1""", head)
+        return plan and (tuple(json.loads(plan)['before']), json.loads(plan)['at'])
+
+    def seen_build(self, head):
+        return tuple(json.loads(self.store.get(f'build:{head}', '[0, 0]')))
+
+    def saw_build(self, head, build):
+        """Remember the build an answer was about. GitHub may leave it out of its list a moment later."""
+        if build > self.seen_build(head):
+            self.store.set(**{f'build:{head}': json.dumps(build)})
 
     def do_workshop(self, now, job, d, plan):
         """Start the job in which a builder uses the Mac: open its pull request again. That one stays for good, holds no change and is never merged."""
@@ -370,6 +407,11 @@ class Writing:
         d = json.loads(job['data'])
         with self.store.together():
             self.finish(job, False, kind=kind, why=why, **({'work': d['work']} if 'work' in d else {}), **(self.known_tip() if job['kind'] == 'merge' else {}))
+
+
+def place(run):
+    """Which build is the newer one: a new run, or the same run once more."""
+    return run['run_number'], run['run_attempt']
 
 
 def began(job):
