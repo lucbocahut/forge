@@ -7,6 +7,7 @@ import json
 import sqlite3
 
 from forge.machines import power
+from .findings import changed, judge, keep
 
 BAD = (KeyError, TypeError, ValueError, IndexError, AttributeError, sqlite3.IntegrityError)
 FLOOD = 5
@@ -194,6 +195,7 @@ class Reports:
             found = [f'{words(x["where"], 1000)}: {words(x["problem"], 4000)} Happens when: {words(x["happens_when"], 4000)}' + (f' Breaks: {x["breaks"]}.' if x.get('breaks') else '') for x in result['findings']]
             need(result['passed'] is (not found), 'passed is true exactly when there are no findings')
             self.db.add('verdict', work=s['work'], head=s['head'], name=s['about'], passed=int(result['passed']), session=s['id'], finding='\n'.join(found)[:12000])
+            keep(self.db, s, [(x['where'], text) for x, text in zip(result['findings'], found)], self.t)
             if result.get('seen'):         # what the phone counted, apart from what the inspector says
                 self.db.add('event', project=s['project'], kind='seen', key=f'seen:{s["id"]}', work=s['work'], at=self.t, handled_at=self.t, data={'commit': s['head'], 'builds': result['seen'], 'says': [str(x)[:1000] for x in result['looked_at'][:30]]})
             if advice := [f'{words(x["where"], 1000)}: {words(x["text"], 4000)}' for x in result.get('advice', [])]:      # for the person only: it is no failure, and nobody is woken
@@ -309,6 +311,8 @@ class Reports:
                 gone |= set(self.numbers(w))
         decided |= {x['work'] for x in result.get('overrule', []) if self.overrule(s, x)}
         self.go_on(s, result.get('go_on', []), decided)
+        left = judge(db, s['id'], result.get('judged', []))
+        need(not left, f'it has no word for the findings {left}')
         for x in result.get('because', []):
             cause = db.value("SELECT coalesce(json_extract(data, '$.cause'), kind) FROM event WHERE session = ? AND work = ?", s['id'], x['work'])
             if cause:                      # kept, so that causes can be counted
@@ -484,6 +488,8 @@ class Reports:
             db.write('UPDATE work SET head = ?, pull = ?, checks = ?, built_on = ? WHERE id = ?', f['head'], f['pull'], json.dumps(checks + more), on, w['id'])
             if e['kind'] == 'publish':
                 db.write('UPDATE session SET made = ? WHERE fence = ?', f['head'], data['session'])
+                if on == w['built_on']:    # with a newer main version in it, some of these files may be that one's
+                    changed(db, w['id'], data['base'], f['files'])
         return 'taken'
 
     def on_commented(self, f):

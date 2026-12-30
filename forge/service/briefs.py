@@ -4,6 +4,7 @@ import json
 from forge.agents import forms
 from forge.agents.build import start
 from forge.agents.instructions import BLIND, COMMON, DESIGN, INSTRUCTIONS, ON_A_MAC, READING
+from forge.engine import findings
 from forge.engine.reports import mac_said
 
 KIND = {'manage': 'manager', 'build': 'builder', 'check': 'inspector', 'scan': 'watch'}
@@ -44,8 +45,10 @@ def facts(db, c, project, read, tail, release):
         builders = db.all('''SELECT a.name, a.model, a.can FROM agent a JOIN allowed l ON l.agent = a.id WHERE l.project = ? AND a.role = 'builder' AND a.active ORDER BY a.name''', p['id'])
         checks = [r[0] for r in db.all("SELECT DISTINCT a.role FROM agent a JOIN allowed l ON l.agent = a.id WHERE l.project = ? AND a.active AND a.role IN ('tryout', 'privacy', 'security', 'simulator') ORDER BY a.role", p['id'])]
         asked = db.all("SELECT id, data, text, how, choice, said, options FROM question WHERE project = ? AND kind = 'manager' ORDER BY id DESC LIMIT 20", p['id'])
+        judge = findings.open_(db, db.value('SELECT id FROM session WHERE fence = ?', c.get('fence')))
         return {'project': project.about or project.repo, 'facts': {
             'events': [{'kind': e['kind'], 'issue': e['number'], 'work': e['work'], 'more': json.loads(e['data'])} for e in c['events']],
+            'to_judge': [{**f, 'text': f['text'][:300]} for f in judge],
             'issues': [issue(t) for t in map(read, sorted(numbers)) if t],
             'other_open_issues': [dict(r) for r in db.all('SELECT number, title FROM issue WHERE project = ? AND open AND trusted ORDER BY number DESC LIMIT 100', p['id']) if r['number'] not in numbers],
             'work': [{**dict(w), 'issues': json.loads(w['issues']), **more.get(w['id'], {})} for w in works],

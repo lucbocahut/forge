@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from forge.engine import RULES, Engine, Store
+from forge.engine import RULES, Engine, Store, findings
 from forge.engine.needed import unneeded
 from forge.engine.reports import awaits_simulator, reasons
 from forge.github.project import Project
@@ -25,7 +25,7 @@ number = {s[0]: i for i, s in enumerate(ALL)}
 
 class Shape(unittest.TestCase):
     def test_engine_touches_nothing_outside(self):
-        allowed = {'json', 'sqlite3', 'contextlib', 'pathlib', 'reports', 'engine', 'store', 'forge.machines', 'fnmatch'}
+        allowed = {'json', 'sqlite3', 'contextlib', 'pathlib', 'reports', 'engine', 'store', 'forge.machines', 'fnmatch', 'findings', 're'}
         for path in (ROOT / 'forge/engine').glob('*.py'):
             for node in ast.walk(ast.parse(path.read_text())):
                 names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module] if isinstance(node, ast.ImportFrom) else []
@@ -627,6 +627,84 @@ class Advice(unittest.TestCase):
         shown = lambda w: ' | '.join(Picture(w.db).past(w.db.row('SELECT * FROM work WHERE id = 1')))
         self.assertIn('Rune passed it. Only advice, nobody repairs it: Empty list: A picture would be nice.', shown(w))
         self.assertNotIn('advice', shown(plain))
+
+
+class Judged(unittest.TestCase):
+    def found(self, w):
+        return [json.loads(e['data']) for e in w.db.all("SELECT data FROM event WHERE kind = 'finding' ORDER BY id")]
+
+    def play(self, **answers):
+        """One job that is sent back once. `answers`: how the manager's answer is changed, by the number of its turn about a failure."""
+        w, manage, turns = World(3), World.do_manage, []
+        w.issue('atlas', 20, fail=0, first='code')
+        def answer(w, c):
+            out = manage(w, c)
+            if any(e['kind'] == 'failed' for e in c['events']):
+                turns.append(c)
+                out = {**out, **answers.get(f'turn_{len(turns)}', {})}
+            return out
+        with mock.patch.object(World, 'do_manage', answer):
+            w.run(DAY)
+        return w, turns
+
+    def test_each_finding_gets_one_word_and_what_is_certain(self):
+        w, turns = self.play()
+        f, = self.found(w)
+        self.assertEqual((f['check'], f['where'], f['word'], f['changed'] in (0, 1), len(turns), len(w.merged)), ('code', 'a.py:1', 'right', True, 1, 1))
+        w, _ = play(number['An inspector asks for what the issue does not ask for'])
+        self.assertEqual({f['word'] for f in self.found(w)}, {'more than asked'})
+
+    def test_an_answer_without_a_word_is_asked_for_again(self):
+        w, turns = self.play(turn_1={'judged': []})
+        self.assertEqual(([f['word'] for f in self.found(w)], len(turns), len(w.merged)), (['right'], 2, 1))
+        self.assertEqual(w.db.value("SELECT count(*) FROM session WHERE task = 'manage' AND ending = 'failed'"), 1)
+        self.assertEqual(w.db.value("SELECT count(*) FROM session WHERE task = 'build'"), 2)       # nobody built before the answer was whole
+
+    def test_only_a_named_file_can_have_changed(self):
+        db = Store()
+        furnish(db)
+        db.add('work', project=1, title='t', why='', checks=['test', 'code'], minutes_limit=1, made_at=0)
+        for n, where in enumerate(('src/Menu.swift:12', 'Menu.swift', 'OtherMenu.swift:3', 'The list, after "Add"')):
+            db.add('event', project=1, kind='finding', key=str(n), work=1, at=0, data={'head': 'h1', 'where': where})
+        findings.changed(db, 1, 'h1', ['src/Menu.swift'])
+        findings.changed(db, 1, 'h2', [])
+        self.assertEqual([f.get('changed') for f in self.found(SimpleNamespace(db=db))], [1, 1, 0, None])
+
+    def test_a_builder_that_gives_up_at_once_is_heard_before_the_next_one_starts(self):
+        """The rule `each` covers it: not after two such turns, but after the first."""
+        w, build, manage, order = World(3), World.do_build, World.do_manage, []
+        w.issue('atlas', 20, fail=0)
+        def quick(w, c):
+            order.append('build')
+            return {'failed': f'it changed nothing. The builder says: reason {order.count("build")}'} if order.count('build') < 3 else build(w, c)
+        def hears(w, c):
+            order.extend(json.loads(e['data'])['tries'][-1]['ended'][-8:] for e in c['events'] if e['kind'] == 'failed')
+            return manage(w, c)
+        with mock.patch.object(World, 'do_build', quick), mock.patch.object(World, 'do_manage', hears):
+            w.run(DAY)
+        self.assertEqual((order, len(w.merged)), (['build', 'reason 1', 'build', 'reason 2', 'build'], 1))
+
+    def test_few_cases_say_nothing(self):
+        w, _ = self.play()
+        rune = w.db.row("SELECT a.* FROM agent a JOIN session s ON s.agent = a.id WHERE s.about = 'code' ORDER BY s.id")
+        r = findings.rates(w.db)[rune['id']]
+        self.assertEqual((r['back'], r['words']['right']), (1, 1))
+        shown = lambda: [x['text'] for x in Picture(w.db).record(rune)]
+        with mock.patch('forge.web.picture.rates', lambda db: {rune['id']: r}):
+            self.assertEqual(shown()[1], '1 so far, too few to judge')
+            r.update(checks=20, back=8, overruled=4, minutes=6.2, words={'right': 10, 'more than asked': 5, 'wrong': 3, 'unclear': 1}, named=14, changed=9, built=1)
+            self.assertEqual((shown()[0][:3], shown()[1]), ('20,', '19 so far, too few to judge'))
+            r['words']['unclear'], r['checks'] = 2, 19
+            self.assertEqual(shown(), ['19 so far, too few to judge', 'Of 20: 10 right, 5 more than asked, 3 wrong, 2 unclear. The next commit changed the named file for 9 of 14. The Mac built 1 that it said would not build'])
+
+    def test_what_the_mac_built_after_all(self):
+        w, _ = self.play()
+        e = w.db.row("SELECT e.id, e.work, s.* FROM event e JOIN session s ON s.id = json_extract(e.data, '$.session') WHERE e.kind = 'finding'")
+        built = lambda: findings.rates(w.db)[e['agent']]['built']
+        w.db.write("UPDATE event SET data = json_set(data, '$.text', 'This does not compile.') WHERE kind = 'finding'")
+        self.assertEqual(built(), 0)
+        w.db.write("INSERT INTO public VALUES (?, ?, 'passed', '{\"mac\": \"\"}', ?) ON CONFLICT DO UPDATE SET state = 'passed', failed = excluded.failed", e['work'], e['head'], 1)
+        self.assertEqual(built(), 1)
 
 
 class Simulator(unittest.TestCase):

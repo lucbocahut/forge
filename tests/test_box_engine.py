@@ -8,6 +8,7 @@ import unittest
 
 from forge.agents import forms
 from forge.engine import Engine, Store
+from forge.engine.findings import open_
 from forge.github.source import Source
 from tests.box.pretend import Pretend
 from tests.box.world import World, git
@@ -49,7 +50,8 @@ class Together(unittest.TestCase):
         if c['task'] == 'manage':
             result = {'works': [{'title': 'Say done', 'issues': [1], 'checks': ['a check that nobody knows']}]}
             if failed := [e['work'] for e in c['events'] if e['kind'] == 'failed']:
-                result = {'go_on': [{'work': w, 'why': '', 'wish': None, 'needs': [], 'lacks': None} for w in failed], 'because': [{'work': w, 'text': 'It ended too early.'} for w in failed]}
+                result = {'go_on': [{'work': w, 'why': '', 'wish': None, 'needs': [], 'lacks': None} for w in failed], 'because': [{'work': w, 'text': 'It ended too early.'} for w in failed],
+                          'judged': [{'finding': f['finding'], 'word': 'right'} for f in open_(self.db, self.db.value('SELECT id FROM session WHERE fence = ?', c['fence']))]}
         elif c['task'] == 'build':
             do = ['crash'] if 'build' in self.refuse else ['commit']
             self.refuse.discard('build')

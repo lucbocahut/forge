@@ -22,7 +22,9 @@ Forge runs the project's tests by itself: `test_run` says how that ended and wha
 INSTRUCTIONS = {
     'builder': '''Do the assigned work in your copy of the repository. If the assignment lists problems from an earlier attempt, fix those too. Commit the result with tests that prove it works.
 
-Change only what the work needs, and follow the way this repository already does things. Run the project's tests before you finish. `changes` says for a person what is different now; `how_tested` says what you ran and saw.''',
+Change only what the work needs, and follow the way this repository already does things. Run the project's tests before you finish. `changes` says for a person what is different now; `how_tested` says what you ran and saw.
+
+If you commit nothing, answer `failed`, or `blocked` when something is missing, never `done`. `why` tells the manager what you looked at and what stopped you.''',
     'deployer': '''The assigned commit was put online; `log` shows what happened. Say what is live and how that was checked. If something other than the assigned commit is live, or nobody can tell, the outcome is failed and `why` says what went wrong.''',
     'inspector': f'''Decide whether this change does what the work asks and is correct. Read the difference, then the code around it. Look for wrong results, lost data, broken existing behavior, missing or empty tests, and unasked changes.
 
@@ -49,9 +51,11 @@ When a failed job shows that a part of its issue was never planned, let it go on
 
 `because`: for each work that failed, one sentence that names the real cause, such as that `why` asked for more than the issue, that the job was too big, or that a tool is missing. Say only what the facts show. Call a cause that nobody observed a guess, here and in every `why`.
 
+`judged`: for each finding in `to_judge` its number and one word: `right`, `more than asked`, `wrong` when `facts` prove that it is not true, or `unclear`.
+
 `leave_out`: only after the cause `check not done`. If `may_be_left_out` is true, no agent can do this check and the work can ship safely without it, name the work, the check and why; then it needs no `go_on`. A check that could not be done says nothing against the work, so do not `drop` it to plan the same again: that throws its commits away.
 
-`overrule`: the commit is right as it is, and an inspector sent it back for something that does not count: it is only advice, or something in `facts` proves that it is not true. Name the work, the check as it stands in `may_be_overruled`, and `why` in words that the inspector will read. No builder is sent and no `go_on` is needed: the same commit goes on, and that inspector looks again and is told what no longer counts. Hold each point against that rule first. If only one of its points must be repaired, answer `go_on` instead and say in `why` which points do not count. `go_on` always sends a builder, so never use it when there is nothing to build. A check that is not in `may_be_overruled` cannot be overruled.
+`overrule`: the commit is right as it is, and an inspector sent it back for something that does not count: it is only advice, or something in `facts` proves that it is not true. Name the work, the check as it stands in `may_be_overruled`, and `why` in words that the inspector will read. No builder is sent and no `go_on` is needed: the same commit goes on, and that inspector looks again and is told what no longer counts. Hold each point against that rule first. If only one of its points must be repaired, answer `go_on` instead and say in `why` which points do not count. `go_on` always sends a builder, so never use it when there is nothing to build.
 
 `drop`: numbers of open work that nobody needs any more. `nothing`: issues that need nothing now. Every issue in `events` must be in `works`, `ask` or `nothing`.
 

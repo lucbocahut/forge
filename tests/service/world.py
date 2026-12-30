@@ -65,7 +65,7 @@ class Model:
                     works.append({'title': i['title'], 'why': i['text'], 'issues': [i['number']], 'checks': [c for c in facts['checks'] if c in i['title']], 'needs': [], 'wish': self.plan.get('wish', 'juno'), 'urgent': False, 'after': None, 'final': False, 'permit': None})
             named = {n for w in works for n in w['issues']} | {a['number'] for a in ask}
             failed = sorted({e['work'] for e in facts['events'] if e['kind'] == 'failed'})
-            return [], done({'works': works, 'ask': ask, 'drop': [], 'go_on': [{'work': w, 'why': '', 'wish': self.plan.get('wish'), 'needs': [], 'lacks': None} for w in failed], 'because': [{'work': w, 'text': 'It was too short.'} for w in failed], 'leave_out': [], 'overrule': [], 'nothing': sorted({e['issue'] for e in facts['events'] if e['issue']} - named)})
+            return [], done({'works': works, 'ask': ask, 'drop': [], 'go_on': [{'work': w, 'why': '', 'wish': self.plan.get('wish'), 'needs': [], 'lacks': None} for w in failed], 'because': [{'work': w, 'text': 'It was too short.'} for w in failed], 'judged': [{'finding': f['finding'], 'word': 'right'} for f in facts['to_judge']], 'leave_out': [], 'overrule': [], 'nothing': sorted({e['issue'] for e in facts['events'] if e['issue']} - named)})
         if c['task'] == 'build':
             if self.plan.get('waits') and self.once('waits'):
                 return ['draft'], {'outcome': 'waits', 'summary': 'The Mac is not free.', 'missing': [], 'why': None, 'result': None}
