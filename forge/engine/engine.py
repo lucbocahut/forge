@@ -354,9 +354,7 @@ class Engine(Reports):
             self.db.write('UPDATE event SET handled_at = ? WHERE id = ?', self.t, e['id'])
             self.note('The manager did not say how it goes on, so it goes on by itself.', e['project'], e['work'])
         for w in self.db.all('''SELECT w.* FROM work w JOIN project p ON p.id = w.project WHERE p.state = 'on' AND w.merged IS NULL AND w.dropped IS NULL
-                AND w.id NOT IN (SELECT work FROM held)'''):
-            if self.open_session(w['id']):
-                continue
+                AND NOT EXISTS (SELECT 1 FROM session WHERE work = w.id AND ended_at IS NULL) AND w.id NOT IN (SELECT work FROM held)'''):
             failed = self.failures(w)
             if self.asks(w, failed):
                 self.stuck(w, failed)
