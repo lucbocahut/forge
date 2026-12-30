@@ -203,6 +203,8 @@ class Sessions(Case):
         w = self.world
         w.start('f1', [])
         self.assertIn('changed nothing', w.finish('f1')['result']['failed'])
+        w.start('f2', [], answer={'outcome': 'done', 'summary': 'The button is there already.', 'missing': [], 'why': None, 'result': {'title': 'x', 'changes': ['none'], 'how_tested': 'I read Menu.swift.'}})
+        self.assertEqual(w.finish('f2')['result']['failed'], 'it changed nothing. The builder says: The button is there already. I read Menu.swift.')
 
     def test_only_finished_work_is_cleaned(self):
         w = self.world
