@@ -218,7 +218,7 @@ class Picture:
         release = db.row('SELECT r.* FROM release r JOIN shipped_in x ON x.release = r.id WHERE x.work = ? ORDER BY r.id DESC LIMIT 1', w['id']) if w['merged'] else None
         going = not q and (self.merging.get(p['id']) == w['id'] or bool(release and release['state'] == 'running'))
         broke = bool(release and release['state'] == 'failed')
-        hurt = broke or bool(db.value('SELECT 1 FROM verdict WHERE work = ? AND NOT passed', w['id']))
+        hurt = broke or bool(db.value('SELECT 1 FROM verdict WHERE work = ? AND NOT passed', w['id']) or db.value("SELECT 1 FROM public WHERE work = ? AND state = 'failed' AND json_type(failed) = 'object'", w['id']))
         still = not self.alive(p['id']) and not s
         who = [self.agents.get(s['agent'], {}).get('name', 'An agent that left')] if s else []
         turn = self.turn.get(w['id'])
@@ -252,6 +252,8 @@ class Picture:
             line = f'{name}, after {some(n, "other")}' if n else f'{name}, after {self.doing(turn["agent"])}' if turn['agent'] in self.on else f'{name} takes it next'
         elif turn:
             line = self.nobody(w, turn)
+        elif w['stage'] == 'inspection' and self.engine.left(p, w)[:1] == ['mac'] and self.engine.building(w):
+            line = 'The Mac builds it'
         else:
             line = 'Waits for the tests of the main version'
         numbers = [r[0] for r in db.all('SELECT number FROM work_issue WHERE work = ? ORDER BY number', w['id'])]
