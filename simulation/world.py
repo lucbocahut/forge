@@ -92,6 +92,7 @@ class World:
         self.receipt, self.proven, self.for_nothing = .2, {}, []       # minutes from the new main version to the receipt of the merge that made it; what such versions came from; tests of them that began all the same
         self.idle, self.once_more = 0.0, []   # minutes the Mac held a simulator for an inspector that nothing but Forge kept away; good commits built again only for their inspector
         self.workshop, self.desks, self.shop = workshop, {}, None      # a builder that tries things on the Mac: what is left of each of its jobs, and who has the Mac
+        self.too_long = []                   # waits for a workshop of more than one build that no builder had earned
         self.line, self.behind, self.mac_minutes = [], [], (15, 20)    # builds that came meanwhile; minutes they waited for a workshop; how long a build takes, at least and by chance
         self.asks, self.waits_behind = True, 0  # whether a build asks first if it is needed; minutes a commit on top of the main branch waited for builds of commits that were behind it when they began
         self.blind = None                     # how often an iPhone builder without a workshop hands in what the Mac refuses. None: as often as other mistakes
@@ -332,7 +333,10 @@ class World:
 
     def close_shop(self):
         since, self.shop, self.asked_for = self.asked_for, None, None
-        self.behind += [self.now - max(b['put'], since) for b in self.line]
+        waits = [self.now - max(b['put'], since) for b in self.line]
+        self.behind += waits
+        if 'until' not in json.loads(self.db.setting('mac', '{}')):
+            self.too_long += [m for m in waits if m > 7]      # the builder had not waited so long that it may have the Mac for a while
         self.next_build()
 
     def power(self, battery, charger_w=0):

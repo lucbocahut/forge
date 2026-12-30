@@ -1149,7 +1149,7 @@ def _(w):
 def _(w):
     shop(w, *((8 * H + 60 * k, 40) for k in range(6)))
     checks(w, 8 * H + 15, 6, 60)
-    return lambda: say(a_check_waited_long=max(w.behind, default=0) > 7, nothing_waited=not w.behind, asked_something=asked(w))
+    return lambda: say(a_check_waited_long=w.too_long or max(w.behind, default=0) > 20, nothing_waited=not w.behind, asked_something=asked(w))
 
 
 @scenario('Checks for hours, one after another, and a builder that needs the Mac', workshop=True)
