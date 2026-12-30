@@ -122,6 +122,8 @@ The name "Ask Forge" has to stay: by it Forge knows why nothing was built. Like 
 
 Forge's app may read builds on GitHub, not start them. A pull request that is closed and opened again is built again, and that it may do. The workflow has to run on `pull_request` with its normal events.
 
+GitHub shows the old build for a while after that. So Forge notes the newest run and attempt of the commit before it closes the pull request, and afterwards only a newer one is an answer. If none comes within an hour, that is the trouble of the machine (`not started`), and the manager hears of it once. Whoever else asks for the commit meanwhile gets the same build.
+
 ## What a workflow needs
 
 The path above, one job `mac` on `forge-mac`, and the step `Build and test`: only a failure of that step can be about the code. A pull request that changes the file does not pass. It builds its own commit, not a trial merge, so `passed` says nothing about a main branch that moved since.

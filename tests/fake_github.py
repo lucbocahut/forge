@@ -44,8 +44,10 @@ class GitHub:
         else:
             git(folder, 'init', '-q', '--bare', '-b', 'main', str(self.repo))
         self.issues, self.comments, self.pulls, self.runs, self.log, self.moves = {}, {}, {}, {}, [], []
+        self.builds, self.jobs = [], {}      # of the Mac, as GitHub lists them; {(run, attempt): its jobs}
         self.id, self.number, self.away, self.last = 77, 0, False, {}
         self.fault = lambda method, path: None
+        self.opened = lambda head: None      # a pull request was opened, also when it was opened again
         self.lock = threading.RLock()
         if not like:
             self.commit('main', {'readme.md': 'hello\n'}, 'first')
@@ -221,6 +223,9 @@ class GitHub:
                 ('GET', '/issues/comments', self.get_comments), ('GET', r'/issues/(\d+)/comments', self.get_comments), ('POST', r'/issues/(\d+)/comments', self.post_comment),
                 ('GET', '/pulls', self.get_pulls), ('POST', '/pulls', self.post_pull), ('GET', r'/pulls/(\d+)', lambda q, n: self.show_pull(int(n))),
                 ('PUT', r'/pulls/(\d+)/merge', self.put_merge), ('PATCH', r'/pulls/(\d+)', self.patch_pull),
+                ('GET', '/actions/runs', lambda q: dict(workflow_runs=[r for r in self.builds if r['head_sha'] == q['head_sha']])),
+                ('GET', r'/actions/runs/(\d+)/attempts/(\d+)/jobs', lambda q, run, n: dict(jobs=self.jobs[int(run), int(n)])),
+                ('GET', '/contents/.github/workflows/mac.yml', lambda q: dict(sha='w')),
                 ('GET', r'/commits/(\w+)/check-runs', lambda q, c: dict(check_runs=self.runs.get(c, []))), ('GET', r'/commits/(\w+)/status', lambda q, c: dict(statuses=[]))]
 
     # ---- commits
@@ -309,6 +314,7 @@ class GitHub:
         self.issues[number]['pull'] = True
         self.pulls[number] = dict(branch=d['head'], state='open', merged=False, commit=None, head=self.ref(d['head']), head_now=lambda: self.ref(d['head']))
         self.log.append(('pull', d['head']))
+        self.opened(self.ref(d['head']))
         return self.show_pull(number)
 
     def show_pull(self, number):
@@ -329,6 +335,8 @@ class GitHub:
         if p['state'] != d['state']:
             p['state'] = d['state']
             self.log.append((d['state'], p['branch']))
+            if d['state'] == 'open':
+                self.opened(self.ref(p['branch']))
         return self.show_pull(int(number))
 
     def put_merge(self, d, number):
