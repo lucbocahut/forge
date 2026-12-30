@@ -15,6 +15,7 @@ from . import log as logs
 LABEL, JOB, STEP = 'forge-mac', 'mac', 'Build and test'   # only a failure of this step can be about the code
 ASK = 'Ask Forge'                                         # the step that can end a build before it begins, see driver/ask.py
 LOOK = 'Let Forge look'                                   # the step in which the iPhone tester uses the app, see phones.py
+LOCK, OTHERS = 'Set up runner', 'Wait for others'         # before the work begins: GitHub's name for the Mac's own first script, and the step that waits for other accounts
 ARTIFACT = 'mac-result'                                   # followed by the attempt: mac-result-1
 ANSWER = 60 * 60                                          # seconds a build may wait before a Mac takes it
 BUILD = 100 * 60                                          # longer than the limit in the workflow
@@ -48,14 +49,14 @@ def look(project, now, head, base, since, runner):
     run = max((r for r in runs if not again or place(r) > again[0]), key=place, default=None)
     jobs, log, before, artifacts = [], None, None, []
     if run:
-        jobs = listed(project, f'/actions/runs/{run["id"]}/attempts/{run["run_attempt"]}/jobs', 'jobs')
+        jobs = asked(project, run, run['run_attempt'])
         job = only(run, jobs)
         if job and job['status'] == 'completed' and step(job).get('conclusion') not in (None, 'success', 'skipped'):
             log = text(project, f'/actions/jobs/{job["id"]}/logs')
             artifacts = listed(project, f'/actions/runs/{run["id"]}/artifacts', 'artifacts')
             before = earlier(project, runs, run)
     tries = sum(r['run_attempt'] for r in runs)
-    left_out = sum(not_needed(only(r, jobs if r is run else listed(project, f'/actions/runs/{r["id"]}/attempts/{r["run_attempt"]}/jobs', 'jobs')))
+    left_out = sum(not_needed(only(r, jobs if r is run else past(project, r, r['run_attempt'])))
                    for r in runs if r['conclusion'] == 'success')
     answer = judge(now, head, run, jobs, since=since, runner=runner, trusted=trusted, used=used, builds=tries - left_out, runs=tries, log=log, before=before, artifacts=artifacts)
     if run and answer['state'] != 'waiting':
@@ -148,9 +149,9 @@ def not_needed(job):
 
 def earlier(project, runs, run):
     """The log of the build of this commit before this one that got as far as failing, or None. One that was stopped or never began says nothing."""
-    past = [(r, n) for r in runs for n in range(1, r['run_attempt'] + 1) if (r['run_number'], n) < place(run)]
-    for r, n in sorted(past, key=lambda x: (x[0]['run_number'], x[1]), reverse=True)[:5]:
-        job = only({**r, 'run_attempt': n}, listed(project, f'/actions/runs/{r["id"]}/attempts/{n}/jobs', 'jobs'))
+    before = [(r, n) for r in runs for n in range(1, r['run_attempt'] + 1) if (r['run_number'], n) < place(run)]
+    for r, n in sorted(before, key=lambda x: (x[0]['run_number'], x[1]), reverse=True)[:5]:
+        job = only({**r, 'run_attempt': n}, past(project, r, n))
         if job and step(job).get('conclusion') in ('failure', 'timed_out'):
             return text(project, f'/actions/jobs/{job["id"]}/logs')
     return None
@@ -177,6 +178,20 @@ def when(value, default):
 
 def listed(project, path, name):
     return project.api('GET', path + ('&' if '?' in path else '?') + 'per_page=100')[name]
+
+
+def asked(project, run, attempt):
+    """The jobs of one attempt as they are now. What they say is written down, see built.py."""
+    jobs, built = listed(project, f'/actions/runs/{run["id"]}/attempts/{attempt}/jobs', 'jobs'), getattr(project, 'built', None)
+    if built:
+        built.saw(run, attempt, jobs)
+    return jobs
+
+
+def past(project, run, attempt):
+    """Those of an attempt that is over are not asked for twice."""
+    built = getattr(project, 'built', None)
+    return built and built.jobs(run['id'], attempt) or asked(project, run, attempt)
 
 
 def file(project, commit):

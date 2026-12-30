@@ -12,6 +12,7 @@ from forge.engine.needed import unneeded
 from forge.engine.reports import awaits_simulator
 from forge.github.wire import Away, Wire
 from forge.mac import check
+from forge.mac.built import FILE, Built
 from forge.mac.phones import Phones
 from forge.mac.proof import Proofs, Wrong
 
@@ -63,8 +64,8 @@ class Bridge:
     """What both sides want to know. Every thread that asks opens the store for itself."""
 
     def __init__(self, forge, store):
-        self.forge, self.store, self.asked, self.guard = forge, store, {}, threading.Lock()
-        self.phones = Phones(forge.root / 'phones', Proofs(), self.wanted, saw=self.saw)
+        self.forge, self.store, self.asked, self.guard, self.notes = forge, store, {}, threading.Lock(), []
+        self.phones = Phones(forge.root / 'phones', Proofs(), self.wanted, saw=self.saw, note=lambda *what: self.notes.append((time.time(), *what)))
         self.screens = forge.root / 'screens'                  # what each session was shown. On disk, because a session outlives a restart of Forge
         self.requests = forge.root / 'phones-asked'            # one for each commit whose inspector needs a phone. On disk, so that a restart begins no new wait
         for folder in (self.screens, self.requests):
@@ -126,6 +127,7 @@ class Bridge:
     def tidy(self):
         """Now and then. A commit that nobody inspects any more needs no phone."""
         self.phones.tidy(self.waits)
+        self.write_down()
         with self.guard:
             all_ = [json.loads(path.read_text()) for path in self.requests.glob('*.json')]
         for kept in all_:
@@ -133,6 +135,14 @@ class Bridge:
                 with self.guard:
                     self.asked.pop((kept['project'], kept['commit']), None)
                     self.request(kept['project'], kept['commit']).unlink(missing_ok=True)
+
+    def write_down(self):
+        """When the phones were ready, taken and over. Not from the threads that serve them: these may not wait for a disk."""
+        if self.notes:
+            built = Built(self.forge.root / FILE)
+            while self.notes:
+                built.phone(*self.notes.pop(0))
+            built.close()
 
     # ---- for the runner's thread
 
