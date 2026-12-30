@@ -577,6 +577,75 @@ class Overdue(unittest.TestCase):
         self.assertEqual(self.db.value('SELECT head FROM work WHERE id = 1'), 'h1b')
 
 
+class Receipt(unittest.TestCase):
+    """A merge and the new main version it made are told one after the other, and the engine may take a step, or start anew, in between."""
+
+    def setUp(self):
+        self.db = db = Store()
+        furnish(db)
+        self.p = db.value("SELECT id FROM project WHERE name = 'atlas'")
+        self.t = 100000.0
+        db.set('time', self.t), db.set('clock', self.t), db.set('mode', 'running')
+        db.write('UPDATE machine SET up = 1, heard_at = ?', self.t)
+        db.write("UPDATE project SET tip = 'm0', tip_version = 1, checks = ? WHERE id = ?", '["test"]', self.p)
+        for n in (1, 2):
+            db.add('work', project=self.p, title=f'job {n}', why='Words.', checks=['test'], minutes_limit=100, made_at=0, head=f'h{n}', built_on='m0')
+        a = db.row("SELECT id, model FROM agent WHERE role = 'test'")
+        s = db.add('session', agent=a['id'], machine=db.value("SELECT id FROM machine WHERE name = 'linux'"), memory_mb=1, model=a['model'], project=self.p, work=1, task='check', about='test', head='h1', tip='m0', reason='check', fence='s1', started_at=1, progress_at=1, deadline=9)
+        db.write("UPDATE session SET ended_at = 2, ending = 'done', released_at = 2 WHERE id = ?", s)
+        db.add('trial', session=s, project=self.p, head='h1', tip='m0', result='passed')
+        db.add('effect', key='merge:1:0', project=self.p, work=1, kind='merge', data={'head': 'h1', 'tip': 'm0'}, made_at=self.t)
+
+    def wanted(self, after=0):
+        """Which commits would be tested now, by an engine that has just started. '' is the main branch."""
+        self.db.set('time', self.t + after)
+        engine = Engine(self.db)
+        engine.look()
+        return sorted((w['head'] if w else '') for _, _, p, w, about, *_ in engine.turns() if about == 'test' and p['id'] == self.p)
+
+    def tip(self, tip='m1', version=2, after=1):
+        Engine(self.db).report(self.t + after, {'kind': 'tip', 'project': 'atlas', 'tip': tip, 'version': version})
+
+    def receipt(self, on='m0', ok=True, after=2, tip='m1', version=2):
+        Engine(self.db).report(self.t + after, {'kind': 'effect', 'key': 'merge:1:0', 'project': 'atlas', 'ok': ok, 'tip': tip, 'version': version, 'on': on})
+
+    def test_the_tip_first_and_the_receipt_first(self):
+        self.tip()
+        self.assertEqual(self.wanted(1.5), ['h2'])             # another job needs its tests on the new version in any case
+        self.receipt()
+        self.assertEqual(self.wanted(3), ['h2'])
+
+    def test_the_receipt_first(self):
+        self.receipt()
+        self.assertEqual(self.wanted(3), ['h2'])
+        self.tip(after=4)
+        self.assertEqual(self.wanted(5), ['h2'])
+
+    def test_another_parent_than_the_tested_one(self):
+        self.tip()
+        self.receipt(on='somebody else')
+        self.assertEqual(self.wanted(3), ['', 'h2'])
+
+    def test_a_merge_that_did_not_happen(self):
+        self.tip('pushed')
+        self.receipt(ok=False, tip='pushed')
+        self.assertEqual(self.wanted(3), ['', 'h1', 'h2'])
+
+    def test_no_receipt_at_all(self):
+        self.tip()
+        self.tip('m2', 3, after=100)                           # that it moves again gives nobody a new time to wait
+        self.assertEqual(self.wanted(115), ['h2'])
+        self.assertEqual(self.wanted(125), ['', 'h1', 'h2'])
+
+    def test_other_projects_do_not_wait(self):
+        self.tip()
+        self.db.write("UPDATE project SET tip = 'x1' WHERE name = 'letters'")
+        self.db.set('time', self.t + 2)
+        engine = Engine(self.db)
+        engine.look()
+        self.assertTrue([1 for _, _, p, w, about, *_ in engine.turns() if about == 'test' and p['name'] == 'letters'])
+
+
 class Account(unittest.TestCase):
     """Why something waited is kept, and the time of each job adds up."""
 

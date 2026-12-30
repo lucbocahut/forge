@@ -59,6 +59,8 @@ What was refused comes back once as the event `refused` {title, wanted, refused}
 
 When the last work of an issue is merged, the manager gets `merged` with the title, `why` and changes of each work, beside the issue's text. It plans what is missing or says `nothing`. Only after that answer, and once all is released, Forge closes the issue.
 
+The new main version is often known a moment before the receipt of the merge that made it. So when the main branch moves while a merge is under way, the tests of main and of the merged job wait until the receipt is there, for two minutes at most. Other jobs go on. If the merge was made on the version that was tested, nothing is tested again.
+
 A Mac build says something about one commit alone. So when the main branch moved, the next to merge gets a new commit on top of it (`update`, answered by `published`) and all its checks run again. Only one at a time, and for at most six hours the others wait for it; an urgent job may pass.
 
 The fact `waits` {fence} says that Forge itself still gets something ready for a session that has not begun, such as its image. That time is not the session's: its start and its end move along, and it does not end as `away`.

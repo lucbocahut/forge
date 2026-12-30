@@ -91,8 +91,10 @@ class World:
         self.builds, self.mac_free, self.mac_silent = {}, 0.0, 0.0     # what GitHub's runner on the Mac did with each commit; until when the Mac is off; how often it fails by itself
         self.on_mac, self.asked_for = None, None     # the one build that has the Mac, also while it holds its simulator; since when a builder with a workshop wants to be next
         self.behind_main = 0                 # minutes the Mac held a simulator for a commit that the main branch had moved past
+        self.receipt, self.proven, self.for_nothing = .2, {}, []       # minutes from the new main version to the receipt of the merge that made it; what such versions came from; tests of them that began all the same
         self.idle, self.once_more = 0.0, []   # minutes the Mac held a simulator for an inspector that nothing but Forge kept away; good commits built again only for their inspector
         self.workshop, self.desks, self.shop = workshop, {}, None      # a builder that tries things on the Mac: what is left of each of its jobs, and who has the Mac
+        self.too_long = []                   # waits for a workshop of more than one build that no builder had earned
         self.line, self.behind, self.mac_minutes = [], [], (15, 20)    # builds that came meanwhile; minutes they waited for a workshop; how long a build takes, at least and by chance
         self.asks, self.waits_behind = True, 0  # whether a build asks first if it is needed; minutes a commit on top of the main branch waited for builds of commits that were behind it when they began
         self.blind = None                     # how often an iPhone builder without a workshop hands in what the Mac refuses. None: as often as other mistakes
@@ -265,6 +267,8 @@ class World:
         if c['about'] == 'simulator' and self.db.value('''SELECT 1 FROM work w JOIN json_each(w.checks) k WHERE w.id = ? AND k.value NOT IN ('simulator', 'test') AND w.dropped IS NULL
                 AND (w.head <> ? OR NOT EXISTS (SELECT 1 FROM verdict WHERE work = w.id AND head = w.head AND name = k.value AND passed))''', c['work'], c['head']):
             self.wrong('an inspector with the simulator for a commit that was replaced or has not passed the rest')
+        if c['about'] == 'test' and c['tip'] in self.proven and c['head'] in (None, self.proven[c['tip']]):
+            self.for_nothing.append(c['tip'])
         self.seen[fence] = c
         for other in m['live'].values():
             if other['agent'] == c['agent']:
@@ -331,7 +335,10 @@ class World:
 
     def close_shop(self):
         since, self.shop, self.asked_for = self.asked_for, None, None
-        self.behind += [self.now - max(b['put'], since) for b in self.line]
+        waits = [self.now - max(b['put'], since) for b in self.line]
+        self.behind += waits
+        if 'until' not in json.loads(self.db.setting('mac', '{}')):
+            self.too_long += [m for m in waits if m > 7]      # the builder had not waited so long that it may have the Mac for a while
         self.next_build()
 
     def power(self, battery, charger_w=0):
@@ -825,6 +832,9 @@ class World:
             self.wrong('merged a Mac build of something else')
         pull['state'] = 'merged'
         self.apply_merge(p, h['work'], c['head'])
+        self.proven[self.main[p][-1]['tip']] = c['head']
+        if self.rnd.random() >= self.lost_hooks:
+            self.tell(.1, kind='tip', project=p, tip=self.main[p][-1]['tip'], version=len(self.main[p]) - 1)
         return {'ok': True, 'on': on}
 
     def apply_merge(self, p, work, head):
@@ -876,7 +886,7 @@ class World:
             self.effects[key] = extra
             if self.lost_hooks and self.rnd.random() < self.lost_hooks:
                 return                        # done, but nobody heard: it is asked again
-        self.tell(.1, **{'kind': 'effect', 'key': key, 'project': c['project'], **self.effects[key]})
+        self.tell(.1 + (self.receipt if kind == 'merge' else 0), **{'kind': 'effect', 'key': key, 'project': c['project'], **self.effects[key]})
 
     def do_sync(self, c):
         p = c['project']
