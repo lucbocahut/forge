@@ -281,14 +281,16 @@ class Engine(Reports):
     # ---- failures of one job
 
     def build_failures(self, w):
-        return self.db.value("SELECT count(*) FROM session s WHERE work = ? AND id > ? AND task = 'build' AND ending IN ('lost', 'quiet', 'late', 'failed') AND " + UNBLOCKED, w['id'], w['fresh_from']) \
-            + self.db.value('''SELECT count(*) FROM (SELECT head FROM verdict WHERE work = ?1 AND session > ?2 AND NOT passed AND counts
+        ended = self.db.value("SELECT count(*) FROM session WHERE work = ? AND id > ? AND task = 'build' AND ending IN ('lost', 'quiet', 'late', 'failed')", w['id'], w['fresh_from'])
+        if ended:
+            ended -= self.db.value(f"SELECT count(*) FROM session s WHERE work = ? AND id > ? AND task = 'build' AND ending = 'failed' AND NOT {UNBLOCKED}", w['id'], w['fresh_from'])
+        return ended + self.db.value('''SELECT count(*) FROM (SELECT head FROM verdict WHERE work = ?1 AND session > ?2 AND NOT passed AND counts
                 UNION SELECT head FROM public WHERE work = ?1 AND after > ?2 AND state = 'failed')''', w['id'], w['fresh_from']) \
             + self.db.value("SELECT count(*) FROM effect WHERE work = ? AND kind = 'publish' AND state = 'refused' AND (SELECT id FROM session WHERE fence = json_extract(data, '$.session')) > ?", w['id'], w['fresh_from'])
 
     def blocks(self, w):
         """How often a builder lacked something: in these tries, and in the earlier work that this one replaces."""
-        return self.db.value(f'''SELECT count(*) FROM event e JOIN session s ON e.kind = 'blocked' AND e.key = 'blocked:' || s.id WHERE s.work = ?1 AND s.id > ?2 OR e.kind = 'blocked' AND s.work IN ({REPLACED})''', w['id'], w['fresh_from'])
+        return self.db.value(f'''SELECT count(*) FROM session s WHERE (work = ?1 AND id > ?2 OR work IN ({REPLACED})) AND task = 'build' AND ending = 'failed' AND NOT {UNBLOCKED}''', w['id'], w['fresh_from'])
 
     def check_failures(self, w):
         return self.db.all("SELECT agent FROM session WHERE work = ? AND id > ? AND task = 'check' AND head IS ? AND ending IN ('lost', 'quiet', 'late', 'failed')", w['id'], w['fresh_from'], w['head'])
@@ -302,12 +304,16 @@ class Engine(Reports):
                 AND w.id NOT IN (SELECT work FROM held)'''):
             if self.open_session(w['id']):
                 continue
-            if not self.db.value('SELECT 1 FROM session WHERE work = ? LIMIT 1', w['id']):      # nothing tried yet, so nothing failed
+            last = self.db.row('SELECT id, ending FROM session WHERE work = ? ORDER BY id DESC LIMIT 1', w['id'])
+            if not last:                   # nothing tried yet, so nothing failed
                 self.nobody(w)
                 continue
-            refused = self.db.value('''SELECT count(*) FROM effect WHERE work = ?1 AND kind IN ('merge', 'update') AND state = 'refused' AND json_extract(data, '$.head') = ?2 AND json_extract(data, '$.tip') = (SELECT tip FROM project WHERE id = ?3)
-                AND ended_at > coalesce((SELECT max(handled_at) FROM event WHERE work = ?1 AND kind = 'tries'), -1)''', w['id'], w['head'], w['project'])
-            if self.rule('four') and (self.build_failures(w) >= TRIES or self.blocks(w) >= TRIES or len(self.check_failures(w)) >= TRIES or refused >= TRIES):
+            refused = [r[0] for r in self.db.all("SELECT ended_at FROM effect WHERE work = ? AND kind IN ('merge', 'update') AND state = 'refused' AND json_extract(data, '$.head') = ? AND json_extract(data, '$.tip') = (SELECT tip FROM project WHERE id = ?)",
+                                                 w['id'], w['head'], w['project'])]
+            if len(refused) >= TRIES:              # those before the manager's decision do not count again
+                decided = self.db.value("SELECT max(handled_at) FROM event WHERE project = ? AND work = ? AND kind = 'tries'", w['project'], w['id']) or 0
+                refused = [t for t in refused if t > decided]
+            if self.rule('four') and (self.build_failures(w) >= TRIES or last['ending'] == 'failed' and last['id'] > w['fresh_from'] and self.blocks(w) >= TRIES or len(self.check_failures(w)) >= TRIES or len(refused) >= TRIES):
                 self.stuck(w)
             else:
                 self.nobody(w)
@@ -639,11 +645,11 @@ class Engine(Reports):
         wish = [a for a in able if a['id'] == w['wish']]
         if wish and w['wish_by'] == 'person':
             return wish, bool(past)
-        used, second = {r['agent'] for r in past}, self.build_failures(w) >= 2 and self.rule('other')
+        used, second = {r['agent'] for r in past}, past and self.build_failures(w) >= 2 and self.rule('other')
         if past and past[0]['blocked']:                # the manager just said how to go on, and perhaps with whom
             lacked = {r['agent'] for r in past if r['blocked']}
             return sorted(able, key=lambda a: (a['id'] != w['wish'], a['id'] in lacked, a['id'] in used)), not second
-        if past and second:
+        if second:
             last = past[0]
             for tier in ([a for a in able if a['model'] != last['model'] and a['id'] not in used], [a for a in able if a['id'] not in used], [a for a in able if a['id'] != last['agent']]):
                 if tier:
