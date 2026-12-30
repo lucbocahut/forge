@@ -22,6 +22,7 @@ CREATE TEMP TRIGGER t4 AFTER UPDATE OF dropped ON main.work BEGIN INSERT INTO se
 CREATE TEMP TRIGGER t5 AFTER INSERT ON main.session BEGIN INSERT INTO seen (kind, id) VALUES ('session_started', NEW.id); END;
 CREATE TEMP TRIGGER t6 AFTER UPDATE OF ended_at ON main.session BEGIN INSERT INTO seen (kind, id) VALUES ('session_ended', NEW.id); END;
 CREATE TEMP TRIGGER t7 AFTER INSERT ON main.verdict WHEN NEW.name <> 'test' BEGIN INSERT INTO seen (kind, id) VALUES ('check', NEW.session); END;
+CREATE TEMP TRIGGER tf AFTER DELETE ON main.verdict BEGIN INSERT INTO seen (kind, id) VALUES ('check_overruled', OLD.session); END;
 CREATE TEMP TRIGGER t8 AFTER INSERT ON main.trial BEGIN INSERT INTO seen (kind, id) VALUES ('check', NEW.session); END;
 CREATE TEMP TRIGGER t9 AFTER INSERT ON main.release BEGIN INSERT INTO seen (kind, id) VALUES ('release_started', NEW.id); END;
 CREATE TEMP TRIGGER ta AFTER UPDATE OF state ON main.release BEGIN INSERT INTO seen (kind, id)
@@ -90,6 +91,8 @@ def apply(state, event):
         state['sessions'][e['session']].update(ended=event['at'], outcome=e['outcome'])
     elif kind == 'check':
         state['checks'][e['session']] = {k: e[k] for k in ('session', 'work', 'head', 'name', 'passed')}
+    elif kind == 'check_overruled':
+        state['checks'].pop(e['session'])
     elif kind == 'release_started':
         state['releases'][e['release']] = {'id': e['release'], 'project': e['project'], 'kind': e['release_kind'], 'target': e['target'], 'state': 'running', 'started': event['at'], 'ended': None}
     elif kind in ('release_succeeded', 'release_restored', 'release_failed'):
@@ -159,6 +162,8 @@ class Recorder:
                 add(kind, session=i, agent=new['sessions'][i]['agent'], work=new['sessions'][i]['work'], outcome=new['sessions'][i]['outcome'])
             elif kind == 'check':
                 add(kind, **new['checks'][i])
+            elif kind == 'check_overruled':
+                add(kind, session=i, work=new['sessions'][i]['work'])
             elif kind == 'release_started':
                 r = new['releases'][i]
                 add(kind, release=i, project=r['project'], release_kind=r['kind'], target=r['target'], works=[x[0] for x in db.all('SELECT work FROM shipped_in WHERE release = ? ORDER BY work', i)])

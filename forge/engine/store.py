@@ -8,10 +8,17 @@ import sqlite3
 # changed once a version with it was used; a new one goes to the end. `PRAGMA user_version` says how many a store has had.
 STEPS = (
     'ALTER TABLE machine ADD COLUMN power TEXT',
+    'DROP TRIGGER verdict_kept',
+    '''CREATE TRIGGER verdict_kept BEFORE DELETE ON verdict WHEN OLD.passed OR NOT OLD.counts OR OLD.name IN ('test', 'mac', 'security')
+  OR OLD.head IS NOT (SELECT head FROM work WHERE id = OLD.work)
+  OR NOT EXISTS (SELECT 1 FROM event e JOIN work w ON w.project = e.project WHERE w.id = OLD.work AND e.key = 'overruled:' || OLD.work || ':' || OLD.head || ':' || OLD.name || ':' || OLD.session)
+BEGIN SELECT RAISE(ABORT, 'a verdict never goes, unless a manager overruled the finding'); END''',
 )
 # The way back from each step, for an update that fails after it: the earlier version then goes on with everything that was written since.
 BACK = (
     'ALTER TABLE machine DROP COLUMN power',
+    """CREATE TRIGGER verdict_kept BEFORE DELETE ON verdict BEGIN SELECT RAISE(ABORT, 'a verdict never goes'); END""",
+    'DROP TRIGGER verdict_kept',
 )
 
 

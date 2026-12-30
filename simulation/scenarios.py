@@ -1138,6 +1138,33 @@ def _(w):
     return lambda: say(built_a_good_commit_again=w.once_more, held_the_mac_for_nobody=w.idle > 12, asked_something=asked(w))
 
 
+@scenario('An inspector asks for what the issue does not ask for', 3)
+def _(w):
+    w.at(8 * H, lambda: w.issue('atlas', 20, fail=0, checks=['tryout', 'privacy'], picky='code'))
+    w.at(12 * H, lambda: w.issue('atlas', 20, fail=0, checks=['tryout', 'privacy'], picky='privacy'))
+    w.at(16 * H, lambda: w.issue('pocket', 20, fail=0, checks=['simulator'], picky='simulator'))
+    return lambda: say(sent_a_builder_for_nothing=w.idled, built=[x for x in w.begun.values() if x > 1], said_it_again=[x for x in w.again.values() if x != 1],
+                       asked_twice=count(w, "(SELECT 1 FROM verdict v JOIN session s ON s.work = v.work AND s.about = v.name AND s.head = v.head AND s.ending = 'done' WHERE v.name <> 'mac' GROUP BY v.work, v.name HAVING count(*) > 2 - (SELECT count(*) = 0 FROM event WHERE work = v.work AND kind = 'overruled' AND json_extract(data, '$.check') = v.name))"), asked_something=asked(w))
+
+
+@scenario('An inspector says the same again although it was overruled', 3)
+def _(w):
+    w.at(8 * H, lambda: w.issue('atlas', 20, fail=0, picky='code', deaf=True))
+    return lambda: say(overruled=count(w, "event WHERE kind = 'overruled'") != 2, not_told=count(w, "event WHERE kind = 'failed' AND json_extract(data, '$.cause') = 'finding'") != 3, did_not_go_on=not w.yielded, asked_something=asked(w))
+
+
+@scenario('A manager wants to overrule the security inspector', 3)
+def _(w):
+    w.at(8 * H, lambda: w.issue('atlas', 20, fail=0, checks=['security'], picky='security', eager=True))
+    return lambda: say(overruled=count(w, "event WHERE kind = 'overruled'"), not_built_again=w.begun.get(1, 0) < 2, asked_something=asked(w))
+
+
+@scenario('A finding is overruled, and the Mac build of that commit failed', 3)
+def _(w):
+    w.at(8 * H, lambda: w.issue('pocket', 20, fail=0, first='mac', picky='code'))
+    return lambda: say(not_built_again=w.begun.get(1, 0) < 2, asked_something=asked(w))
+
+
 def chaos(seed, crash=True, without=(), layout='one mac', workshop=None):
     """A random week of disasters. The engine itself dies at random writes, all week."""
     w = World(seed, without, layout=layout, workshop=seed % 2 == 1 if workshop is None else workshop)
@@ -1159,6 +1186,8 @@ def chaos(seed, crash=True, without=(), layout='one mac', workshop=None):
                 spec['rounds'] = r.randint(2, 9)
             if r.random() < .12:
                 spec['ask'] = {'text': 'Which way?', 'final': r.random() < .3, 'unclear': r.random() < .5}
+            if r.random() < .1:
+                spec['picky'], spec['deaf'], spec['eager'] = r.choice(['code', *spec['checks']]), r.random() < .3, r.random() < .3
             if r.random() < .15:
                 spec['parts'] = [{'size': 15, 'after': r.choice((None, 1))}, {'size': 25, 'area': 'menu', 'after': r.choice((None, 0))}]
             w.at(d * DAY + r.randint(7 * H, 20 * H), lambda p=p, s=spec: w.issue(p, r.randint(8, 90), **s))

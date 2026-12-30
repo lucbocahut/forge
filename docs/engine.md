@@ -37,6 +37,7 @@ A builder may end with the outcome `waits`, reported as `result` {"waits": "mac"
 
 - `go_on` {work, why, wish, needs, lacks}. An empty `why` keeps the old one. The next builder begins at the last commit, also when it is somebody else. With `lacks` the manager says which ability no agent here has: the work rests and one question tells the person. It goes on by itself once an agent can do it.
 - `drop`, with smaller pieces in `works` if it likes.
+- `overrule` {work, check, why}, for a finding that does not count while the commit is right as it is. No builder is sent. The verdict goes, the event `overruled` keeps the finding and the reason, the same commit goes on with its inspection, and what it passed stays passed. That check runs again with `overruled` in its command, so the inspector knows what was taken back and why. `may_be_overruled` in the event names the checks for which this is possible: only an inspector's opinion about the last commit, never the tests, the Mac build, a conflict or security, and at most twice for each check of a work. Anything else stands, and a builder goes on as after `go_on`. The store itself refuses to lose any other verdict.
 - `leave_out`, for a check that cannot be done and that a manager added. The verdict then has `passed` and not `counts`, with the reason. The checks a project always wants, also those for certain files, stay.
 
 `because` {work, text} is the cause in the manager's words. It stands in `history` as `Why it failed (cause): ...`, to be counted.

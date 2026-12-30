@@ -91,6 +91,7 @@ class World:
         self.stays_away = 0                   # how often a builder gave its place back
         self.wishes = 0                       # how often the manager names a builder after a failure
         self.begun, self.told, self.ways = {}, set(), ('go on',)       # sessions of builders for each work; works with new words; what a manager does with work that failed four times
+        self.yielded, self.idled, self.again = set(), {}, {}    # works that got what an inspector wanted beyond the issue; builders who found nothing to do; how often such an inspector said it
         self.left_out = set()                 # checks that a manager left out, for each work
         self.kept, self.packages = {}, []                             # results on the machines; packages made: (machine, project, lock)
         self.passed = set()                   # (head, tip) for tests, (head, name) for inspectors
@@ -437,6 +438,11 @@ class World:
             return {'failed': 'The commit in the assignment is not here.', 'cannot': True, 'missing': [{'kind': 'access', 'name': 'the older commit', 'why': 'There is only the main branch.'}]}
         if spec.get('ability') and spec['ability'] not in json.loads(self.db.value('SELECT can FROM agent WHERE name = ?', c['agent'])):
             return {'failed': 'It cannot be done with what is here.', 'cannot': True, 'missing': [{'kind': 'tool', 'name': spec['ability'], 'why': 'The job needs it.'}]}
+        if spec.get('picky') and c['head'] and not self.heads[c['head']]['bugs']:     # nothing is wrong; told twice, it does what the inspector wants
+            self.idled[work] = self.idled.get(work, 0) + 1
+            if self.idled[work] == 1:
+                return {'failed': 'it changed nothing'}
+            self.yielded.add(work)
         left = self.heads[c['head']].get('left', 0) if c['head'] else spec.get('rounds', 0)
         chance = spec.get('fail', .15) * (.5 if n else 1)
         bugs = {'code'} if spec.get('impossible') or spec.get('hard_for') == c['model'] else {k for k in ('test', 'code', *(['mac'] if p == MAC_PROJECT else []), *spec.get('checks', ())) if self.rnd.random() < (self.sight(c, n) if k == 'mac' and self.sight(c, n) is not None else chance / 2)}
@@ -604,6 +610,9 @@ class World:
             if self.spec(c).get('cannot') == c['about']:
                 return {'failed': 'It needs a real phone, and there is none.', 'cannot': True}
             ok = c['about'] not in head['bugs']
+            if ok and c['about'] == self.spec(c).get('picky') and c['work'] not in self.yielded and (not c['overruled'] or self.spec(c).get('deaf')):
+                self.again[c['work']] = self.again.get(c['work'], 0) + 1
+                return {'passed': False, 'findings': [{'where': 'a.py:1', 'problem': 'The issue does not ask for it, but it would be nicer.', 'happens_when': 'Always.'}], 'looked_at': ['a.py']}
             if ok:
                 self.passed.add((c['head'], c['about']))
             by = {s['model'] for s in self.seen.values() if s['task'] == 'build' and s['work'] == c['work']}
@@ -627,7 +636,7 @@ class World:
 
     def do_manage(self, c):
         """A manager that reads its events. It knows the issue, not what other sessions knew."""
-        out, p = {'works': [], 'ask': [], 'drop': [], 'go_on': [], 'because': [], 'leave_out': [], 'nothing': []}, c['project']
+        out, p = {'works': [], 'ask': [], 'drop': [], 'go_on': [], 'because': [], 'leave_out': [], 'overrule': [], 'nothing': []}, c['project']
         planned = {e['number'] for e in c['events'] if e['kind'] == 'issue'}
         for w, data in {e['work']: json.loads(e['data']) for e in c['events'] if e['kind'] == 'failed'}.items():
             self.advise(out, p, self.db.row('SELECT * FROM work WHERE id = ?', w), data, planned)
@@ -699,6 +708,10 @@ class World:
         if data.get('may_be_left_out') and spec.get('cannot') == data['check']:
             out['leave_out'].append({'work': w['id'], 'check': data['check'], 'why': data['tries'][-1]['ended']})
             self.left_out.add((w['id'], data['check']))
+            return
+        picky = spec.get('picky')
+        if picky and w['head'] and w['id'] not in self.yielded and self.heads[w['head']]['bugs'] <= {'mac'} and (picky in data['may_be_overruled'] or spec.get('eager') and any(f['check'] == picky for f in data['findings'])):
+            out['overrule'].append({'work': w['id'], 'check': picky, 'why': 'The issue does not ask for it.'})
             return
         early = len(data['tries']) + len(data['findings']) < 6 and self.rnd.random() < .97
         way = self.ways[0] if len(self.ways) == 1 else 'go on' if early else self.rnd.choice(self.ways)
