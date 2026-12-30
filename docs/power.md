@@ -13,7 +13,7 @@ A laptop can say "charging" and still run empty, because the charger is too weak
 
 - **One message for each charger**, at most once a day. It goes away when another charger is connected or the battery is fine again.
 - **Failed while the processors were held back:** tests, Mac builds and agents that took too long count against nobody. Tests and Mac builds run again when the processors are free. After three such builds of the same commit the answer counts.
-- **Somebody else builds an app on the same Mac:** Forge waits with its own app builds, for an hour at most.
+- **Somebody else builds an app on the same Mac:** Forge builds beside them. It waits, for an hour at most, only when something is short: the battery is at "little" or worse, the processors are held back, or less than 24 GB of memory are free. Forge itself still never has two simulators.
 - **No word from the Mac:** after 10 minutes "enough" becomes "little". Without a battery, or without this setup, nothing changes.
 - The resources screen shows the charger, the use, the battery and what follows from them.
 - `forge status` says why less begins and until when, such as "waits: battery 20%, goes on at 30%".
@@ -23,11 +23,16 @@ A build that GitHub already started on the Mac cannot be stopped by Forge. It en
 
 The rules are in `forge/machines/power.py`, with a simulator in `simulation/resources.py`.
 
+**Why 24 GB.** One simulator with its build takes 9 to 14 GB ([measured](workshop.md)). The other 10 GB are the margin: the virtual machines and the other build may still take more than they hold now. Measured on a Mac with 64 GB, with two virtual machines of 32 and 8 GB and one simulator running its tests: 50% free, so 32 GB, and 1.9 GB of swap in use. With a second simulator and its build beside it, seen once: 38% free, so 24 GB, and 3.5 GB of swap. How much slower the tests are then has not been measured.
+
+In the simulator, 40 weeks with somebody who builds apps for six hours a day: minutes in which work waits for them went from 1941 to 5 in a week, and an iPhone job took 176 minutes instead of 212. No app check failed because of it. Of the tests on Linux 4.9 failed in a week instead of 4.2, because both want the same processors.
+
 ## The reader
 
-Forge runs in a virtual machine and cannot see the battery. So `forge/mac/reader.py` runs on the Mac every two minutes. It sends five numbers and ends: battery, watts of the charger, watts in use, how fast the processors are, and how many app builds and simulators of others are running.
+Forge runs in a virtual machine and cannot see the battery. So `forge/mac/reader.py` runs on the Mac every two minutes. It sends six numbers and ends: battery, watts of the charger, watts in use, how fast the processors are, how many app builds and simulators of others are running, and how many GB of memory are free (what `memory_pressure` shows).
 
-- It needs no special rights. It reads `pmset`, `ioreg` and the list of programs, and does a tiny calculation.
+- Old and new work together. A reader that does not say how much memory is free makes Forge wait for others as before. A Forge that does not know this number refuses it, and the reader then sends the rest without it.
+- It needs no special rights. It reads `pmset`, `ioreg`, `sysctl` and the list of programs, and does a tiny calculation.
 - It goes one way. Forge answers with "taken" or "refused" and nothing else, and the reader does nothing with it.
 - Forge checks every number when it arrives. Anything else is refused.
 - A build on the Mac can reach the same door. It does not have the key, so it cannot pretend.
@@ -61,3 +66,5 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/forge.power.plist
 The resources screen shows "Power" within two minutes. If not, `last-error.txt` in that folder says why. `launchctl bootout gui/$(id -u)/forge.power` ends it.
 
 The first run remembers how fast the processors are, so do it when the Mac is not held back. To measure anew, delete the file `fastest`.
+
+**A newer reader:** copy `forge/mac/reader.py` over the one in the folder. The next run, within two minutes, uses it. Nothing has to be started again.

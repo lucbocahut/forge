@@ -1,0 +1,9 @@
+name: Wait for others
+description: Waits while another account of this Mac builds an app or has a simulator open, but only when power or memory is short. After 15 minutes the build goes on in any case.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: exec /usr/bin/python3 -I "$GITHUB_ACTION_PATH/../others.py"
+      env:
+        FORGE_HEAD: ${{ github.event.pull_request.head.sha }}

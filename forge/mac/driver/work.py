@@ -19,9 +19,10 @@ from urllib.request import Request
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[3])]
 import look
+import others
 from forge.mac.phones import Mac, Over, Phones
 
-XCODEBUILD, XCRUN, PS = ['/usr/bin/xcodebuild'], ['/usr/bin/xcrun'], ['/bin/ps', '-axo', 'uid=,ucomm=']
+XCODEBUILD, XCRUN = ['/usr/bin/xcodebuild'], ['/usr/bin/xcrun']
 LONGEST = 85 * 60
 SLOWEST, START = 28 * 60, 4 * 60
 UNUSED = 2 * 60                    # seconds until the simulator is turned off
@@ -277,9 +278,8 @@ class Simulator:
         self.used = time.monotonic()
 
     def taken(self):
-        """Whether any simulator is on, whoever has it, or somebody else builds."""
-        lines = [line.split() for line in subprocess.run(PS, capture_output=True, text=True, timeout=30).stdout.splitlines()]
-        return any(line[1:] == ['launchd_sim'] or line[1:] == ['xcodebuild'] and line[0] != str(os.getuid()) for line in lines)
+        """Never a second simulator of this account. Beside somebody else's there is room, unless power or memory is short."""
+        return (os.getuid(), 'launchd_sim') in others.programs() or others.anybody() and others.short(self.checkout.temp)
 
     def rest(self):
         if self.on and time.monotonic() - self.used > UNUSED:

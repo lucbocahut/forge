@@ -83,7 +83,7 @@ def judge(now, head, run, jobs, *, since, runner, trusted, used, builds=1, runs=
         why = WHY[what]
         if what == 'waited' and not again:
             why = (f'The Mac is too busy: others used {seen.others[0]:.0f} of its {seen.others[1]} processors, and something did not start, answer or appear in time.'
-                   if seen.busy() else 'Each build of this commit stopped at something else that did not start, answer or appear in time.') + f' This was build {builds}.' + (f' Last seen: {str(found[0])[:PLACE]}' if found else '')
+                   if seen.busy() else 'Somebody else had a simulator open on the Mac, and something did not start, answer or appear in time.' if seen.beside else 'Each build of this commit stopped at something else that did not start, answer or appear in time.') + f' This was build {builds}.' + (f' Last seen: {str(found[0])[:PLACE]}' if found else '')
         return answer('machine', what=what, why=why, again=again, sure=sure, seen=[str(f) for f in found])
 
     seen = None
@@ -130,7 +130,7 @@ def judge(now, head, run, jobs, *, since, runner, trusted, used, builds=1, runs=
     if waited:
         known = {f.same() for f in logs.read(before).waited} if before else set()
         again = [f for f in waited if f.same() in known]
-        if builds >= BUILDS and again and not seen.busy():     # twice the same, and nobody else took the Mac
+        if builds >= BUILDS and again and not seen.busy() and not seen.beside:     # twice the same, and nobody else was in the way
             return failed(again, 'likely')
         return machine('waited', 'likely' if builds < BUILDS else 'unclear', waited)
     if built == 'cancelled' or job['conclusion'] == 'cancelled':
