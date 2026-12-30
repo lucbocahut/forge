@@ -6,6 +6,8 @@ import threading
 import time
 
 from forge.box.runner import NotYet
+from forge.engine import Engine
+from forge.engine.needed import unneeded
 from forge.engine.reports import awaits_simulator
 from forge.github.wire import Away, Wire
 from forge.mac import check
@@ -36,6 +38,23 @@ def running(forge, project, paper, name=check.JOB):
             or not job or job['status'] != 'in_progress' or job['runner_id'] != project.mac:
         raise Wrong('not a build that runs on its Mac now')
     return run, (run['run_number'], attempt)
+
+
+def not_needed(forge, store, paper):
+    """A build that is about to begin asks whether it should -> why not, or None."""
+    project, pull = named(forge, paper)
+    if pull == project.workshop:
+        return None
+    head = running(forge, project, paper)[0]['head_sha']
+    db = store(forge.path)
+    try:
+        db.db.execute('PRAGMA busy_timeout = 3000')            # the build does not wait longer for an answer
+        why = unneeded(Engine(db), project.repo, head)
+    finally:
+        db.db.close()
+    if why:
+        LOG.info('%s: %s is not built: %s', project.repo, head[:9], why)
+    return why
 
 
 class Bridge:
@@ -103,5 +122,5 @@ class Bridge:
                     self.never[at] = NO_STEP if seen['state'] == 'passed' else seen.get('why') or 'The Mac could not build this commit again.'
                     self.asked.pop(at, None)
                 self.forge.hands.poke()
-            elif hub.github.want(now, {'do': 'again', 'key': f'phone:{c["head"]}:{seen["builds"]}', 'work': c['work'], 'head': c['head']}):
+            elif hub.github.want(now, {'do': 'again', 'key': f'phone:{c["head"]}:{seen["runs"]}', 'work': c['work'], 'head': c['head']}):
                 LOG.info('%s: %s is built once more for its inspector', *at)

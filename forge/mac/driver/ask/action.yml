@@ -1,0 +1,13 @@
+name: Ask Forge
+description: Asks Forge whether this commit is still needed. If not, FORGE_NEEDED is "no" for the steps after it. No answer within a few seconds means that it is built.
+inputs:
+  port:
+    description: Where Forge listens on 127.0.0.1 of this Mac
+    default: "8792"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: exec /usr/bin/python3 -I "$GITHUB_ACTION_PATH/../ask.py"
+      env:
+        FORGE_PORT: ${{ inputs.port }}

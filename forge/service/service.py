@@ -35,7 +35,7 @@ from .logins import Lost
 from .proofs import Proofs, ground
 from .sandbox import HOURS
 from .settings import MAC, furnish, on_a_phone, on_the_mac
-from .simulator import Bridge
+from .simulator import Bridge, not_needed
 from .workshop import Shop
 
 LOG = logging.getLogger('forge')
@@ -452,7 +452,7 @@ class Phones(Part):
         super().open()
         f = self.forge
         self.books = [*([f.shop.shops] if f.shop else []), *([f.bridge.phones] if f.bridge else [])]
-        f.door = Door(self.books, f.settings.phones)
+        f.door = Door(self.books, f.settings.phones, unneeded=lambda paper: not_needed(f, Store, paper))
         threading.Thread(target=f.door.serve_forever, daemon=True).start()
 
     def turn(self):
