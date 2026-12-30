@@ -14,13 +14,13 @@ H, DAY = 60, 1440
 CREW = [  # name, role, model, machine (None: any that offers what it needs), GB, can
     ('Ember', 'builder', 'claude', None, 8, ['ios']), ('Bolt', 'builder', 'codex', 'linux', 8, ['database']), ('Juno', 'builder', 'claude', 'linux', 12, ['big', 'database']),
     ('Cleo', 'builder', 'claude', 'linux', 6, []), ('Dash', 'builder', 'codex', 'linux', 4, []), ('Iris', 'code', 'claude', 'linux', 3, []), ('Rune', 'code', 'codex', 'linux', 3, []),
-    ('Kit', 'tryout', 'claude', 'linux', 4, []), ('Moss', 'privacy', 'claude', 'linux', 3, []), ('Flint', 'security', 'codex', 'linux', 3, []), ('Pixel', 'simulator', 'codex', None, 8, []),
+    ('Kit', 'tryout', 'claude', 'linux', 4, []), ('Moss', 'privacy', 'claude', 'linux', 3, []), ('Flint', 'security', 'codex', 'linux', 3, []), ('Pixel', 'simulator', 'codex', 'linux', 2, []),
     ('Hoot', 'watch', 'claude', 'linux', 2, []), ('Tests 1', 'test', None, 'linux', 4, []), ('Tests 2', 'test', None, 'linux', 4, []), ('Mac builds', 'mac', None, 'mac', 10, [])]
 MAC_PROJECT = 'pocket'                         # an iPhone app: every commit is also built on the Mac, by GitHub
 PROJECTS = [('atlas', 'script', [{'name': 'logs', 'every': 86400}]), ('pocket', 'iphone', []), ('letters', 'merge', [])]
 THINGS = ['Search by date', 'Faster start', 'Clearer errors', 'Export to a table', 'Dark colors', 'Larger text', 'Undo for lists', 'Fewer notices', 'Shared folders', 'Better pictures', 'Sort by name', 'Offline notes',
           'Shorter sign-up', 'Print a page', 'Keyboard keys', 'Weekly summary']
-NEEDS = {'Mac builds': ['xcode'], 'Ember': ['xcode'], 'Pixel': ['xcode'], 'Kit': ['browser'], 'Bolt': ['database'], 'Juno': ['database']}
+NEEDS = {'Mac builds': ['xcode'], 'Ember': ['xcode'], 'Kit': ['browser'], 'Bolt': ['database'], 'Juno': ['database']}
 GB = 1024
 MACHINES = {  # name: size, never for agents, inside, offers
     'one mac': {'mac': (64, 12 + 6, None, {'xcode': 1}), 'linux': (32, 4, 'mac', {'browser': 2, 'database': 2})},
@@ -82,7 +82,9 @@ class World:
         self.results, self.pulls, self.by_person = {}, {}, set()      # what agents hold ready; pull requests; merged by a person
         self.public_fails, self.install_fails, self.takes = 0.0, False, True
         self.vague = False                    # a model at its limit does not say until when
-        self.builds, self.mac_free, self.mac_silent = {}, 0.0, 0.0     # what GitHub's runner on the Mac did with each commit; how often the Mac itself fails
+        self.builds, self.mac_free, self.mac_silent = {}, 0.0, 0.0     # what GitHub's runner on the Mac did with each commit; until when the Mac is off; how often it fails by itself
+        self.on_mac, self.asked_for = None, None     # the one build that has the Mac, also while it holds its simulator; since when a builder with a workshop wants to be next
+        self.idle, self.once_more = 0.0, []   # minutes the Mac held a simulator for an inspector that nothing but Forge kept away; good commits built again only for their inspector
         self.workshop, self.desks, self.shop = workshop, {}, None      # a builder that tries things on the Mac: what is left of each of its jobs, and who has the Mac
         self.line, self.behind, self.mac_minutes = [], [], (15, 20)    # builds that came meanwhile; minutes they waited for a workshop; how long a build takes, at least and by chance
         self.blind = None                     # how often an iPhone builder without a workshop hands in what the Mac refuses. None: as often as other mistakes
@@ -235,8 +237,8 @@ class World:
                 self.tell(1, kind='machine', name=n, version=m['version'], up=False)
             self.at(self.now + minutes, m.update, {'up': True})
             if n == 'mac':
-                for b in (b for builds in self.builds.values() for b in builds if self.now < b['end'] < 1e9):
-                    b.update(end=self.now + minutes, result='machine')
+                if self.on_mac and self.now < self.on_mac['end']:
+                    self.on_mac.update(end=self.now + minutes, result='machine')
                 self.mac_free = max(self.mac_free, self.now + minutes)
         if self.home == name:                 # the engine lives there, so nobody reports it
             self.off = (self.now, self.now + minutes)
@@ -249,6 +251,11 @@ class World:
             if fence in m['live']:
                 self.tell(kind='seen', fence=fence, version=m['version'])
             return
+        if c['about'] == 'simulator' and c['project'] == MAC_PROJECT and not self.phone(c):
+            return self.tell(kind='waits', fence=fence)
+        if c['about'] == 'simulator' and self.db.value('''SELECT 1 FROM work w JOIN json_each(w.checks) k WHERE w.id = ? AND k.value NOT IN ('simulator', 'test') AND w.dropped IS NULL
+                AND (w.head <> ? OR NOT EXISTS (SELECT 1 FROM verdict WHERE work = w.id AND head = w.head AND name = k.value AND passed))''', c['work'], c['head']):
+            self.wrong('an inspector with the simulator for a commit that was replaced or has not passed the rest')
         self.seen[fence] = c
         for other in m['live'].values():
             if other['agent'] == c['agent']:
@@ -277,7 +284,7 @@ class World:
         """One minute of a builder with a workshop: it writes, then it needs the Mac: 3 minutes for the first build there, and each small change takes a minute to write and 20 seconds to try."""
         c, mine = self.machines[machine]['live'].get(fence), self.shop if self.shop and self.shop['fence'] == fence else None
         if not c or c['hangs'] or c['stopping'] or c['ends'] <= self.now:
-            return (mine or self.line and not self.shop) and self.close_shop()
+            return (mine or self.asked_for is not None and not self.shop) and self.close_shop()
         desk, again = self.desks[c['work']], lambda n=0: self.at(self.now + 1, self.at_desk, fence, machine, n)
         if desk['write'] > 0:
             desk['write'] -= 1
@@ -299,7 +306,7 @@ class World:
         if self.machines['mac']['up'] and not self.engine.workshop(c['project'], 'new') and self.lane():
             self.shop = {'fence': fence, 'first': 3, 'since': self.now}
             return again()
-        if self.line and not self.shop and (waited >= 10 or self.engine.workshop(c['project'], 'new')):
+        if self.asked_for is not None and not self.shop and (waited >= 10 or self.engine.workshop(c['project'], 'new')):
             self.close_shop()                  # it does not come after all
         if waited < 10:
             return again(waited + 1)
@@ -309,21 +316,14 @@ class World:
 
     def lane(self):
         """Whether nothing is built on the Mac now. What did not begin yet goes behind the workshop."""
-        coming = sorted((b for builds in self.builds.values() for b in builds if self.now < b['end'] < 1e9), key=lambda b: b['begin'])
-        for b in coming:
-            if b['begin'] > self.now:
-                b.update(begin=1e12, end=1e12, put=self.now)
-                self.line.append(b)
-        self.mac_free = max((b['end'] for b in coming if b['end'] < 1e9), default=self.now)
-        return self.mac_free <= self.now
+        if self.asked_for is None:
+            self.asked_for = self.now
+        return self.on_mac is None
 
     def close_shop(self):
-        if self.shop:
-            self.shop, self.mac_free = None, self.now
-        line, self.line = self.line, []
-        for b in line:
-            self.behind.append(self.now - b['put'])
-            self.enter(b)
+        since, self.shop, self.asked_for = self.asked_for, None, None
+        self.behind += [self.now - max(b['put'], since) for b in self.line]
+        self.next_build()
 
     def power(self, battery, charger_w=0):
         self.tell(kind='power', machines=['mac', 'linux'] if self.layout['linux'][2] else ['mac'], battery=battery, charger_w=charger_w, used_w=40, speed=1, theirs=False)
@@ -489,16 +489,56 @@ class World:
             return
         long = self.mac_minutes[0] + self.mac_minutes[1] * self.rnd.random()
         result = 'machine' if self.rnd.random() < self.mac_silent else 'failed' if 'mac' in self.heads[head]['bugs'] else 'passed'
-        b = {'begin': 1e12, 'end': 1e12, 'result': result, 'put': self.now, 'long': long, 'about': (p, work, head)}
+        b = {'begin': 1e12, 'end': 1e12, 'result': result, 'put': self.now, 'long': long, 'about': (p, work, head), 'holds': None, 'user': None}
         self.builds.setdefault(head, []).append(b)
-        self.line.append(b) if self.shop or self.line else self.enter(b)
+        self.line.append(b)
+        self.next_build()
 
-    def enter(self, b):
-        b['begin'] = max(self.now + .5, self.mac_free)
-        self.mac_free = b['end'] = b['begin'] + b['long']
+    def next_build(self):
+        """In the order in which the commits came, whatever Forge is waiting for."""
+        if self.on_mac or self.asked_for is not None or not self.line:
+            return
+        self.on_mac = b = self.line.pop(0)
+        b['begin'] = max(b['put'] + .5, self.now, self.mac_free)
+        b['end'] = b['begin'] + b['long']
+        self.at(b['end'], self.built, b)
+
+    def built(self, b):
+        if self.now < b['end']:                # the Mac was off in between
+            return self.at(b['end'], self.built, b)
+        p, work, head = b['about']
         if b['result'] != 'passed':
-            p, work, head = b['about']
-            self.tell(b['end'] - self.now, kind='checks', project=p, work=work, head=head, state='failed', failed=['mac'])
+            self.tell(kind='checks', project=p, work=work, head=head, state='failed', failed=['mac'])
+        b['holds'] = self.now
+        self.hold(b, True)
+
+    def hold(self, b, wanted=False):
+        """A build that passed keeps its simulator open while an inspector uses it, and up to 16 minutes for one that is still to come."""
+        if b['result'] == 'passed' and self.machines['mac']['up']:
+            if any(b['user'] in m['live'] for m in self.machines.values()) or b['user'] is None and self.now - b['holds'] < 16 and self.wants_look(b['about']):
+                self.idle += b['user'] is None and not wanted and not self.db.value("SELECT 1 FROM session WHERE work = ? AND ended_at IS NULL AND NOT on_mac", b['about'][1])
+                return self.at(self.now + 1, self.hold, b)
+        self.on_mac = None
+        self.next_build()
+
+    def wants_look(self, about):
+        """As the service asks it: exactly this commit still waits for its inspector, and nobody sent it back."""
+        return bool(self.db.value("""SELECT 1 FROM work w WHERE w.id = ? AND w.head = ? AND w.merged IS NULL AND w.dropped IS NULL AND EXISTS (SELECT 1 FROM json_each(w.checks) WHERE value = 'simulator')
+            AND NOT EXISTS (SELECT 1 FROM verdict v WHERE v.work = w.id AND v.head = w.head AND (v.name = 'simulator' OR NOT v.passed))""", *about[1:]))
+
+    def phone(self, c):
+        """Whether the inspector has the simulator with its commit. If none is there or coming, the commit is built once more, up to four times in all."""
+        b, builds = self.on_mac, self.builds.get(c['head'], ())
+        if b and b['about'][2] == c['head'] and b['holds'] is not None and b['user'] is None and b['result'] == 'passed':
+            b['user'] = c['fence']
+            return True
+        if any(x['end'] > self.now for x in builds):
+            return False
+        if len(builds) >= 4:
+            return True                        # it starts without one, and would say so
+        self.once_more.append(c['head'])
+        self.build(c['project'], c['work'], c['head'])
+        return False
 
     def obey_look(self, c):
         """What `forge/mac` reads on GitHub. It says nothing while a build waits or runs."""

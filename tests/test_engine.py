@@ -404,6 +404,51 @@ class Workshop(unittest.TestCase):
         self.assertEqual(self.may(), 'The Mac cannot be reached.')
 
 
+class Place(unittest.TestCase):
+    """GitHub builds in its own order: a commit takes the place on the Mac once the Mac has answered about it."""
+
+    def setUp(self):
+        self.db = db = Store()
+        furnish(db)
+        self.p = p = db.value("SELECT id FROM project WHERE name = 'pocket'")
+        self.t = 100000.0
+        db.set('time', self.t), db.set('clock', self.t), db.set('mode', 'running')
+        db.write("UPDATE machine SET up = 1, heard_at = ?", self.t)
+        db.write("UPDATE project SET tip = 'm0', checks = ? WHERE id = ?", '["mac"]', p)
+        for n in (1, 2):
+            db.add('work', project=p, title=f'job {n}', why='Words.', checks=['mac'], minutes_limit=100, made_at=0, head=f'h{n}', built_on='m0')
+            db.add('effect', key=f'publish:h{n}', project=p, work=n, kind='publish', data={'head': f'h{n}'}, state='done', made_at=self.t, ended_at=self.t)
+
+    def mac(self, after=0, without=()):
+        self.db.set('time', self.t + after)
+        engine = Engine(self.db, without)
+        engine.look()
+        return [w['id'] for _, _, _, w, about, *_ in engine.turns() if about == 'mac']
+
+    def says(self, head, state='passed'):
+        Engine(self.db).report(self.t + 1, {'kind': 'done', 'fence': f'mac:0:{head}', 'result': {'head': head, 'state': state, 'finding': '', 'why': ''}})
+
+    def test_whichever_is_built_first_goes_first(self):
+        self.assertEqual((self.mac(), self.mac(without=('heard',))), ([], [1, 2]))
+        self.says('h2')
+        self.assertEqual(self.mac(2), [2])
+        self.says('h1', 'machine')                             # the Mac's own fault is an answer too
+        self.assertEqual(self.mac(3), [1, 2])
+
+    def test_a_new_build_or_a_new_commit_waits_for_its_own_answer(self):
+        self.says('h1')
+        self.db.add('effect', key='again:1', project=self.p, work=1, kind='again', data={'head': 'h1'}, state='done', made_at=self.t + 5, ended_at=self.t + 5)
+        self.assertEqual(self.mac(6), [])
+        self.says('h2')
+        self.db.write("UPDATE work SET head = 'h3' WHERE id = 2")
+        self.assertEqual(self.mac(7), [])
+
+    def test_a_silent_mac_is_noticed(self):
+        self.assertEqual((self.mac(159 * 60), self.mac(161 * 60)), ([], [1, 2]))
+        self.db.write("UPDATE machine SET up = 0 WHERE name = 'mac'")
+        self.assertEqual(self.mac(10), [1, 2])                 # so that the reason is shown
+
+
 class GitHub(unittest.TestCase):
     def test_the_github_part_takes_every_command(self):
         w, bad = play(number['A scan goes wild and finds 200 things'], log=[])

@@ -459,7 +459,7 @@ def _(w):
 @scenario('The Mac build does not compile the first time')
 def _(w):
     w.at(8 * H, lambda: w.issue('pocket', 20, fail=0, first='mac'))
-    return lambda: say(not_sent_back=built(w) != 2, no_reason=not count(w, "verdict WHERE name = 'mac' AND NOT passed AND finding <> ''"))
+    return lambda: say(not_sent_back=built(w) != 2, no_reason=not count(w, "verdict WHERE name = 'mac' AND NOT passed AND finding <> ''") + count(w, "public WHERE state = 'failed' AND json_type(failed) = 'object' AND json_extract(failed, '$.mac') <> ''"))
 
 
 @scenario('The Mac build fails while other checks run')
@@ -1108,6 +1108,34 @@ def _(w):
         q = w.db.row("SELECT * FROM question WHERE kind = 'missing' ORDER BY id LIMIT 1")
         return q and count(w, 'work WHERE made_at < ?', q['asked_at'])
     return lambda: say(never_asked=not asked(w, 'missing'), asked_late=before() != 9, asked_about_something_else=len(asked(w)) != len(asked(w, 'missing')))
+
+
+def pairs(w, one, other, **more):
+    """Two iPhone jobs again and again: the first also wants an inspector with the simulator, the second is ready a little later."""
+    for k in range(6):
+        w.at(8 * H + 150 * k, lambda: w.issue('pocket', 20, fail=0, checks=['simulator', *one], **more))
+        w.at(8 * H + 150 * k + 2, lambda: w.issue('pocket', 20, fail=0, checks=other))
+
+
+@scenario('GitHub builds in another order than the checks end', 3)
+def _(w):
+    w.mac_minutes = (13, 0)
+    pairs(w, ['privacy'], [])
+    return lambda: say(built_a_good_commit_again=w.once_more, held_the_mac_for_nobody=w.idle > 12, asked_something=asked(w))
+
+
+@scenario('The Mac is done before the other checks', 3)
+def _(w):
+    w.mac_minutes = (7, 0)
+    pairs(w, [], ['tryout'])
+    return lambda: say(built_a_good_commit_again=w.once_more, held_the_mac_for_nobody=w.idle > 12, asked_something=asked(w))
+
+
+@scenario('A commit is replaced while GitHub still builds it', 3)
+def _(w):
+    w.mac_minutes = (13, 0)
+    pairs(w, ['privacy'], [], first='code')
+    return lambda: say(built_a_good_commit_again=w.once_more, held_the_mac_for_nobody=w.idle > 12, asked_something=asked(w))
 
 
 def chaos(seed, crash=True, without=(), layout='one mac', workshop=None):

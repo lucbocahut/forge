@@ -47,6 +47,7 @@ RULES = {
     'clean': 'a disk fills up: remove the copies of finished work',
     'mac': 'a build fails because of the Mac: once more, then the manager, then the person; never the builder',
     'beside': 'what the Mac says is read while the other checks run, and a failure sends the work back at once',
+    'heard': 'the place on the Mac goes to a commit the Mac has answered about, not to one that GitHub still builds',
     'cannot': 'an inspector that cannot do its check is not asked again and again: the manager hears why',
     'line': 'the main branch moved: only the next to merge is brought up to date and built again',
     'scarce': 'an agent that holds what only one can use takes other work only when nobody waits for it',
@@ -75,7 +76,7 @@ class Engine(Reports):
     def __init__(self, store, without=()):
         self.db, self.without, self.read, self.seen = store, frozenset(without), None, None
         self.shops = [r[0] for r in store.all("SELECT a.id FROM agent a, json_each(a.needs) n WHERE a.active AND n.value = 'workshop'")]       # builders that try things on the Mac
-        self.t = store.setting('time', 0.0)
+        self.t, self.asked = store.setting('time', 0.0), (None, {})
 
     def rule(self, name):
         assert name in RULES
@@ -150,7 +151,7 @@ class Engine(Reports):
             for w in self.works(p, 'inspection', 'workshop') if 'mac' in p['checks'] else ():
                 if w['head'] and (not w['held'] if w['stage'] == 'inspection' else self.rests(w)) and 'mac' in json.loads(w['checks']) and not db.value("SELECT 1 FROM verdict WHERE work = ? AND head = ? AND name = 'mac'", w['id'], w['head']) \
                         and not (w['stage'] == 'workshop' and mac_said(self.db, w['id'], w['head'])) and not db.value('SELECT 1 FROM session WHERE work = ? AND ended_at IS NULL AND on_mac', w['id']) and not self.builds_again(w):
-                    since = db.value("SELECT max(ended_at) FROM effect WHERE work = ? AND kind IN ('publish', 'update', 'again')", w['id'])
+                    since = self.asked_at(w['id'])
                     out.append(dict(do='look', fence=f'mac:{w["id"]}:{w["head"]}', work=w['id'], head=w['head'], base=w['built_on'], since=since + behind, over=False, machine=None, project=p['name']))
         return out
 
@@ -195,15 +196,34 @@ class Engine(Reports):
     def empty(self):
         """Nearly empty: everything stops while its work can still be kept, and goes on by itself when there is power again."""
         names = {m['id']: m['name'] for m in self.machines.values()}
-        live = {s['id']: s for s in self.db.all('SELECT * FROM session WHERE ended_at IS NULL AND NOT on_mac')}
-        stop = allocate.to_pause(self.facts, [{'id': i, 'machine': names[s['machine']]} for i, s in live.items()])
+        live = self.db.all('SELECT id, machine FROM session WHERE ended_at IS NULL AND NOT on_mac')
+        stop = allocate.to_pause(self.facts, [{'id': s['id'], 'machine': names[s['machine']]} for s in live])
         for i in stop:
-            self.end(live[i], 'paused')
+            self.end(self.db.row('SELECT * FROM session WHERE id = ?', i), 'paused')
         if stop:
             self.note('The battery is nearly empty, so everybody stopped. Their work is kept and goes on when there is power.')
 
     def builds_again(self, w):
         return self.db.value("SELECT 1 FROM effect WHERE work = ? AND kind = 'again' AND state = 'open'", w['id'])
+
+    def asked_at(self, work):
+        """Since when GitHub has its commit to build; read again only after something was written."""
+        if self.asked[0] != self.db.db.total_changes:
+            self.asked = self.db.db.total_changes, {}
+        if work not in self.asked[1]:
+            self.asked[1][work] = self.db.value("SELECT max(ended_at) FROM effect WHERE work = ? AND kind IN ('publish', 'update', 'again')", work)
+        return self.asked[1][work]
+
+    def building(self, w):
+        """GitHub builds in its own order, so a commit takes the place on the Mac only when its answer is there: then for a moment, and its inspector follows at once.
+        When the Mac has said nothing about any commit for as long as a build may last, the turn is given all the same, so that somebody hears of it."""
+        if not (self.rule('heard') and self.rule('beside')) or not any(self.machines[i]['up'] for a in self.crew(w['project'], 'mac') for i in self.places[a['id']]):
+            return False
+        since = self.asked_at(w['id'])
+        if since is None or self.db.value('SELECT 1 FROM event WHERE project = ? AND key = ?', w['project'], f'mac said:{w["head"]}:{since}'):
+            return False
+        lately = self.t - MINUTES['mac'] * 60
+        return since > lately or bool(self.db.value("SELECT 1 FROM event WHERE kind = 'mac said' AND at > ? LIMIT 1", lately))
 
     def slowed(self, p, w):
         """These tests failed because the computer was held back, and it still is: they wait."""
@@ -325,11 +345,11 @@ class Engine(Reports):
                                 finding='no longer fits the main version' if got == 'conflict' else 'the tests fail')
 
     def works(self, p, *stages):
-        """Unfinished work of one project with its stage; read again only after something was written."""
+        """Unfinished work of one project with its stage, in any of these stages or in all; read again only after something was written."""
         if self.read != self.db.db.total_changes:
             self.open = self.db.all('SELECT w.*, g.stage, w.id IN (SELECT work FROM held) AS held FROM work w JOIN stage g ON g.work = w.id WHERE w.merged IS NULL AND w.dropped IS NULL')
             self.read = self.db.db.total_changes
-        return [w for w in self.open if w['project'] == p['id'] and w['stage'] in stages]
+        return [w for w in self.open if w['project'] == p['id'] and (not stages or w['stage'] in stages)]
 
     def repair(self, p, repairs, cause, title, why, release=None):
         if not self.db.value('SELECT 1 FROM work WHERE cause = ?', cause):
@@ -421,8 +441,7 @@ class Engine(Reports):
         for e in self.db.all("SELECT * FROM event WHERE kind = 'failed' AND handled_at IS NULL AND session IS NULL AND (tries >= 2 OR at <= ?)", self.t - PATIENCE) if self.rule('unheard') else ():
             self.db.write('UPDATE event SET handled_at = ? WHERE id = ?', self.t, e['id'])
             self.note('The manager did not say how it goes on, so it goes on by itself.', e['project'], e['work'])
-        for w in self.db.all('''SELECT w.* FROM work w JOIN project p ON p.id = w.project WHERE p.state = 'on' AND w.merged IS NULL AND w.dropped IS NULL
-                AND NOT EXISTS (SELECT 1 FROM session WHERE work = w.id AND ended_at IS NULL) AND w.id NOT IN (SELECT work FROM held)'''):
+        for w in [w for p in self.projects() for w in self.works(p) if not w['held'] and not self.open_session(w['id'])]:
             failed = self.failures(w)
             if self.asks(w, failed):
                 self.stuck(w, failed)
@@ -843,11 +862,10 @@ class Engine(Reports):
                         continue
                     out.append((order, 'build', p, w, '', w['head'] if self.from_last(w, goes_on) else None, agents, goes_on))
                     continue
-                failed = {r['agent'] for r in self.check_failures(w)}
                 left = self.left(p, w)
                 if not left or not set(left) - {'mac', 'simulator'} and w['built_on'] != p['tip'] and 'mac' in json.loads(w['checks']):
                     continue                       # `updates` brings it up to date when it is next
-                if left[0] == 'mac' and self.builds_again(w) or left[0] == 'test' and self.slowed(p, w):
+                if left[0] == 'mac' and (self.builds_again(w) or self.building(w)) or left[0] == 'test' and self.slowed(p, w):
                     continue
                 if left[0] == 'test':
                     if self.trials(p['id'], w['head'], p['tip']) == 'failed':
@@ -855,6 +873,7 @@ class Engine(Reports):
                         continue
                     if main == 'failed' and w['repairs'] != 'main':
                         continue
+                failed = {r['agent'] for r in self.check_failures(w)}
                 agents = sorted(self.here(self.able(w, left[0])), key=lambda a: a['id'] in failed)
                 turn = (order, 'check', p, w, left[0], w['head'], agents, False)
                 (retest if left == ['test'] and db.value('SELECT 1 FROM trial WHERE project = ? AND head = ? AND result = ?', p['id'], w['head'], 'passed') else out).append(turn)

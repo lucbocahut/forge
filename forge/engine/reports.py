@@ -213,7 +213,7 @@ class Reports:
         if w and w['stage'] == 'workshop' and not (back and self.rests(w)):
             return 'known'                 # somebody repairs it already
         if w and w['stage'] == 'inspection':       # the Mac is done with this commit, so it is free for others
-            since = db.value("SELECT max(ended_at) FROM effect WHERE work = ? AND kind IN ('publish', 'update', 'again')", w['id'])
+            since = self.asked_at(w['id'])
             db.write("INSERT INTO event (project, kind, key, work, data, at, handled_at) VALUES (?, 'mac said', ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING", w['project'], f'mac said:{w["head"]}:{since}', w['id'], json.dumps({'head': w['head'], 'state': result['state']}), self.t, self.t)
         if back and w['stage'] == 'workshop' and result['state'] == 'passed':
             self.db.write('''INSERT INTO public VALUES (?, ?, 'passed', '{"mac": ""}', ?) ON CONFLICT DO UPDATE SET state = 'passed', failed = excluded.failed''', w['id'], w['head'], back)
