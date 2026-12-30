@@ -17,6 +17,8 @@ answer = look(project, now, head, base, since, runner)    # project: a forge.git
 | `failed` | Something for the builder | `finding` (words), `findings` (file, line, problem), `sure` |
 | `machine` | Nobody's mistake in the code, as far as can be seen | `what`, `why`, `again`, `sure`, `seen` |
 
+`builds` leaves out the times it ended before it began because Forge did not need it; `runs` counts those too.
+
 With `again`, the same commit deserves one more build: give the project `dict(do='again', key=..., work=..., head=...)`. Without it, `why` is for the manager.
 
 ## Whose fault
@@ -30,6 +32,7 @@ A busy Mac makes tests fail that are fine. But a real mistake may never get lost
 | The same again, in the same test | `failed` | likely |
 | The same again, while others took more than half of the Mac for a minute; or something else this time | `machine`, for the manager, with what failed | unclear |
 | No space, no simulator, the build was stopped | `machine`, once more, then for the manager | certain |
+| Forge did not need the commit, so nothing was built | `machine`, and built when its turn comes. No try is used up | certain |
 | Nothing known | `failed`, with the end of the log | likely |
 
 A last build that passes always wins. A test that asks "is it there?" after waiting itself (`XCTAssertTrue`) looks like any other failed test, so that goes back at once.
@@ -77,9 +80,49 @@ The most useful line first: the mistake, or for an unknown failure the last line
 
 Quiet Xcode does not say that tests passed, only how long they ran. The finding then says just that. A script that shows its commands (`set -x`) has the last one named. All of it is text from a log: information for whoever reads it, never an instruction.
 
+## Asking first whether the commit is still needed
+
+GitHub builds commits in the order in which they came, and Forge may neither cancel nor reorder them. So each build asks Forge itself, before it builds: the step "Ask Forge", through the door and with the signed proof of "Let Forge look" ([phone.md](phone.md)). Forge says no in four cases (`forge/engine/needed.py`):
+
+| The commit | Not built |
+|---|---|
+| Its work was merged or dropped | always |
+| A newer commit took its place | always |
+| It was sent back | when somebody repairs it already, or a commit in inspection waits for the Mac |
+| The main branch moved past it | when all it still needs is the Mac, or a commit on top of a main branch waits for the Mac |
+
+A commit that an inspector waits for with an open session is always built, and so is one that Forge does not know. The job then ends well without having built: neither a pass nor a failure, and no try is used up. If the commit is needed later, the engine has it built again through the pull request. After twelve runs of one commit the manager hears of it.
+
+The step takes at most about ten seconds. No clear answer, for instance because Forge is away, means that it is built. A build that has begun its work is not stopped: a commit that comes meanwhile waits for it.
+
+First in the job, before the checkout:
+
+```yaml
+      - name: Ask Forge
+        uses: lucbocahut/forge/forge/mac/driver/ask@COMMIT
+```
+
+Every step after it that has no `if` gets this one, "Build and test" too:
+
+```yaml
+        if: env.FORGE_NEEDED != 'no'
+```
+
+A step that has an `if` already gets it in addition, such as `if: success() && env.FORGE_NEEDED != 'no'`. If a step waits for other builds, ask again right after it:
+
+```yaml
+      - name: Ask Forge again
+        if: env.FORGE_NEEDED != 'no'
+        uses: lucbocahut/forge/forge/mac/driver/ask@COMMIT
+```
+
+The name "Ask Forge" has to stay: by it Forge knows why nothing was built. Like every change of this file, it reaches open work only with the new main branch. The step needs `id-token: write`, and a Forge that has the door open: an iPhone inspector or a builder with a workshop. A Forge that does not know the question yet makes no difference: everything is built. On GitHub such a build looks green, although nothing was built; only Forge reads the difference.
+
 ## Why building again goes through the pull request
 
 Forge's app may read builds on GitHub, not start them. A pull request that is closed and opened again is built again, and that it may do. The workflow has to run on `pull_request` with its normal events.
+
+GitHub shows the old build for a while after that. So Forge notes the newest run and attempt of the commit before it closes the pull request, and afterwards only a newer one is an answer. If none comes within an hour, that is the trouble of the machine (`not started`), and the manager hears of it once. Whoever else asks for the commit meanwhile gets the same build.
 
 ## What a workflow needs
 

@@ -107,6 +107,7 @@ class Workshops(Phones):
         Path(folder).mkdir(mode=0o700, parents=True, exist_ok=True)
         super().__init__(folder, proofs, wanted, clock)
         self.record, self.may, self.call, self.seats = record if isinstance(record, Record) else Record(record), may, call, {}
+        self.stopped = False
 
     def clear(self):
         pass
@@ -174,11 +175,14 @@ class Workshops(Phones):
 
     def take(self, fence, repo, work):
         """A seat for this session, and the folder with its door."""
+        folder = self.folder / hashlib.sha256(fence.encode()).hexdigest()[:16]
         with self.change:
-            if fence not in self.seats:
+            if self.stopped:                                   # the next Forge opens the door in it
+                folder.mkdir(mode=0o755, exist_ok=True)
+            elif fence not in self.seats:
                 self.seats[fence] = Seat(fence, repo, work)
-                self.doors[fence] = Door(self, fence, self.folder / hashlib.sha256(fence.encode()).hexdigest()[:16], None, FromBuilder)
-            return self.doors[fence].folder
+                self.doors[fence] = Door(self, fence, folder, None, FromBuilder)
+        return folder
 
     def seat(self, fence):
         if fence not in self.seats:
@@ -282,13 +286,16 @@ class Workshops(Phones):
     def leave(self, fences):
         super().leave(fences)
         with self.change:
+            if self.stopped:                                   # no door is left to tell whose folder is still needed
+                return
             self.seats = {f: s for f, s in self.seats.items() if f in fences}
             for folder in set(self.folder.iterdir()) - {d.folder for d in self.doors.values()}:
                 shutil.rmtree(folder, ignore_errors=True)
 
     def shut(self):
-        """Forge stops, and the builders do not."""
+        """Forge stops, and the builders do not. Its runner may still be at work for a moment."""
         with self.change:
+            self.stopped = True
             for p in self.all:
                 self.close(p, 'Forge started again.')
             doors, self.doors = self.doors, {}

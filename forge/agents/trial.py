@@ -17,7 +17,7 @@ import tempfile
 import time
 
 from . import forms
-from .instructions import COMMON, INSTRUCTIONS
+from .instructions import COMMON, INSTRUCTIONS, READING
 
 COMMIT = '3f9c2a7be1d04586a9c7f21d5e8b60347ac91fd2'
 GOAL = {'goal': 'Two functions for the list of recipes, 20 on a page: how many pages there are, and what is on one. The page itself follows in other work.',
@@ -146,7 +146,7 @@ def ask(program, model, case, run=limited, seconds=180):
     began = time.monotonic()
     try:
         with tempfile.TemporaryDirectory() as folder:
-            said = run(command(program, model, INSTRUCTIONS[kind] + '\n\n' + COMMON, forms.schema(kind), folder), json.dumps(assignment), folder, seconds)
+            said = run(command(program, model, '\n\n'.join([INSTRUCTIONS[kind], *([READING] if kind == 'inspector' else []), COMMON]), forms.schema(kind), folder), json.dumps(assignment), folder, seconds)
         found['seconds'] = round(time.monotonic() - began, 1)
         raw, found['tokens'] = answer(program, said)
         found['answer'] = raw[:2000]

@@ -9,7 +9,9 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fake_github import Server
+import test_github as hub
 from forge.github.wire import Away, No, Wire
+from forge.github.writing import Writing
 from forge.mac import log
 from forge.mac.check import WORKFLOW, judge, look
 from forge.mac.check import ANSWER, BUILD, BUILDS
@@ -85,6 +87,18 @@ class JudgeTest(unittest.TestCase):
             answer = ask(used=used)
             self.assertEqual((answer['state'], answer['findings'][0]['file']), ('failed', WORKFLOW))
         self.is_machine(ask(trusted=None, used=None), 'no workflow', False)
+
+    def test_a_build_that_forge_did_not_need_says_nothing(self):
+        steps = lambda asked='success': [dict(name='Ask Forge', conclusion=asked), dict(name='Build and test', conclusion='skipped')]
+        for builds, runs in ((0, 1), (1, 2), (3, 4)):          # however often it was built before
+            answer = ask(None, [job(steps=steps())], builds=builds, runs=runs)
+            self.is_machine(answer, 'not needed', True)
+            self.assertEqual((answer['builds'], answer['runs'], 'finding' in answer), (builds, runs, False))
+        self.is_machine(ask(None, [job(steps=steps())], builds=0, runs=12), 'not needed', False)       # never for ever
+        self.assertEqual(ask(run(status='in_progress', conclusion=None), [job(steps=steps())])['state'], 'waiting')
+        self.is_machine(ask(None, [job(steps=steps('skipped'))]), 'not run', True)                     # left out by something else
+        self.is_machine(ask(run(conclusion='failure'), [job(conclusion='failure', steps=steps())]), 'setup', True)     # it was wanted, and then the simulator could not be made
+        self.assertEqual(ask(used='changed', jobs=[job(steps=steps())])['state'], 'failed')
 
     def test_waiting_has_an_end(self):
         busy = run(status='in_progress', conclusion=None)
@@ -291,6 +305,15 @@ class LookTest(unittest.TestCase):
         found = re.search(r'/runs/(\d+)/attempts/(\d+)/jobs', path)
         return dict(workflow_runs=self.runs, artifacts=[], jobs=[{**self.job, 'run_id': int(found[1]), 'run_attempt': int(found[2])}] if found else [])
 
+    def builds(self, head):
+        return Writing.builds(self, head)
+
+    def asked_again(self, head):
+        return None
+
+    def saw_build(self, head, build):
+        pass
+
     def look(self):
         return look(self, NOW, HEAD, BASE, NOW - 700, 3)
 
@@ -315,6 +338,17 @@ class LookTest(unittest.TestCase):
         self.assertEqual((self.look()['builds'], self.look()['state'], self.look()['sure']), (3, 'failed', 'likely'))
         self.assertNotIn(f'/repos/{NAME}/actions/jobs/201/logs', [path for path, _ in self.asked])
 
+    def test_a_build_that_was_not_needed_uses_up_no_try(self):
+        left = job(steps=[dict(name='Ask Forge', conclusion='success'), dict(name='Build and test', conclusion='skipped')])
+        self.runs = [run(), run(id=101, run_number=6), run(id=102, run_number=7, conclusion='failure')]
+        api = self.api
+        self.api = lambda method, path: dict(jobs=[{**left, 'run_id': int(path.split('/')[3])}]) if re.search('/runs/10[01]/', path) else api(method, path)
+        answer = self.look()
+        self.assertEqual((answer['what'], answer['again'], answer['builds'], answer['runs']), ('waited', True, 1, 3))           # the first real build, so the Mac gets its second chance
+        self.runs = self.runs[:2]
+        answer = self.look()
+        self.assertEqual((answer['what'], answer['again'], answer['builds'], answer['runs']), ('not needed', True, 0, 2))
+
     def test_builds_of_something_else_do_not_count(self):
         for other in (dict(head_sha=BASE), dict(path='.github/workflows/other.yml'), dict(event='push'), dict(head_repository=dict(full_name='fork/thing')), dict(head_repository=None)):
             self.runs = [run(**other)]
@@ -331,6 +365,131 @@ class LookTest(unittest.TestCase):
         self.assertRaises(Away, self.look)
         self.status = 500
         self.assertRaises(Away, self.look)
+
+
+class AgainTest(hub.Case):
+    """The same commit is built once more, while GitHub still shows what was before."""
+
+    def setUp(self):
+        super().setUp()
+        self.head, self.first = self.publish()['head'], self.now
+        self.hub.log.clear()
+
+    def build(self, number, attempt=1, status='completed', stopped=True, left=False):
+        """GitHub shows this build from now on. Stopped: the machine's fault, worth one more try."""
+        steps = [dict(name='Build and test', conclusion=None if stopped else 'success')]
+        if left:                                                     # Forge did not need it
+            stopped, steps = False, [dict(name='Ask Forge', conclusion='success'), dict(name='Build and test', conclusion='skipped')]
+        about = dict(id=100 + number, run_number=number, run_attempt=attempt, head_sha=self.head, status=status, conclusion='cancelled' if stopped else 'success', run_started_at=self.hub.time())
+        self.hub.builds = [r for r in self.hub.builds if r['run_number'] != number] + [run(**about)]
+        self.hub.jobs[100 + number, attempt] = [job(run_id=100 + number, run_attempt=attempt, head_sha=self.head, status=status, conclusion=about['conclusion'], steps=steps, created_at=self.hub.time(), started_at=self.hub.time())]
+
+    def look(self):
+        return look(self.p, self.now, self.head, BASE, self.first, 3)
+
+    def again(self, key):
+        self.p.want(self.now, dict(do='again', key=key, work=1, head=self.head))
+        self.assertEqual([f['ok'] for f in self.finish()], [True])
+
+    def opened(self):
+        return [x[0] for x in self.hub.log].count('open')
+
+    def test_an_old_answer_does_not_ask_again(self):
+        """As seen live: two retries of one commit six seconds apart, and the second stopped the build of the first."""
+        self.build(5)
+        self.assertEqual((self.look()['what'], self.look()['again']), ('stopped', True))
+        self.again('again:1')
+        for n in range(5):                                           # GitHub shows only the old one
+            self.now += 6
+            self.start()
+            self.assertEqual(self.look()['state'], 'waiting')
+        self.build(6, status='in_progress')
+        self.assertEqual(self.look()['state'], 'waiting')
+        self.build(6, stopped=False)
+        self.assertEqual(self.look()['state'], 'passed')
+        self.assertEqual(self.opened(), 1)
+
+    def test_whoever_else_asks_does_not_stop_the_build_that_was_asked_for(self):
+        self.build(5)
+        self.again('again:1')
+        self.start()
+        self.again('phone:1')                                        # nothing new to see yet
+        self.build(6, status='in_progress')
+        self.again('phone:2')                                        # it is being built
+        self.assertEqual(self.opened(), 1)
+        self.build(6)
+        self.assertEqual(self.look()['builds'], 2)
+        self.again('again:2')                                        # a failure of its own
+        self.assertEqual((self.opened(), self.look()['state']), (2, 'waiting'))
+
+    def test_the_same_run_once_more_is_a_new_build(self):
+        self.build(5)
+        self.again('again:1')
+        self.build(5, attempt=2, stopped=False)
+        self.assertEqual(self.look()['state'], 'passed')
+
+    def test_a_build_that_was_seen_stays_old_when_the_list_forgets_it(self):
+        self.build(5)
+        self.look()
+        kept, self.hub.builds = self.hub.builds, []
+        self.again('again:1')
+        self.hub.builds = kept
+        self.assertEqual(self.look()['state'], 'waiting')
+
+    def test_a_build_that_was_not_needed_does_not_answer_when_it_is_needed(self):
+        self.build(5, left=True)
+        answer = self.look()
+        self.assertEqual((answer['what'], answer['again'], answer['builds'], answer['runs']), ('not needed', True, 0, 1))
+        self.again('again:1')
+        for n in range(5):                                           # GitHub shows only the one that was left out
+            self.now += 6
+            self.start()
+            self.assertEqual(self.look()['state'], 'waiting')
+        self.again('phone:1')
+        self.assertEqual(self.opened(), 1)
+        self.build(6)
+        answer = self.look()                                         # its first real build, so the Mac's fault gets its second chance
+        self.assertEqual((answer['what'], answer['again'], answer['builds'], answer['runs']), ('stopped', True, 1, 2))
+        self.again('again:2')
+        self.build(7, stopped=False)
+        self.assertEqual((self.look()['state'], self.opened()), ('passed', 2))
+
+    def test_a_build_that_never_comes_is_the_machines_trouble_and_ends(self):
+        self.build(5)
+        self.again('again:1')
+        asked = self.p.asked_again(self.head)[1]
+        self.now = asked + ANSWER - 10
+        self.assertEqual(self.look()['state'], 'waiting')
+        self.again('phone:1')                                        # asking again does not make the wait longer
+        self.now = asked + ANSWER + 1
+        answer = self.look()
+        self.assertEqual((answer['state'], answer['what'], answer['again']), ('machine', 'not started', False))
+        self.assertEqual(self.opened(), 1)
+        self.again('again:2')                                        # the manager wants it tried once more
+        self.assertEqual((self.opened(), self.look()['state']), (2, 'waiting'))
+
+    def test_the_program_dies_at_every_write(self):
+        self.build(5)
+        self.look()
+        for at in range(20):
+            left = [at]
+
+            def die():
+                left[0] -= 1
+                if left[0] == -1:
+                    raise hub.Crash
+            self.now, before = self.now + 2 * ANSWER, self.opened()
+            self.p.store.before_write = die
+            try:
+                self.again(f'k{at}')
+            except hub.Crash:
+                self.start()
+                self.again(f'k{at}')
+            self.assertEqual((self.opened(), self.look()['state']), (before + 1, 'waiting'), at)
+            if left[0] >= 0:
+                self.assertGreater(at, 4)
+                return
+        self.fail('it never ends')
 
 
 if __name__ == '__main__':

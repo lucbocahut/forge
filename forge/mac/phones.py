@@ -38,14 +38,15 @@ class Phone:
         self.repo, self.head, self.run, self.key = repo, head, run, secrets.token_hex(32)
         self.made = self.heard = now
         self.there, self.over, self.fence, self.end, self.asking = False, None, None, now + COMING + PATIENCE, False
-        self.count, self.todo, self.got = 0, None, None
+        self.count, self.todo, self.got, self.shown = 0, None, None, None
 
 
 class Phones:
-    """`wanted(paper)` -> (repo, commit, number of the build) when a check waits for exactly this build, or None. `proofs.read(text)` -> the paper."""
+    """`wanted(paper)` -> (repo, commit, number of the build) when a check waits for exactly this build, or None. `proofs.read(text)` -> the paper.
+    `saw(fence, repo, commit, build, action)`: this session was shown the app. Never what was on the screen or typed."""
 
-    def __init__(self, folder, proofs, wanted, clock=time.monotonic):
-        self.folder, self.proofs, self.wanted, self.clock = Path(folder), proofs, wanted, clock
+    def __init__(self, folder, proofs, wanted, clock=time.monotonic, saw=lambda *_: None):
+        self.saw, self.folder, self.proofs, self.wanted, self.clock = saw, Path(folder), proofs, wanted, clock
         self.all, self.change, self.doors = [], threading.Condition(threading.RLock()), {}
         self.clear()
 
@@ -113,7 +114,9 @@ class Phones:
                 phone.asking, phone.heard = False, self.clock()
 
     def read(self, phone, said):
-        return actions.answer(said)
+        got = actions.answer(said)
+        phone.shown = said['front'] and (phone.todo['act'] if not said.get('problem') else 'look')      # what did not work still showed the app
+        return got
 
     def file(self, key, one):
         return None                                            # a phone needs none
@@ -161,7 +164,7 @@ class Phones:
             if phone.todo:
                 raise actions.Wrong('One thing at a time: the last action is not done yet.')
             phone.count += 1
-            phone.todo, phone.got = {**asked, 'n': phone.count}, None
+            phone.todo, phone.got, phone.shown = {**asked, 'n': phone.count}, None, None
             self.change.notify_all()
             end = self.clock() + SLOWEST
             try:
@@ -173,6 +176,8 @@ class Phones:
                     self.change.wait(left)
                 if not phone.got:
                     raise Over(phone.over)
+                if phone.shown:
+                    self.saw(fence, phone.repo, phone.head, phone.run, phone.shown)
                 return phone.got
             finally:
                 phone.todo = phone.got = None
@@ -258,6 +263,9 @@ class FromMac(Answers):
             if self.path == '/hello':
                 says = books[0].proofs.read(str(self.body(HELLO).get('paper')))        # a paper counts once, so it is read once
                 return self.reply(200, {'key': next((key for b in books if (key := b.hello(says))), None)})
+            if self.path == '/needed' and self.server.unneeded:
+                says = books[0].proofs.read(str(self.body(HELLO).get('paper')))
+                return self.reply(200, {'not_needed': self.server.unneeded(says)})
             if self.path not in ('/next', '/alive', '/file'):
                 return self.reply(404)
             kind, _, key = self.headers.get('Authorization', '').partition(' ')
@@ -284,9 +292,9 @@ class FromMac(Answers):
 class Mac(ThreadingHTTPServer):
     daemon_threads, request_queue_size = True, 16
 
-    def __init__(self, books, port, answers=FromMac):
-        """`books`: the Phones, and the Workshops."""
-        self.books, self.room = books, threading.BoundedSemaphore(MANY)
+    def __init__(self, books, port, answers=FromMac, unneeded=None):
+        """`books`: the Phones, and the Workshops. `unneeded(paper)` -> why nobody needs a build that is about to begin, or None."""
+        self.books, self.unneeded, self.room = books, unneeded, threading.BoundedSemaphore(MANY)
         super().__init__(('127.0.0.1', port), answers)
 
     def server_bind(self):                                     # without asking the network for the name of 127.0.0.1, which can take half a minute

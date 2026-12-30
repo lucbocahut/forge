@@ -20,7 +20,7 @@ from forge.agents import build, prove
 from forge.agents.files import parse
 from forge.box.boundary import Boundary
 from forge.box.docker import Docker
-from forge.box.runner import NotYet, Runner
+from forge.box.runner import Equipment, NotYet, Runner
 from forge.box.source import Source
 from forge.engine import Engine, Store
 from forge.github import project as github
@@ -35,7 +35,7 @@ from .logins import Lost
 from .proofs import Proofs, ground
 from .sandbox import HOURS
 from .settings import MAC, furnish, on_a_phone, on_the_mac
-from .simulator import Bridge
+from .simulator import Bridge, not_needed
 from .workshop import Shop
 
 LOG = logging.getLogger('forge')
@@ -133,7 +133,7 @@ class Hands(Part):
         super().open()
         f = self.forge
         self.runner = Runner(f.root / 'runner', f.settings.machine, f.place, f.source, self.prepare, f.logins.login,
-                             form=briefs.form, offers=self.offers, proven=lambda c, files: f.shop and f.shop.proven(c, files), **f.more)
+                             form=self.form, offers=self.offers, proven=lambda c, files: f.shop and f.shop.proven(c, files), **f.more)
         f.runner = self.runner
         Watcher(f, self).start()
 
@@ -141,7 +141,7 @@ class Hands(Part):
         self.runner.step(self.commands(), self.hear)
         here = [s for s in self.runner.all() if not s.has('gone')]
         if self.forge.bridge:
-            self.forge.bridge.phones.leave({s.fence for s in here})
+            self.forge.bridge.leave({s.fence for s in here})
         if self.forge.shop:
             self.forge.shop.stay(here)
         self.first.set()
@@ -177,6 +177,16 @@ class Hands(Part):
         if c['task'] == 'build' and f.shop and on_the_mac(f.settings, agent):
             given['settings']['mac'] = str(f.shop.take(c))
         return given
+
+    def form(self, c, answer):
+        """What the engine reads. Whoever passes an app must have seen it: the phone knows, not the agent."""
+        result = briefs.form(c, answer)
+        if c['task'] == 'check' and c['about'] == 'simulator':
+            seen = self.forge.bridge and self.forge.bridge.seen(c)
+            if result['passed'] and not seen:
+                raise Equipment('It passed the app, but the iPhone never showed it this commit.')
+            result = {**result, 'seen': seen or {}}
+        return result
 
     def failed_release(self, repo):
         try:
@@ -452,7 +462,7 @@ class Phones(Part):
         super().open()
         f = self.forge
         self.books = [*([f.shop.shops] if f.shop else []), *([f.bridge.phones] if f.bridge else [])]
-        f.door = Door(self.books, f.settings.phones)
+        f.door = Door(self.books, f.settings.phones, unneeded=lambda paper: not_needed(f, Store, paper))
         threading.Thread(target=f.door.serve_forever, daemon=True).start()
 
     def turn(self):

@@ -191,9 +191,13 @@ class Reports:
                 return self.end(s, 'away')     # too slow to say anything: again, when the processors are free
             self.db.add('trial', session=s['id'], project=s['project'], head=s['head'], tip=s['tip'], result=result['result'])
         else:
-            found = [f'{words(x["where"], 1000)}: {words(x["problem"], 4000)} Happens when: {words(x["happens_when"], 4000)}' for x in result['findings']]
+            found = [f'{words(x["where"], 1000)}: {words(x["problem"], 4000)} Happens when: {words(x["happens_when"], 4000)}' + (f' Breaks: {x["breaks"]}.' if x.get('breaks') else '') for x in result['findings']]
             need(result['passed'] is (not found), 'passed is true exactly when there are no findings')
             self.db.add('verdict', work=s['work'], head=s['head'], name=s['about'], passed=int(result['passed']), session=s['id'], finding='\n'.join(found)[:12000])
+            if result.get('seen'):         # what the phone counted, apart from what the inspector says
+                self.db.add('event', project=s['project'], kind='seen', key=f'seen:{s["id"]}', work=s['work'], at=self.t, handled_at=self.t, data={'commit': s['head'], 'builds': result['seen'], 'says': [str(x)[:1000] for x in result['looked_at'][:30]]})
+            if advice := [f'{words(x["where"], 1000)}: {words(x["text"], 4000)}' for x in result.get('advice', [])]:      # for the person only: it is no failure, and nobody is woken
+                self.db.add('event', project=s['project'], kind='advice', key=f'advice:{s["id"]}', work=s['work'], at=self.t, handled_at=self.t, data={'text': '\n'.join(advice)[:12000]})
 
     def done_mac(self, s, result):
         """What `forge/mac` says about one commit. The machine's fault is never the builder's."""

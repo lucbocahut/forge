@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 from forge.agents import instructions
@@ -154,6 +155,19 @@ class Settings(unittest.TestCase):
 
 
 class Told(unittest.TestCase):
+    def test_one_rule_for_what_blocks_and_the_standards_reach_everyone(self):
+        strict, app = 'No text is smaller than 13 points.', SimpleNamespace(mac=3, standard='')
+        told = lambda task, about='', needs=(), project=app: briefs.told({'task': task, 'about': about, 'tip': 'a' * 40}, SimpleNamespace(needs=needs, extra=''), project)
+        roles = [('manage', '', ()), ('build', '', ()), ('build', '', ('xcode',)), *(('check', about, ()) for about in briefs.LOOKS)]
+        for role in roles:
+            with self.subTest(role):
+                self.assertEqual(told(*role).count(instructions.BLOCKING), int(role[0] != 'build'))
+                self.assertEqual(told(*role).count(instructions.DESIGN), int(role[0] == 'manage' or role[1] == 'simulator' or role[2] == ('xcode',)))
+                self.assertEqual((strict in told(*role), told(*role, SimpleNamespace(mac=0, standard=strict)).count(strict)), (False, 1))
+        for about in briefs.LOOKS:             # who uses the phone is not told that a missing phone does not matter
+            self.assertEqual('no reason to answer `blocked`' in told('check', about), about != 'simulator')
+        self.assertNotIn(instructions.DESIGN, told('manage', project=SimpleNamespace(mac=0, standard='')))
+
     def test_every_example_answer_is_what_the_engine_reads(self):
         folder = Path(settings.__file__).parents[1] / 'agents/examples/answers'
         for task, kind in briefs.KIND.items():

@@ -1,11 +1,14 @@
 """Brings an iPhone inspector and the simulator with its commit together. The bridge itself is `forge/mac/phones.py`."""
+import hashlib
 import json
 import logging
 import re
 import threading
 import time
 
-from forge.box.runner import NotYet
+from forge.box.runner import NotYet, write
+from forge.engine import Engine
+from forge.engine.needed import unneeded
 from forge.engine.reports import awaits_simulator
 from forge.github.wire import Away, Wire
 from forge.mac import check
@@ -38,12 +41,31 @@ def running(forge, project, paper, name=check.JOB):
     return run, (run['run_number'], attempt)
 
 
+def not_needed(forge, store, paper):
+    """A build that is about to begin asks whether it should -> why not, or None."""
+    project, pull = named(forge, paper)
+    if pull == project.workshop:
+        return None
+    head = running(forge, project, paper)[0]['head_sha']
+    db = store(forge.path)
+    try:
+        db.db.execute('PRAGMA busy_timeout = 3000')            # the build does not wait longer for an answer
+        why = unneeded(Engine(db), project.repo, head)
+    finally:
+        db.db.close()
+    if why:
+        LOG.info('%s: %s is not built: %s', project.repo, head[:9], why)
+    return why
+
+
 class Bridge:
     """What both sides want to know. Every thread that asks opens the store for itself."""
 
     def __init__(self, forge, store):
         self.forge, self.store, self.asked, self.never, self.guard = forge, store, {}, {}, threading.Lock()
-        self.phones = Phones(forge.root / 'phones', Proofs(), self.wanted)
+        self.phones = Phones(forge.root / 'phones', Proofs(), self.wanted, saw=self.saw)
+        self.screens = forge.root / 'screens'                  # what each session was shown. On disk, because a session outlives a restart of Forge
+        self.screens.mkdir(mode=0o700, exist_ok=True)
 
     def waits(self, repo, head):
         """The simulator check of exactly this commit is still to be done."""
@@ -60,6 +82,32 @@ class Bridge:
             return None
         run, place = running(self.forge, project, paper)
         return (project.repo, run['head_sha'], place) if self.waits(project.repo, run['head_sha']) else None
+
+    # ---- what an inspector was shown
+
+    def record(self, fence):
+        return self.screens / (hashlib.sha256(fence.encode()).hexdigest() + '.json')
+
+    def saw(self, fence, repo, head, build, action):
+        path, about = self.record(fence), {'session': fence, 'project': repo, 'commit': head}
+        kept = json.loads(path.read_text()) if path.exists() else about | {'builds': {}}
+        done = kept['builds'].setdefault('.'.join(map(str, build)), {})
+        done[action] = done.get(action, 0) + 1
+        write(path, kept)
+
+    def seen(self, c):
+        """The screens of exactly this session and commit: {build: {action: how often}}, or None."""
+        try:
+            kept = json.loads(self.record(c['fence']).read_text())
+        except (OSError, ValueError):
+            return None
+        return kept['builds'] if (kept['session'], kept['project'], kept['commit']) == (c['fence'], c['project'], c['head']) else None
+
+    def leave(self, fences):
+        """Only these sessions are still there. The engine has the records of the others."""
+        self.phones.leave(fences)
+        for path in set(self.screens.glob('*.json')) - {self.record(f) for f in fences}:
+            path.unlink(missing_ok=True)
 
     # ---- for the runner's thread
 
@@ -103,5 +151,5 @@ class Bridge:
                     self.never[at] = NO_STEP if seen['state'] == 'passed' else seen.get('why') or 'The Mac could not build this commit again.'
                     self.asked.pop(at, None)
                 self.forge.hands.poke()
-            elif hub.github.want(now, {'do': 'again', 'key': f'phone:{c["head"]}:{seen["builds"]}', 'work': c['work'], 'head': c['head']}):
+            elif hub.github.want(now, {'do': 'again', 'key': f'phone:{c["head"]}:{seen["runs"]}', 'work': c['work'], 'head': c['head']}):
                 LOG.info('%s: %s is built once more for its inspector', *at)
