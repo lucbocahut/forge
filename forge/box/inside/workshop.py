@@ -23,7 +23,7 @@ TOOLS = {
     'test': ('Build, then run the tests you name in the iPhone simulator, with your files as they are now.', TESTS),
     'open': ('Build, then open the app in the iPhone simulator, with your files as they are now. Answers with a picture and the list of what is on the screen, and so do all tools below.', {}),
     'wait': ('The answer to what was still running.', {}),
-    **{**phone.TOOLS, 'dark': ('Switch the open app to dark mode. `open` brings light mode back, which takes about a minute.', {})},
+    **{**phone.TOOLS, 'dark': ('Switch the open app to dark mode. `open` brings light mode back, which takes about two minutes, so look at everything in light first.', {})},
 }
 
 
