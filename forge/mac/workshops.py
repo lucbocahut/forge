@@ -10,14 +10,14 @@ import logging
 import re
 import time
 
-from . import log
+from . import actions, log
 from .files import BIGGEST, NUMBER, Record, Wrong, checked
 from .phones import Answers, Door, Over, Phone, Phones
 
 LOG = logging.getLogger('forge')
 IDLE = 10 * 60                     # seconds without an action: the Mac is for somebody else
 TIME = 85 * 60                     # the job itself may last 90 minutes
-SLOWEST = {'files': 5 * 60, 'build': 30 * 60, 'test': 30 * 60}
+SLOWEST = {'files': 5 * 60, 'build': 30 * 60, 'test': 30 * 60, 'open': 30 * 60, **dict.fromkeys(actions.ACTIONS, 2 * 60)}
 ANSWER = 45                        # one question of the builder waits this long, then it is told to ask again
 NAMES, SAID = 50, 2 * 1024 * 1024
 FILES = 6 * 1024 * 1024            # the longest list of files
@@ -29,14 +29,26 @@ WAIT = 'Write on meanwhile, and ask again with `wait`.'
 def action(value):
     """A clean copy of what a builder asks for, or Wrong."""
     what = value.get('act') if isinstance(value, dict) else None
-    if what in ('build', 'wait') and set(value) == {'act'}:
+    if what in ('build', 'open', 'wait') and set(value) == {'act'}:
         return dict(value)
     if what == 'test' and set(value) == {'act', 'only'}:
         only = value['only']
         if isinstance(only, list) and len(only) <= NAMES and all(isinstance(t, str) and TEST.fullmatch(t) for t in only):
             return {'act': what, 'only': list(only)}
         raise Wrong(f'`only` is a list of up to {NAMES} tests such as AppTests, AppTests/LoginTests or AppTests/LoginTests/testEmpty. An empty list means all of them.')
-    raise Wrong('There is `build`, `test` with `only`, and `wait`.')
+    if isinstance(what, str) and what in actions.ACTIONS:
+        try:
+            return actions.action(value)
+        except actions.Wrong as why:
+            raise Wrong(str(why)) from None
+    raise Wrong('There is `build`, `test` with `only`, `open`, `wait`, and for the open app: ' + ', '.join(actions.ACTIONS) + '.')
+
+
+def seen(said):
+    """What the app shows, or why it is not open -> what the builder reads."""
+    if 'closed' in said:
+        return {'text': f'The app is not open. {actions.plain(said["closed"])} `open` starts it with your files as they are now.'}
+    return actions.answer(said['seen'])
 
 
 def result(asked, said):
@@ -48,7 +60,7 @@ def result(asked, said):
     if asked['act'] == 'test':
         tests = len(set(RAN.findall(text))) + sum(map(int, SWIFT.findall(text)))       # Xcode's own sums are for each part of the tests
     passed = code == 0 and (asked['act'] != 'test' or tests > 0)
-    head = f'{"The build" if asked["act"] == "build" else "The test run"} {"passed" if passed else "failed"} after {seconds:.0f} s.'
+    head = f'{"The test run" if asked["act"] == "test" else "The build"} {"passed" if passed else "failed"} after {seconds:.0f} s.'
     if asked['act'] == 'test':
         head += f' Tests that ran: {tests}.' + (' No test has these names.' if code == 0 and not tests else '')
     lines = [head]
@@ -61,7 +73,11 @@ def result(asked, said):
             lines.append(f'- and {len(found) - log.FINDINGS} more')
         if not found and code:
             lines += ['The end of what it said:', read.tail]
-    return {'passed': passed, 'tests': tests, 'seconds': round(seconds), 'text': '\n'.join(lines)}
+    out = {'passed': passed, 'tests': tests, 'seconds': round(seconds), 'text': '\n'.join(lines)}
+    if asked['act'] == 'open' and passed:
+        shown = seen(said)
+        out.update(shown, text=out['text'] + '\n' + shown['text'])
+    return out
 
 
 @dataclass
@@ -117,10 +133,12 @@ class Workshops(Phones):
             seat.lacks = {n for n in lacks if not self.record.has(seat.work, n)}
             seat.result = {'send': sorted(seat.lacks)}
         elif said.get('busy') is True:                         # nothing was tried, so nothing is written down
-            seat.result = {'busy': True, 'text': 'Somebody else uses the simulator of this Mac now, so no test ran. `build` still works. Write on, and try the test again later.'}
+            seat.result = {'busy': True, 'text': 'Somebody else uses the simulator of this Mac now, so nothing was tried there. `build` still works. Write on, and try again later.'}
+        elif asked['act'] in actions.ACTIONS:
+            seat.result = seen(said)
         else:
             got = result(asked, said)
-            self.record.did(seat.work, {'act': asked['act'], 'only': asked.get('only', []), 'at': int(time.time()), **{k: got[k] for k in ('passed', 'tests', 'seconds')}}, shop.files)
+            self.record.did(seat.work, {'act': 'test' if asked['act'] == 'test' else 'build', 'only': asked.get('only', []), 'at': int(time.time()), **{k: got[k] for k in ('passed', 'tests', 'seconds')}}, shop.files)
             seat.result = got
         seat.running = None
         return seat.result
@@ -160,7 +178,7 @@ class Workshops(Phones):
         if seat.running and seat.running['act'] != 'files':
             raise Wrong(f'The {seat.running["act"]} still runs. {WAIT}')
         if seat.result and 'send' not in seat.result:
-            raise Wrong('The last build or test is done. Read its answer first, with `wait`.')
+            raise Wrong('What you asked for before is done. Read its answer first, with `wait`.')
 
     def begin(self, seat, todo):
         shop = self.shop(seat)
@@ -180,7 +198,7 @@ class Workshops(Phones):
                     shop.todo = shop.got = None
                 return got
             if seat.running is None:
-                raise Wrong('Nothing is running. There is `build` and `test`.')
+                raise Wrong('Nothing is running.')
             if not shop:
                 seat.running = None
                 return {'again': True, 'text': f'The Mac stopped before it was done: {seat.why} This is no failure of your code. Ask again; your files are kept.'}
@@ -233,6 +251,8 @@ class Workshops(Phones):
             if asked['act'] != 'wait':
                 self.free(seat)
                 shop = self.shop(seat)
+                if asked['act'] in actions.ACTIONS and not shop:
+                    return seen({'closed': seat.why or 'You have not opened it yet.'})
                 if not shop or not shop.files or seat.lacks or seat.running:
                     return {'again': True, 'text': f'The Mac does not have your files{": " + seat.why if seat.why else "."} Ask again; they are kept.'}
                 self.begin(seat, asked)

@@ -1,4 +1,5 @@
 """The settings, the copies, and what an agent is told."""
+from dataclasses import replace
 import json
 from pathlib import Path
 import re
@@ -81,6 +82,15 @@ class Settings(unittest.TestCase):
         self.path.write_text(re.sub(r'(?m)^(people = .*)$', r'\1\nchecks = ["simulator"]', text))
         with self.assertRaisesRegex(settings.Refused, 'needs mac'):
             settings.read(self.path)
+
+    def test_a_builder_with_the_mac_stays_on_linux_and_has_a_place_of_its_own(self):
+        read = settings.read(self.path)
+        name = next(n for n, a in read.crew.items() if a.kind == 'builder')
+        read.crew[name] = replace(read.crew[name], needs=('xcode',))
+        for _ in range(2):
+            settings.furnish(self.db, read, 32000, 8)
+            a = self.db.row('SELECT a.*, m.name AS place, m.offers FROM agent a JOIN machine m ON m.id = a.machine WHERE a.name = ?', name)
+            self.assertEqual((a['place'], json.loads(a['needs']), json.loads(a['can']), json.loads(a['offers'])['workshop']), (read.machine, ['workshop'], ['xcode'], 1))
 
     def test_a_copy_comes_back_without_any_sign_in(self):
         s = settings.read(self.path)

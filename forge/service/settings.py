@@ -182,6 +182,8 @@ def furnish(db, settings, size_mb, processors):
         db.write("""INSERT INTO machine (name, size_mb, processors, offers) VALUES (?, 16384, 8, '{"xcode": 1}') ON CONFLICT DO NOTHING""", MAC)
         if not s.power:
             db.write('UPDATE machine SET power = NULL')        # nobody listens any more, so nothing is known
+        if any('xcode' in a.needs for a in s.crew.values()):       # the builder stays on Linux. This is its way to the Mac, for one at a time; the Mac's own place is for checks
+            db.write("UPDATE machine SET offers = json_set(offers, '$.workshop', 1) WHERE id = ?", machine)
         mac = db.value('SELECT id FROM machine WHERE name = ?', MAC)      # only GitHub starts something there; the engine must know that it does one thing at a time
         for rank, p in enumerate(s.projects.values(), 1):
             row = dict(ship=p.ship, checks=json.dumps(['test', *p.checks, *(['mac'] if p.mac else [])]),
@@ -205,14 +207,15 @@ def furnish(db, settings, size_mb, processors):
         db.write('UPDATE agent SET active = 0')
         for name, role, model, memory, needs, manages in people:
             manages = manages and db.value('SELECT id FROM project WHERE name = ?', manages)
+            can, needs = needs, [n if n != 'xcode' or role == 'mac' else 'workshop' for n in needs]
             place = mac if role == 'mac' else None if 'iphone' in needs else machine
             old = db.row('SELECT * FROM agent WHERE name = ?', name)
             if old and old['role'] != role:
                 raise Refused(f'{name} cannot become something else. Give the new agent a new name.')
             if old:
-                db.write('UPDATE agent SET model = ?, machine = ?, memory_mb = ?, needs = ?, can = ?, active = 1 WHERE id = ?', model, place, memory * 1024, json.dumps(needs), json.dumps(needs), old['id'])
+                db.write('UPDATE agent SET model = ?, machine = ?, memory_mb = ?, needs = ?, can = ?, active = 1 WHERE id = ?', model, place, memory * 1024, json.dumps(needs), json.dumps(can), old['id'])
             else:
-                db.add('agent', name=name, role=role, model=model, machine=place, memory_mb=memory * 1024, needs=list(needs), can=list(needs), manages=manages)
+                db.add('agent', name=name, role=role, model=model, machine=place, memory_mb=memory * 1024, needs=needs, can=list(can), manages=manages)
         db.write('DELETE FROM allowed')
         for p in s.projects.values():
             db.write('''INSERT INTO allowed SELECT p.id, a.id FROM project p, agent a WHERE p.name = ? AND a.active AND a.role <> 'manager' AND (a.role = 'test' OR a.role = 'mac' AND ? OR a.role <> 'mac' AND ? OR a.name IN (SELECT value FROM json_each(?))) AND (a.role <> 'simulator' OR ?)''',

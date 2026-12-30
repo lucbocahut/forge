@@ -68,7 +68,7 @@ class Pictures(unittest.TestCase):
         view.sure = {'codex': 1, 'claude': 0}
         said = set()
         for code, about, until, words in (
-                ('in use', {'thing': 'xcode', 'machine': 'mac'}, None, 'Waits for Xcode'), ('in use', {'thing': 'browser', 'machine': 'linux'}, None, 'Waits for a browser'),
+                ('in use', {'thing': 'xcode', 'machine': 'mac'}, None, 'Waits for Xcode'), ('in use', {'thing': 'browser', 'machine': 'linux'}, None, 'Waits for a browser'), ('in use', {'thing': 'workshop'}, None, 'Waits for the Mac'),
                 ('no room', {'agent': 7, 'machine': 'linux'}, None, 'Waits for memory'), ('room kept', {'machine': 'linux'}, None, 'Waits for memory'), ('at work', {'agent': 7}, None, ''),
                 ('machine off', {'machine': 'mac'}, None, 'Waits: the Mac is off'), ('signed out', {'model': 'claude'}, None, 'Waits: Claude needs you to sign in'),
                 ('used up', {'model': 'claude'}, 60, 'Waits: Claude is used up'), ('used up', {'model': 'codex'}, 60, f'Waits: Codex is used up until {view.at(60)}'),

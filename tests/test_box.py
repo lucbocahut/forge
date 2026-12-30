@@ -191,6 +191,13 @@ class Sessions(Case):
         w.start('f2', ['read draft', 'commit'], continues='f1')
         self.assertEqual(w.finish('f2')['result']['draft'], 'half done\n')
 
+    def test_a_builder_that_waits_for_the_mac_goes_on_with_its_files(self):
+        w = self.world
+        w.start('f1', ['draft'], answer={'outcome': 'waits', 'summary': 'The Mac is not free.', 'missing': [], 'why': None, 'result': None})
+        self.assertEqual(w.finish('f1')['result'], {'waits': 'mac'})
+        w.start('f2', ['read draft', 'commit'], continues='f1')
+        self.assertEqual(w.finish('f2')['result']['draft'], 'half done\n')
+
     def test_no_change_is_no_result(self):
         w = self.world
         w.start('f1', [])

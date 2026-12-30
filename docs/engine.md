@@ -21,6 +21,16 @@ A failure of the machine builds the same commit once more (`again`), then goes t
 
 While other checks run on a commit, the engine looks at its Mac build too, with a `fence` that begins with `mac:` and no session. Only a failure counts then: the work goes back at once, the check that runs on that commit ends, and the finding stands in `public` as `{"mac": words}`. Everything else is asked again when it is the Mac's turn. The engine also looks when another check already sent the commit back and nobody repairs it yet: then the next builder gets both findings, or hears that the build passed (`mac_build`), and it stays one failure. The manager does not wait for the Mac.
 
+**A builder that tries things on the Mac** (`needs = ["xcode"]`, issue 140). Its session runs on Linux and goes on; only its workshop on the Mac comes and goes. In the store it needs `workshop`, which the Linux machine offers once, so there is one such session at a time over all projects. The Mac's own `xcode` stays for checks, so a check never waits for that session.
+
+`Engine.workshop(project, what)` says whether a workshop may be there now: `new`, or `open` for one that is there already. `None` is yes, otherwise it is one sentence why not. It changes nothing, so ask as often as needed, from any thread with a store of its own.
+
+- A check goes first: no, while the Mac owes an answer about a commit in inspection of any project, or an inspector uses the simulator. A commit that was sent back does not count, nor one that is held, nor one nobody heard of for 160 minutes. So a builder never waits for its own old commit.
+- Many checks in a row: after 30 minutes behind them the builder has the Mac for 20 minutes, and checks wait. Whoever starts jobs on the Mac has to let the workshop take the next free place then; the engine cannot order what GitHub has queued.
+- No new one from 20% battery on, and none at all from 10%. No new one while somebody else builds an app there.
+
+A builder may end with the outcome `waits`, reported as `result` {"waits": "mac"}. That is no failure. Its files are kept, the job rests, and the same agent goes on from there once a new workshop may open; who has waited longest goes first. Every fourth time, or after two hours in one go, the manager hears of it as a failure with the cause `machine` and a `why`.
+
 **A job that fails.** Everything that stops a job is a failure, and the manager puts it right. After each one it is woken with the event `failed`. `cause` keeps apart what it was: `finding`, `tests`, `mac build`, `conflict`, `machine` (container gone, no memory), `no result`, `lacks something` (with `missing`), `check not done`, `GitHub`; a commit that several checks sent back has them all, joined by "and". With it come `tries`, `findings`, the last `commit` and `mac_build`, as they are when the manager's session starts. It answers for each such work:
 
 - `go_on` {work, why, wish, needs, lacks}. An empty `why` keeps the old one. The next builder begins at the last commit, also when it is somebody else. With `lacks` the manager says which ability no agent here has: the work rests and one question tells the person. It goes on by itself once an agent can do it.
@@ -32,6 +42,12 @@ While other checks run on a commit, the engine looks at its Mac build too, with 
 A failure wakes the manager at once; only trouble of a machine, which often hits several jobs, waits for the others like any burst. If the manager fails twice on it, or an hour passes, the job goes on by the old rule: the same builder, and after its second failure another one, on another model if there is one. Without a manager a commit that failed its tests is put aside when somebody else takes over.
 
 The manager hears of each failure of each work before the person is asked. The person is asked when the manager has decided eight times about a job, and after four more each time they decide; the event before that has `owner_is_next`, and the question shows the manager's `because`. The pieces of one issue count together, get one question, and cutting a job up counts as a decision too. Conflicts do not count, unless there are sixteen. What the engine does for safety is no failure: a machine that was off, a model at its limit, no power, a turn given up for something urgent.
+
+**No part of an issue gets lost.** While a job goes on, the manager may add further works for the same issue, in answer to `failed`, `refused`, `merged` or `missing`. The same title or the same `why` as an open work is refused. So is everything after the eighth job that was added to an issue since its owner last changed it; then the person is asked whether to build that too, and "Build it" allows four more.
+
+What was refused comes back once as the event `refused` {title, wanted, refused}, for each open issue it was about. Refused a second time, it only stands in the history.
+
+When the last work of an issue is merged, the manager gets `merged` with the title, `why` and changes of each work, beside the issue's text. It plans what is missing or says `nothing`. Only after that answer, and once all is released, Forge closes the issue.
 
 A Mac build says something about one commit alone. So when the main branch moved, the next to merge gets a new commit on top of it (`update`, answered by `published`) and all its checks run again. Only one at a time, and for at most six hours the others wait for it; an urgent job may pass.
 

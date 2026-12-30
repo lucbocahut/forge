@@ -300,6 +300,23 @@ class Stuck(unittest.TestCase):
         self.assertTrue(db.value("SELECT 1 FROM history WHERE did = 'Why it failed (conflict): The main branch moved.' AND work = 1"))
         self.assertEqual(db.value("SELECT json_extract(data, '$.because') FROM event WHERE handled_at IS NOT NULL"), 'The main branch moved.')
 
+    def test_a_missing_part_is_planned_beside_the_work_that_goes_on_but_never_the_same_twice(self):
+        db, p = self.store('atlas', ['test', 'code'])
+        s = self.session(db, p, self.manager(db, p), 'manage')
+        db.add('event', project=p, kind='failed', key='failed:1:h1', work=1, at=0, session=s, data={'cause': 'finding'})
+        work = lambda title, why: {'title': title, 'why': why, 'issues': [1]}
+        answer = {'go_on': [{'work': 1, 'why': 'Better words.'}], 'because': [{'work': 1, 'text': 'A part was never planned.'}],
+                  'works': [work('The second part', 'Its own words.'), work('JOB  1', 'Other words.'), work('Another name', 'better words.')]}
+        self.assertEqual(Engine(db).report(5, {'kind': 'done', 'fence': 's1', 'result': answer}), 'taken')
+        self.assertEqual([tuple(r) for r in db.all('SELECT title, why, dropped FROM work ORDER BY id')], [('job 1', 'Better words.', None), ('The second part', 'Its own words.', None)])
+        told = [(e['number'], json.loads(e['data'])) for e in db.all("SELECT * FROM event WHERE kind = 'refused' ORDER BY id")]
+        self.assertEqual([(n, m['title'], m['refused']) for n, m in told], [(1, 'JOB  1', 'Work 1 is the same and still open.'), (1, 'Another name', 'Work 1 is the same and still open.')])
+        again = self.session(db, p, self.manager(db, p), 'manage')
+        db.write("UPDATE event SET session = ? WHERE kind = 'refused'", again)
+        Engine(db).report(6, {'kind': 'done', 'fence': 's2', 'result': {'works': [work('job 1', '')]}})
+        self.assertEqual(db.value("SELECT count(*) FROM event WHERE kind = 'refused'"), 2)       # it is told once
+        self.assertEqual((db.value('SELECT count(*) FROM work'), db.value('SELECT count(*) FROM event WHERE handled_at IS NULL')), (2, 0))
+
     def test_an_update_while_the_person_is_asked_too_early(self):
         """The version before asked the person after four failures of a work that replaced another one: its manager had one turn for the first, and never heard of the second."""
         db, p = self.store('atlas', ['test', 'code'], works=2)
@@ -329,6 +346,62 @@ class Stuck(unittest.TestCase):
         engine.report(12, {'kind': 'done', 'fence': start['fence'], 'result': {'go_on': [{'work': 2, 'why': '', 'wish': 'Cleo', 'needs': [], 'lacks': None}]}})
         [build] = [c for c in engine.step(13) if c['do'] == 'start' and c['work'] == 2]
         self.assertEqual((build['task'], build['agent'], build['head'], len(build['findings'])), ('build', 'Cleo', 'c23', 4))
+
+
+class Workshop(unittest.TestCase):
+    """A builder's place on the Mac. The rest is in the scenarios."""
+
+    def setUp(self):
+        self.db = db = Store()
+        furnish(db, workshop=True)
+        self.p = db.value("SELECT id FROM project WHERE name = 'pocket'")
+        db.set('time', 1000)
+        for n in (1, 2):
+            db.add('work', project=self.p, title=f'job {n}', why='Words.', checks=['test', 'code', 'mac'], minutes_limit=100, made_at=0)
+
+    def commit(self, work, head, at):
+        self.db.write('UPDATE work SET head = ? WHERE id = ?', head, work)
+        self.db.add('effect', key=f'publish:{head}', project=self.p, work=work, kind='publish', data={'head': head}, state='done', made_at=at, ended_at=at)
+
+    def may(self, what='new', project='pocket'):
+        before = self.db.db.total_changes
+        try:
+            return Engine(self.db).workshop(project, what)
+        finally:
+            self.assertEqual(self.db.db.total_changes, before)
+
+    def power(self, battery, at, charger_w=0):
+        Engine(self.db).report(at, {'kind': 'power', 'machines': ['mac', 'linux'], 'battery': battery, 'charger_w': charger_w, 'used_w': 40, 'speed': 1, 'theirs': False})
+
+    def test_a_check_goes_first_until_the_mac_has_answered(self):
+        self.assertIsNone(self.may())
+        self.commit(1, 'h1', 900)
+        self.assertEqual([self.may(x) for x in ('new', 'open')], ['The Mac is needed for a check.'] * 2)
+        fact = {'kind': 'done', 'fence': 'mac:1:h1', 'result': {'head': 'h1', 'state': 'passed'}}
+        self.assertEqual([Engine(self.db).report(1001, dict(fact)) for _ in range(2)], ['known'] * 2)
+        self.assertIsNone(self.may('open'))                    # though its other checks still run
+        self.db.add('effect', key='again:1', project=self.p, work=1, kind='again', data={'head': 'h1'}, state='done', made_at=1002, ended_at=1002)
+        self.assertIsNotNone(self.may())                       # built once more
+
+    def test_no_commit_holds_the_mac_for_ever(self):
+        self.commit(1, 'h1', 900)
+        self.db.set('time', 900 + 160 * 60)
+        self.assertIsNone(self.may())                          # nobody ever heard of its build
+        self.db.set('time', 1000)
+        self.db.write('''INSERT INTO public VALUES (1, 'h1', 'failed', '["lint"]', 0)''')
+        self.assertIsNone(self.may())                          # sent back: its own builder needs the Mac now
+
+    def test_the_battery(self):
+        for battery, new, open_ in ((.5, True, True), (.2, False, True), (.1, False, False)):
+            self.power(battery, 1000 + 1000 * (1 - battery))
+            self.assertEqual((self.may('new') is None, self.may('open') is None), (new, open_), battery)
+        self.assertEqual(self.may('open'), 'The battery of the Mac is low.')
+
+    def test_only_where_the_mac_builds(self):
+        self.db.write("DELETE FROM allowed WHERE project <> ? AND agent IN (SELECT id FROM agent WHERE role = 'mac')", self.p)
+        self.assertEqual([self.may(project=p) is None for p in ('pocket', 'atlas', 'nobody')], [True, False, False])
+        self.db.write("UPDATE machine SET up = 0 WHERE name = 'mac'")
+        self.assertEqual(self.may(), 'The Mac cannot be reached.')
 
 
 class GitHub(unittest.TestCase):

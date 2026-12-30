@@ -10,7 +10,8 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fake_github import Server
 from forge.github.wire import Away, No, Wire
-from forge.mac import WORKFLOW, judge, log, look
+from forge.mac import log
+from forge.mac.check import WORKFLOW, judge, look
 from forge.mac.check import ANSWER, BUILD, BUILDS
 
 NOW = 1_800_000_000

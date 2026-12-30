@@ -94,6 +94,10 @@ class Rules(unittest.TestCase):
 
     big = request(1, option('Bolt', 6)), request(2, option('Dash', 4)), request(3, option('Iris', 2)), request(4, option('Pixel', 14, 'mac', ['xcode']))
 
+    def test_a_check_on_the_mac_does_not_wait_for_the_builder_that_waits_for_it(self):
+        check = request(1, option('Mac builds', 10, 'mac', ['xcode']))
+        self.assertEqual([self.ask({'level': 'little'}, check, bookings=[booking('s1', 'Ember', 8, 'linux', needs)]) for needs in (['workshop'], [])], [['grant'], ['little power']])
+
     def test_what_may_start_at_each_level(self):
         self.assertEqual(self.ask({}, *self.big), ['grant'] * 4)
         self.assertEqual(self.ask({'level': 'little'}, *self.big), ['grant', 'little power', 'grant', 'little power'])      # Linux and the Mac share the power
