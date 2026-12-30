@@ -24,7 +24,7 @@ def maybe(*kinds):
 # What comes back from each kind of agent, as `result`: the runner and the engine read that name. The commits themselves travel beside the answer, and the runner checks them.
 RESULTS = {
     'builder': form(title=TEXT, changes=many(TEXT), how_tested=TEXT),
-    'inspector': form(passed=YES, findings=many(form(where=TEXT, problem=TEXT, happens_when=TEXT, breaks={'type': 'string', 'enum': ['issue', 'standard', 'use']})), advice=many(form(where=TEXT, text=TEXT)), looked_at=many(TEXT)),
+    'inspector': form(passed=YES, findings=many(form(where=TEXT, problem=TEXT, happens_when=TEXT, breaks={'type': 'string', 'enum': ['issue', 'standard', 'use']})), earlier=many(form(finding=WHOLE, repaired=YES)), advice=many(form(where=TEXT, text=TEXT)), looked_at=many(TEXT)),
     'deployer': form(commit=TEXT, where=TEXT, how_checked=TEXT),
     'watch': form(found=many(form(key=TEXT, title=TEXT, urgent=YES, break_in=YES))),
     # As `done_manage` in forge/engine/reports.py reads it. `after` is a place in `works`, counted from 0, or work that is already there.

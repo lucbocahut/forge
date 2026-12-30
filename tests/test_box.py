@@ -69,7 +69,7 @@ class Sessions(Case):
 
     def test_an_inspector_gives_a_verdict_and_can_hand_in_no_code(self):
         w = self.world
-        w.start('f1', ['commit'], task='check', about='code', head=w.commits[0], result={'passed': True, 'findings': [], 'advice': [], 'looked_at': ['new.txt']})
+        w.start('f1', ['commit'], task='check', about='code', head=w.commits[0], result={'passed': True, 'findings': [], 'earlier': [], 'advice': [], 'looked_at': ['new.txt']})
         done = w.finish('f1')
         self.assertTrue(done['result']['passed'])
         self.assertNotIn('head', done['result'])
