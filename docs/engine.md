@@ -33,6 +33,12 @@ A failure wakes the manager at once; only trouble of a machine, which often hits
 
 The manager hears of each failure of each work before the person is asked. The person is asked when the manager has decided eight times about a job, and after four more each time they decide; the event before that has `owner_is_next`, and the question shows the manager's `because`. The pieces of one issue count together, get one question, and cutting a job up counts as a decision too. Conflicts do not count, unless there are sixteen. What the engine does for safety is no failure: a machine that was off, a model at its limit, no power, a turn given up for something urgent.
 
+**No part of an issue gets lost.** While a job goes on, the manager may add further works for the same issue, in answer to `failed`, `refused`, `merged` or `missing`. The same title or the same `why` as an open work is refused. So is everything after the eighth job that was added to an issue since its owner last changed it; then the person is asked whether to build that too, and "Build it" allows four more.
+
+What was refused comes back once as the event `refused` {title, wanted, refused}, for each open issue it was about. Refused a second time, it only stands in the history.
+
+When the last work of an issue is merged, the manager gets `merged` with the title, `why` and changes of each work, beside the issue's text. It plans what is missing or says `nothing`. Only after that answer, and once all is released, Forge closes the issue.
+
 A Mac build says something about one commit alone. So when the main branch moved, the next to merge gets a new commit on top of it (`update`, answered by `published`) and all its checks run again. Only one at a time, and for at most six hours the others wait for it; an urgent job may pass.
 
 The fact `waits` {fence} says that Forge itself still gets something ready for a session that has not begun, such as its image. That time is not the session's: its start and its end move along, and it does not end as `away`.

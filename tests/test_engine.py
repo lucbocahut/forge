@@ -300,6 +300,23 @@ class Stuck(unittest.TestCase):
         self.assertTrue(db.value("SELECT 1 FROM history WHERE did = 'Why it failed (conflict): The main branch moved.' AND work = 1"))
         self.assertEqual(db.value("SELECT json_extract(data, '$.because') FROM event WHERE handled_at IS NOT NULL"), 'The main branch moved.')
 
+    def test_a_missing_part_is_planned_beside_the_work_that_goes_on_but_never_the_same_twice(self):
+        db, p = self.store('atlas', ['test', 'code'])
+        s = self.session(db, p, self.manager(db, p), 'manage')
+        db.add('event', project=p, kind='failed', key='failed:1:h1', work=1, at=0, session=s, data={'cause': 'finding'})
+        work = lambda title, why: {'title': title, 'why': why, 'issues': [1]}
+        answer = {'go_on': [{'work': 1, 'why': 'Better words.'}], 'because': [{'work': 1, 'text': 'A part was never planned.'}],
+                  'works': [work('The second part', 'Its own words.'), work('JOB  1', 'Other words.'), work('Another name', 'better words.')]}
+        self.assertEqual(Engine(db).report(5, {'kind': 'done', 'fence': 's1', 'result': answer}), 'taken')
+        self.assertEqual([tuple(r) for r in db.all('SELECT title, why, dropped FROM work ORDER BY id')], [('job 1', 'Better words.', None), ('The second part', 'Its own words.', None)])
+        told = [(e['number'], json.loads(e['data'])) for e in db.all("SELECT * FROM event WHERE kind = 'refused' ORDER BY id")]
+        self.assertEqual([(n, m['title'], m['refused']) for n, m in told], [(1, 'JOB  1', 'Work 1 is the same and still open.'), (1, 'Another name', 'Work 1 is the same and still open.')])
+        again = self.session(db, p, self.manager(db, p), 'manage')
+        db.write("UPDATE event SET session = ? WHERE kind = 'refused'", again)
+        Engine(db).report(6, {'kind': 'done', 'fence': 's2', 'result': {'works': [work('job 1', '')]}})
+        self.assertEqual(db.value("SELECT count(*) FROM event WHERE kind = 'refused'"), 2)       # it is told once
+        self.assertEqual((db.value('SELECT count(*) FROM work'), db.value('SELECT count(*) FROM event WHERE handled_at IS NULL')), (2, 0))
+
     def test_an_update_while_the_person_is_asked_too_early(self):
         """The version before asked the person after four failures of a work that replaced another one: its manager had one turn for the first, and never heard of the second."""
         db, p = self.store('atlas', ['test', 'code'], works=2)

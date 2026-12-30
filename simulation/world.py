@@ -513,6 +513,12 @@ class World:
                 continue
             if i['parts'][0].get('puzzle'):
                 return {'works': 'I do not know'}
+            if e['kind'] in ('merged', 'refused', 'missing') or e['kind'] == 'comment' and i['forgets'] == 'until a comment':
+                if i['forgotten'] is True or e['kind'] in ('refused', 'missing') or i['forgets'] == 'for ever':
+                    self.remember(out, i)
+                if not any(e['number'] in x['issues'] for x in out['works']):
+                    out['nothing'].append(e['number'])
+                continue
             if data.get('said'):
                 i['heard'].append(data['said'])
             if e['kind'] in ('freed', 'late answer', 'comment', 'merged by hand'):
@@ -535,6 +541,8 @@ class World:
             if e['kind'] == 'issue' and i['works']:
                 out['drop'] += [w for w in i['works'] if self.db.value('SELECT 1 FROM work WHERE id = ? AND merged IS NULL AND dropped IS NULL', w)]
             parts, first = i['parts'], len(out['works'])
+            if i['forgets'] and e['kind'] == 'issue':       # it reads over something
+                i['forgotten'], parts = True, parts[:1]
             if e['kind'] in ('split', 'again'):              # only the part that was dropped; the others go on
                 parts = [{**self.specs[data['was']], 'after': None}]
             if e['kind'] == 'split':
@@ -548,11 +556,21 @@ class World:
                                      'after': None if after is None else first + after, **({'final': True, 'permit': permit} if permit and k == len(parts) - 1 else {})})
         return out
 
+    def remember(self, out, i):
+        """The manager plans what it had read over. With `forgets` 'for ever' it is never content."""
+        x, title = i['parts'][1], f'The forgotten part of issue {i["number"]}'
+        self.specs[title] = {**x, 'number': i['number']}
+        i['forgotten'] = 'planned'
+        out['works'].append({'title': title, 'why': 'What nobody planned.', 'issues': [i['number']], 'checks': [], 'needs': [], 'urgent': False, 'after': None})
+
     def advise(self, out, p, w, data, planned):
         """Work failed: go on, make it smaller, or drop it. The first failures mostly just go on."""
         if w['merged'] or w['dropped']:
             return
         spec = self.specs.get(w['title']) or {}
+        i = self.issues[p].get(spec.get('number'))
+        if i and i['forgotten'] is True and i['forgets'] == 'until it fails':
+            self.remember(out, i)
         out['because'].append({'work': w['id'], 'text': 'It was like that.'})
         if data.get('may_be_left_out') and spec.get('cannot') == data['check']:
             out['leave_out'].append({'work': w['id'], 'check': data['check'], 'why': data['tries'][-1]['ended']})
@@ -580,11 +598,11 @@ class World:
 
     # ---- GitHub
 
-    def issue(self, p='atlas', size=20, ask=None, parts=None, trusted=True, **spec):
+    def issue(self, p='atlas', size=20, ask=None, parts=None, trusted=True, forgets=None, **spec):
 
         n = len(self.issues[p]) + 1
         self.issues[p][n] = {'project': p, 'number': n, 'version': 1, 'open': True, 'trusted': trusted, 'title': f'Issue {n}', 'text_hash': 'a', 'parts': parts or [{'size': size, **spec}],
-                             'ask': ask, 'heard': [], 'works': [], 'splits': 0, 'declined': False, 'at': self.now, 'urgent': spec.get('urgent', False)}
+                             'ask': ask, 'heard': [], 'works': [], 'splits': 0, 'forgets': forgets, 'forgotten': None, 'declined': False, 'at': self.now, 'urgent': spec.get('urgent', False)}
         self.jobs += 1
         self.hook(p, n)
         return n
@@ -813,6 +831,9 @@ class World:
         db, out = self.db, list(self.bad)
         for p, issues in self.issues.items():
             for n, i in issues.items():
+                if i.get('done') and i['forgotten'] and not any(self.specs.get(t[0], {}).get('size') == i['parts'][1]['size'] and t[0].startswith('The forgotten') for t in
+                                                                db.all('SELECT title FROM work WHERE merged IS NOT NULL AND id IN (SELECT work FROM work_issue x JOIN project p ON p.id = x.project WHERE p.name = ? AND x.number = ?)', p, n)):
+                    out.append(f'closed although a part is missing: {p} {n}')
                 if not i['open'] or not i['trusted'] or i['declined']:
                     continue
                 stages = [db.value('SELECT stage FROM stage WHERE work = ?', w) for w in i['works']]

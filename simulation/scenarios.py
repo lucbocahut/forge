@@ -1017,6 +1017,41 @@ def _(w):
     w.at(9 * H, lambda: w.issue('atlas', 20, urgent=True))
 
 
+@scenario('A failure shows that a part of the issue was never planned')
+def _(w):
+    w.at(9 * H, lambda: w.issue('atlas', forgets='until it fails', parts=[{'size': 40, 'first': 'code', 'fail': 0}, {'size': 15, 'fail': 0}]))
+
+    def both():
+        works = w.db.all("SELECT * FROM work ORDER BY id")
+        return len(works) == 2 and works[1]['made_at'] < w.db.value('SELECT ended_at FROM effect WHERE kind = ? AND work = ?', 'merge', works[0]['id'])
+    return lambda: say(not_planned_beside_the_other=not both(), asked_something=asked(w), refused_it=count(w, "history WHERE did LIKE 'Not planned%'"))
+
+
+@scenario('Nobody noticed that a part of the issue is missing, until all the rest was merged')
+def _(w):
+    for p in ('atlas', 'letters'):
+        w.at(9 * H, lambda p=p: w.issue(p, forgets='until the end', parts=[{'size': 30, 'fail': 0}, {'size': 15, 'fail': 0}]))
+    return lambda: say(not_built=len(w.merged) != 4, asked_something=asked(w), asked_the_manager_too_often=count(w, "event WHERE kind = 'merged'") != 4)
+
+
+@scenario('A comment shows what is missing, and the manager plans it beside the open work')
+def _(w):
+    w.at(9 * H, lambda: w.issue('atlas', forgets='until a comment', parts=[{'size': 60, 'fail': 0}, {'size': 15, 'fail': 0}]))
+    w.at(9 * H + 20, lambda: w.tell(kind='comment', project='atlas', number=1, comment=1, author='somebody', trusted=True))
+    return lambda: say(not_built=len(w.merged) != 2, never_told_why=count(w, "event WHERE kind = 'refused'") != 1, asked_something=asked(w),
+                       only_at_the_end=w.db.value('SELECT max(made_at) FROM work') > w.db.value("SELECT min(ended_at) FROM effect WHERE kind = 'merge'"))
+
+
+@scenario('A manager that always finds something missing', 6)
+def _(w):
+    w.at(9 * H, lambda: w.issue('atlas', forgets='for ever', parts=[{'size': 10, 'fail': 0}, {'size': 5, 'fail': 0}]))
+
+    def before():
+        q = w.db.row("SELECT * FROM question WHERE kind = 'missing' ORDER BY id LIMIT 1")
+        return q and count(w, 'work WHERE made_at < ?', q['asked_at'])
+    return lambda: say(never_asked=not asked(w, 'missing'), asked_late=before() != 9, asked_about_something_else=len(asked(w)) != len(asked(w, 'missing')))
+
+
 def chaos(seed, crash=True, without=(), layout='one mac'):
     """A random week of disasters. The engine itself dies at random writes, all week."""
     w = World(seed, without, layout=layout)
