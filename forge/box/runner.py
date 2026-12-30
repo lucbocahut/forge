@@ -60,7 +60,11 @@ class NotYet(Exception):
 
 
 class Equipment(ValueError):
-    """An answer that cannot count because its tools did not work. Not the agent's fault, and not the code's."""
+    """Its tools did not work or never came, so there is no answer that counts. Not the agent's fault, and not the code's.
+    `lasting`: trying again would not help."""
+    def __init__(self, why, lasting=False):
+        super().__init__(why)
+        self.lasting = lasting
 
 
 def plain(command, answer):
@@ -89,7 +93,7 @@ class Session:
 class Runner:
     """`prepare(command)` -> {settings, instructions, facts, schema, test}: what the agent is and is told.
     `login(program, until)` -> {'login': the content of the login file}, or names and values for the environment; or raises Away.
-    Both may raise NotYet. `form(command, answer)` -> what the engine wants to know of an agent's answer; it raises ValueError when that cannot be used.
+    Both may raise NotYet, and `prepare` Equipment: then the session ends before it began. `form(command, answer)` -> what the engine wants to know of an agent's answer; it raises ValueError when that cannot be used.
     `offers()` -> what was proven to work on this machine, or None when that is not known yet.
     `proven(command, files)` -> None, or why the files of a builder that has the Mac cannot be handed in.
     `load()` -> the machine's one minute load, only written down: it decides nothing. A Linux VM does not see the Mac around it."""
@@ -144,6 +148,8 @@ class Runner:
                         self.waits(c['fence'], why)
                         if why.free:
                             report({'kind': 'waits', 'fence': c['fence']})
+                    except Equipment as why:
+                        report({'kind': 'done', 'fence': c['fence'], 'result': {'failed': str(why), 'cannot' if why.lasting else 'machine': True}})
             for s in self.all():
                 try:
                     self.advance(s, there.get(s.fence), s.fence in stops, report)
