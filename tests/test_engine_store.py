@@ -149,6 +149,63 @@ store.Store(sys.argv[1])
             with self.assertRaises(store.Newer):
                 store.back(self.path, wrong)
 
+    def busy(self):
+        """A store in the middle of the work: open sessions, an open question, and failed verdicts about commits that are still the newest."""
+        w = World(5, path=str(self.path))
+        self.addCleanup(w.db.db.close)
+        open_ = lambda name: "SELECT v.* FROM verdict v JOIN work w ON w.id = v.work AND w.head = v.head WHERE NOT v.passed AND v.counts AND v.name = '%s'" % name
+        for i in range(6):
+            w.at(480 + i, lambda i=i: w.issue(('atlas', 'letters')[i % 2], 20, fail=0, checks=['security'], first=('code', 'security')[i // 2 % 2]))
+            w.at(500 + 12 * i, lambda: w.issue('pocket', 20, ask={'text': 'Which way?'}))
+        while not (len(w.db.all(open_('code'))) > 1 and w.db.row(open_('security')) and w.db.row('SELECT 1 FROM verdict WHERE passed') and w.db.row('SELECT 1 FROM question WHERE ended_at IS NULL') and w.db.row('SELECT 1 FROM session WHERE ended_at IS NULL')):
+            self.assertLess(w.now, 900, 'such a moment never came')
+            w.run(max(480, w.now + .25))
+            if w.db.row('SELECT 1 FROM verdict WHERE NOT passed'):
+                for p in ('atlas', 'letters'):
+                    w.hang_some(9, task='manage', project=p)      # so that what was sent back stays so for a while
+        return w
+
+    def test_the_trigger_changes_in_the_middle_of_the_work_and_back(self):
+        w = self.busy()
+        new, before = form(w.db.db), rows(w.db.db)
+        guard = lambda db: db.execute("SELECT sql FROM sqlite_master WHERE name = 'verdict_kept'").fetchone()[0]
+        w.db.db.close()
+        store.back(self.path, 1)
+        db = sqlite3.connect(self.path)
+        self.assertEqual((rows(db), db.execute('PRAGMA user_version').fetchone()[0], guard(db)), (before, 1, store.BACK[1]))
+        self.assertEqual([x for x in form(db) if x != guard(db)], [x for x in new if x != store.STEPS[2]])
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute('DELETE FROM verdict WHERE NOT passed')
+        db.close()
+        s = Store(str(self.path))
+        self.assertEqual((form(s.db), rows(s.db), s.steps()), (new, before, 3))
+        s.db.close()
+
+    def test_only_an_overruled_finding_can_go(self):
+        s = self.busy().db
+        where = 'WHERE work = ? AND head = ? AND name = ?'
+        def goes(v):
+            try:
+                return s.write('DELETE FROM verdict ' + where, v['work'], v['head'], v['name']).rowcount == 1
+            except sqlite3.IntegrityError:
+                return False
+        def overruled(v, session):
+            s.add('event', project=s.value('SELECT project FROM work WHERE id = ?', v['work']), work=v['work'], kind='overruled', key=f'overruled:{v["work"]}:{v["head"]}:{v["name"]}:{session}', at=1, handled_at=1)
+        every = s.all('SELECT * FROM verdict')
+        for v in every:
+            for change in ('passed = 1 - passed', "finding = 'other words'", 'counts = 1 - counts'):
+                with self.assertRaises(sqlite3.IntegrityError):
+                    s.write(f'UPDATE verdict SET {change} ' + where, v['work'], v['head'], v['name'])
+            overruled(v, v['session'] + 1000)                      # about another time that it was looked at
+        self.assertFalse(any(map(goes, every)))
+        s.write("UPDATE event SET handled_at = 1 WHERE handled_at IS NULL")
+        code = [v for v in every if v['name'] == 'code' and not v['passed']]
+        s.write("UPDATE work SET head = 'newer' WHERE id = ?", code[0]['work'])      # one of them was replaced meanwhile
+        for v in every:
+            overruled(v, v['session'])
+        self.assertEqual([tuple(v)[:3] for v in every if goes(v)], [tuple(v)[:3] for v in code[1:]])
+        self.assertGreater(len(code), 1)
+
     def test_a_way_back_that_does_not_work_changes_nothing(self):
         s = Store(str(self.path))
         was = form(s.db)
