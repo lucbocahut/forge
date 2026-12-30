@@ -1,6 +1,6 @@
 # A builder works with the Mac
 
-Issue 140. A builder for iPhone apps writes on Linux, where Swift for an iPhone cannot be built. With a workshop it can build and test on the Mac while it works. **Nothing uses this yet:** the builder's tools, Forge's side and the Mac's program work together in tests with pretend Xcode programs. No agent has the tools yet, and no project has the job.
+Issue 140. A builder for iPhone apps writes on Linux, where Swift for an iPhone cannot be built. With a workshop it can build and test on the Mac while it works. **Nothing uses this yet:** the parts work together, also on a real Mac, but no agent has the tools yet and no project has the job.
 
 ## How it goes
 
@@ -18,7 +18,53 @@ A test run in which no test ran is not green.
 
 When Forge ends the session, or is silent for a minute, a running build ends with everything it started, and the simulator is deleted. A simulator that was killed with the job is left to the Mac's own cleanup.
 
-A project will need a job of its own in `mac.yml` for this, with the action `forge/mac/driver/workshop`. Its text comes with the trial on a real Mac.
+## Measured
+
+On 30 December 2026, from the builder's tool to the real Xcode and back, on a small app with an invented Rust library of five common packages:
+
+| Step | Seconds |
+|---|---|
+| From asking to the first result, with a new job and a new Rust | 66–82 |
+| ... of that: installing Rust | 18–33 |
+| ... of that: the library and the first build | 29–31 |
+| A build after one changed file | 1–2 |
+| A compile error, with file and line | 1.4 |
+| The first test, which starts a new simulator | 85–92 |
+| A unit test, passed or failed | 8–9 |
+| A UI test, with the build before it | 21–28 |
+
+Memory of the whole build account, as macOS counts it (`footprint`), each second or slower: **1 GB for the first build with Rust, 0.6 GB for a later one, 9 to 14 GB while the simulator is on**, also when it does nothing, and 0.4 GB when it is off. The simulator needs it, not the app: a new one starts over 200 programs. So the 14 GB that Forge reserves are what it takes, and a workshop without a simulator needs far less.
+
+- Forge died during a test: the job ended by itself after 58 seconds, with nothing left.
+- The job was cancelled during a test: after 9 seconds nothing was left.
+- A check began to wait during a test: the test ended normally, the builder got its answer, and then the job ended.
+
+## The job in a project
+
+On the main branch, in `mac.yml`, because only this file is let in by the Mac. `permissions` needs `id-token: write`.
+
+```yaml
+  mac:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref != 'forge/workshop'
+    # ... as before
+
+  workshop:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'forge/workshop'
+    runs-on: forge-mac
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@...              # as in the job above
+        with:
+          persist-credentials: false
+      # what the project needs, such as Rust, as in the job above
+      - uses: lucbocahut/forge/forge/mac/driver/workshop@COMMIT
+        with:
+          project: MyApp.xcodeproj
+          scheme: MyApp
+          prepare: scripts/build-library.sh     # only when one of `sources` changed
+          sources: core Cargo.lock
+          each: xcodegen generate               # before every build
+```
 
 ## When the Mac is needed elsewhere
 

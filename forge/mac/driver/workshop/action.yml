@@ -16,6 +16,9 @@ inputs:
   sources:
     description: Files and folders that the command depends on, separated by spaces. It runs again only when one of them changed
     default: ""
+  each:
+    description: A short command to run before every build, such as one that makes the Xcode project from a list of files
+    default: ""
   port:
     description: Where Forge listens on 127.0.0.1 of this Mac
     default: "8792"
@@ -30,4 +33,5 @@ runs:
         FORGE_DEVICE: ${{ inputs.device }}
         FORGE_PREPARE: ${{ inputs.prepare }}
         FORGE_SOURCES: ${{ inputs.sources }}
+        FORGE_EACH: ${{ inputs.each }}
         FORGE_PORT: ${{ inputs.port }}

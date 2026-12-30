@@ -412,14 +412,14 @@ if grep -q wrong App/App.swift; then echo "$PWD/App/App.swift:1:5: error: that i
             self.enterContext(patch.object(self.work, name, [str(self.root / name.lower())]))
         self.enterContext(patch.object(self.work.look, 'paper', lambda: f'build {MAIN} 1')), self.enterContext(patch.object(self.work, 'BEAT', .2))
         self.enterContext(patch.dict('os.environ', {'GITHUB_WORKSPACE': str(self.place), 'RUNNER_TEMP': str(self.temp), 'FORGE_PORT': str(self.port), 'FORGE_PROJECT': 'App.xcodeproj', 'FORGE_SCHEME': 'App',
-                                                     'FORGE_DEVICE': 'iPhone 17', 'FORGE_PREPARE': 'echo prepared >> ../log', 'FORGE_SOURCES': 'core', 'GITHUB_TOKEN': 'invented', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN': 'invented'}))
+                                                     'FORGE_DEVICE': 'iPhone 17', 'FORGE_PREPARE': 'echo prepared >> ../log', 'FORGE_SOURCES': 'core', 'FORGE_EACH': 'echo each >> ../log', 'GITHUB_TOKEN': 'invented', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN': 'invented'}))
 
     def program(self, name, text):
         (self.root / name).write_text(f'#!/bin/bash\necho "{name} $*" >> {self.log}\n{text}\n')
         (self.root / name).chmod(0o755)
 
     def ran(self):
-        return [' '.join(w for w in line.split() if w in ('xcodebuild', 'prepared', 'create', 'bootstatus', 'shutdown', 'delete', 'build-for-testing', 'test-without-building') or w.startswith('-only'))
+        return [' '.join(w for w in line.split() if w in ('xcodebuild', 'prepared', 'each', 'create', 'bootstatus', 'shutdown', 'delete', 'build-for-testing', 'test-without-building') or w.startswith('-only'))
                 for line in self.log.read_text().splitlines() if not line.startswith('ps')]
 
     def with_a_builder(self, builder):
@@ -467,9 +467,9 @@ if grep -q wrong App/App.swift; then echo "$PWD/App/App.swift:1:5: error: that i
         (self.place / 'App/App.swift').write_bytes(b'main\n')
         self.shops.record.put(7, number(APP), APP)
         self.with_a_builder(builder)
-        self.assertEqual(self.ran(), ['prepared', 'create', 'xcodebuild build-for-testing',          # the first build
-                                      'xcodebuild build-for-testing', 'bootstatus', 'xcodebuild -only-testing:AppTests/A test-without-building',
-                                      'prepared', 'xcodebuild build-for-testing', 'shutdown', 'delete'])
+        self.assertEqual(self.ran(), ['prepared', 'each', 'create', 'xcodebuild build-for-testing',          # the first build
+                                      'each', 'xcodebuild build-for-testing', 'bootstatus', 'xcodebuild -only-testing:AppTests/A test-without-building',
+                                      'prepared', 'each', 'xcodebuild build-for-testing', 'shutdown', 'delete'])
 
     def test_somebody_else_has_the_simulator(self):
         def builder():

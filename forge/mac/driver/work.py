@@ -278,6 +278,10 @@ class Workshop:
             if code != 0:
                 return code, said
             self.prepared = about
+        if self.given['each']:
+            code, said = self.checkout.run(['/bin/bash', '-euo', 'pipefail', '-c', self.given['each']], SLOWEST, self.alive)
+            if code != 0:
+                return code, said
         return self.xcodebuild('-quiet', 'build-for-testing')
 
     def test(self, only):
@@ -295,7 +299,7 @@ class Workshop:
 
 
 def main():
-    given = {name: os.environ.get('FORGE_' + name.upper(), '') for name in ('port', 'project', 'scheme', 'device', 'prepare', 'sources')}
+    given = {name: os.environ.get('FORGE_' + name.upper(), '') for name in ('port', 'project', 'scheme', 'device', 'prepare', 'sources', 'each')}
     place = Path(os.environ['GITHUB_WORKSPACE'])
     kind = {'.xcodeproj': '-project', '.xcworkspace': '-workspace'}.get(Path(given['project']).suffix)
     if not re.fullmatch(r'\d{4,5}', given['port']) or not kind or not given['scheme'] or given['scheme'].startswith('-') or not given['device']:
