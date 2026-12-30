@@ -31,26 +31,26 @@ A busy Mac makes tests fail that are fine. But a real mistake may never get lost
 | A compile error, a crash, a test that saw something else than it should | `failed`, at once, however busy the Mac was. What only waited next to it is left out | certain |
 | Something did not start, answer or appear in time | `machine`, once more | likely |
 | The same again, in the same test | `failed` | likely |
-| The same again, while others took more than half of the Mac for a minute; or something else this time | `machine`, for the manager, with what failed | unclear |
+| The same again, while others took more than half of the Mac for a minute or had a simulator open; or something else this time | `machine`, for the manager, with what failed | unclear |
 | No space, no simulator, the build was stopped | `machine`, once more, then for the manager | certain |
 | Forge did not need the commit, so nothing was built | `machine`, and built when its turn comes. No try is used up | certain |
 | Nothing known | `failed`, with the end of the log | likely |
 
 A last build that passes always wins. A test that asks "is it there?" after waiting itself (`XCTAssertTrue`) looks like any other failed test, so that goes back at once.
 
-The load of the Mac says nothing: one iPhone build with its simulator brought it to 167 on ten processors, and passed. What counts is how much of the processors *other* accounts use. A Mac without enough memory is not seen by this.
+The load of the Mac says nothing: one iPhone build with its simulator brought it to 167 on ten processors, and passed. What counts is how much of the processors *other* accounts use. A Mac without enough memory is not seen by this. A build that waited in vain beside somebody else's simulator is built once more alone, see [below](#beside-somebody-elses-build).
 
 **An app that crashes while it starts** can look like one that never started, because the test only says that there is no process. With the lines below Forge can see a crash. Without them such an app is built twice before the builder hears of it.
 
 ## What the workflow has to say
 
-Two lines, printed after the build: what other accounts used of the Mac, and which crash reports the app left.
+Three lines, printed after the build: what other accounts used of the Mac, whether one of them had a simulator open, and which crash reports the app left.
 
 ```yaml
       - name: Build and test
         run: |
           touch "$RUNNER_TEMP/begun"
-          (while :; do LC_ALL=C ps -axo uid=,%cpu= | awk -v me="$(id -u)" '$1 != me { s += $2 } END { print s / 100 }'; sleep 5; done) > "$RUNNER_TEMP/others" 2> /dev/null < /dev/null &
+          (while :; do LC_ALL=C ps -axo uid=,%cpu=,ucomm= | awk -v me="$(id -u)" '$1 != me { s += $2; if ($3 == "launchd_sim") b = 1 } END { print s / 100, b + 0 }'; sleep 5; done) > "$RUNNER_TEMP/others" 2> /dev/null < /dev/null &
           trap "kill $! || true" EXIT
           # ... the project's own build and tests
 
@@ -59,12 +59,30 @@ Two lines, printed after the build: what other accounts used of the Mac, and whi
         run: |
           awk -v n="$(sysctl -n hw.ncpu)" '{ s += $1 - a[NR % 12]; a[NR % 12] = $1 } NR > 11 && s / 12 > most { most = s / 12 }
             END { if (NR > 11) print "Forge others: " most " of " n }' "$RUNNER_TEMP/others" || true     # the busiest minute
+          if grep -q ' 1$' "$RUNNER_TEMP/others"; then
+            echo "Forge beside: a simulator"
+            [ "${{ job.status }}" = success ] || echo "${{ github.event.pull_request.head.sha }}" > "$RUNNER_WORKSPACE/forge-alone"
+          fi
           find ~/Library/Logs/DiagnosticReports -name 'MyApp-*.ips' -newer "$RUNNER_TEMP/begun" 2> /dev/null | while read -r report; do
             echo "Forge crash report: MyApp $(grep -o 'EXC_[A-Z_]*' "$report" | head -1)"
           done || true
 ```
 
 Put the name of the app's own program for `MyApp`: other programs in the simulator crash too, and those are not the builder's. The first line only counts after the build has ended, so the build's own output cannot make it. The crash line has been tested with made-up logs only.
+
+### Beside somebody else's build
+
+One step before the simulator is made. It waits while another account builds an app or has a simulator open, but only when something is short: the battery is at 30% or less, the processors are held back, or less than 24 GB of memory are free. After 15 minutes the build goes on in any case.
+
+```yaml
+      - name: Wait for others
+        if: env.FORGE_NEEDED != 'no'
+        uses: lucbocahut/forge/forge/mac/driver/others@COMMIT
+```
+
+The step "What the Mac saw" above writes down the commit that failed beside somebody else's simulator, in the file `forge-alone` next to the checkout. When this commit is built again, the step waits until it is alone, also when nothing is short, for 15 minutes at most. If the file is gone by then, or the other build does not end, a second such failure goes to the manager and not to the builder.
+
+The name has to stay: `forge mac` counts its minutes by it. Without the step a build never waits here.
 
 ### Pictures of the project's own step
 

@@ -1,7 +1,7 @@
 """The resource engine through bad days and random weeks. The world checks its promises at every minute: see simulation/resources.py."""
 import unittest
 
-from simulation.resources import DAY, GB, KINDS, World, evening, rough, stream, travel
+from simulation.resources import DAY, GB, KINDS, World, evening, rough, shared, stream, travel
 
 
 class Days(unittest.TestCase):
@@ -99,6 +99,15 @@ class Days(unittest.TestCase):
             for w in (World(seed, per_day=50).run(7 * DAY), rough(World(seed, per_day=40))):
                 self.assertGreater(len(w.shipped), 200)
                 self.assertEqual(w.killed, 0)
+
+    def test_somebody_else_who_builds_apps_is_hardly_waited_for(self):
+        for seed in range(2):
+            before, now = shared(seed, {'says_memory': False}).result(), shared(seed, {}).result()
+            self.assertGreater(before['behind others'], 1000)
+            self.assertLess(now['behind others'], 100)
+            self.assertLess(now['iphone'], before['iphone'])
+            self.assertEqual((now['wrong app'], now['machine full'], now['shipped']), (0, 0, before['shipped']))
+        self.assertGreater(shared(0, {}, theirs=26).result()['behind others'], 100)       # no room for two: it still waits
 
 
 if __name__ == '__main__':

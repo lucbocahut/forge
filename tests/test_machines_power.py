@@ -9,8 +9,8 @@ from tests.test_machines import GB, booking, machine, option, request
 HOUR = 3600
 
 
-def sample(at, battery=1.0, charger=60, used=30, speed=1.0, theirs=0):
-    return {'at': at, 'battery': battery, 'charger_w': charger, 'used_w': used, 'speed': speed, 'theirs': theirs}
+def sample(at, battery=1.0, charger=60, used=30, speed=1.0, theirs=0, **more):
+    return {'at': at, 'battery': battery, 'charger_w': charger, 'used_w': used, 'speed': speed, 'theirs': theirs, **more}
 
 
 def follow(line, state=None, every=120, **more):
@@ -111,7 +111,19 @@ class Rules(unittest.TestCase):
             self.assertEqual(to_pause(self.machines, live), stopped)
         self.assertEqual(to_pause([machine()], [booking('s1', 'Bolt', 6)]), [])
 
-    def test_the_app_build_of_somebody_else_goes_first_for_an_hour(self):
+    def test_beside_the_app_build_of_somebody_else_only_with_enough_of_everything(self):
+        for name, code, more in (('enough of everything', 'grant', {}), ('just enough memory', 'grant', {'free_gb': power.ROOM}), ('little memory', 'their build', {'free_gb': power.ROOM - .1}),
+                                 ('low battery', 'their build', {'battery': .3}), ('held back', 'their build', {'speed': .1}), ('an old reader', 'their build', {'free_gb': None}), ('no battery at all', 'grant', {'battery': None})):
+            with self.subTest(name):
+                state = power.follow(None, sample(0, **{'free_gb': 32, 'theirs': 1, **more}))
+                self.assertEqual(self.ask(power.view(state, 0), self.big[3], self.big[0])[0], code)
+                self.assertIsNone(power.view(power.follow(None, sample(0, **{'free_gb': 32, **more})), 0)['theirs_until'])       # nobody else: nothing to wait for
+        old = power.follow(None, sample(0, theirs=1))                          # not even the name of the number
+        self.assertEqual(self.ask(power.view(old, 0), self.big[3]), ['their build'])
+        del old['free_gb']                                                      # as the version before kept it
+        self.assertEqual(self.ask(power.view(old, 0), self.big[3]), ['their build'])
+
+    def test_with_little_memory_somebody_else_goes_first_for_an_hour(self):
         state = None
         for t in range(0, 2 * HOUR, 120):
             state = power.follow(state, sample(t, theirs=1 if t % 480 else 0))           # short breaks do not begin it anew
