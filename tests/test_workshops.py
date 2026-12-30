@@ -29,7 +29,7 @@ def state(**more):
 class PretendMac(threading.Thread):
     """Has the files of the main branch, fetches what it lacks, and says what `say` says about a build or a test."""
 
-    def __init__(self, port, key, say=lambda action, files: (0, 'Executed 3 tests, with 0 failures'), has=(APP, TEST)):
+    def __init__(self, port, key, say=lambda action, files: (0, "\n".join(f"Test Case '-[T.A test{i}]' passed (0.1 seconds)." for i in range(3))), has=(APP, TEST)):
         super().__init__(daemon=True)
         self.port, self.key, self.say, self.has, self.did, self.ended = port, key, say, {number(x): x for x in has}, [], None
         self.start()
@@ -115,7 +115,7 @@ class Work(Case):
         wrong, right = b'let a = "1"\n', b'let a = 2\n'
 
         def say(todo, has):
-            return (65, '/x/_work/thing/thing/App/App.swift:1:9: error: cannot convert') if wrong in has.values() else (0, 'Executed 2 tests, with 0 failures')
+            return (65, '/x/_work/thing/thing/App/App.swift:1:9: error: cannot convert') if wrong in has.values() else (0, "Test Case '-[T.A testA]' passed (0.1 seconds).")
         mac, got = self.open(say=say)
         self.assertEqual(got, {'send': []})                    # the main branch is there already
         for raw, passed in ((wrong, False), (right, True)):
@@ -264,7 +264,9 @@ class Strangers(Case):
         got = result({'act': 'test'}, {'code': 0, 'said': 'Executed 0 tests, with 0 failures', 'seconds': 3})
         self.assertFalse(got['passed'])
         self.assertEqual(got['text'], 'The test run failed after 3 s. Tests that ran: 0. No test has these names.')
-        self.assertTrue(result({'act': 'test'}, {'code': 0, 'said': 'Test run with 4 tests in 1 suite passed', 'seconds': 3})['passed'])
+        two = "Test Case '-[A.X testOne]' started.\nTest Case '-[A.X testOne]' passed (0.1 seconds).\n\t Executed 1 test, with 0 failures\nTest Case '-[B.X testTwo]' passed (4 seconds).\n\t Executed 1 test, with 0 failures\nTest run with 4 tests in 1 suite passed"
+        got = result({'act': 'test'}, {'code': 0, 'said': two, 'seconds': 3})
+        self.assertEqual((got['passed'], got['tests']), (True, 6))
 
 
 class Tool(Case):
@@ -400,7 +402,7 @@ class OnTheMac(Case):
         (self.place / 'link').symlink_to('App')
         for argv in (('init', '-q'), ('add', '-A')):
             subprocess.run(['git', *argv], cwd=self.place, check=True, capture_output=True)
-        self.program('xcodebuild', '''case "$*" in *test-without*) echo "Executed 2 tests, with 0 failures";; esac
+        self.program('xcodebuild', '''case "$*" in *test-without*) printf "Test Case '%s' passed (0.1 seconds).\\n" a b;; esac
 [ -z "$FORGE_KEY$ACTIONS_ID_TOKEN_REQUEST_TOKEN$GITHUB_TOKEN" ] || echo "App/App.swift:9: error: it saw a key"
 if grep -q SLOW App/App.swift; then sleep 60 & echo $! > ../child; wait; fi
 if grep -q wrong App/App.swift; then echo "$PWD/App/App.swift:1:5: error: that is wrong"; exit 65; fi''')

@@ -22,7 +22,7 @@ ANSWER = 45                        # one question of the builder waits this long
 NAMES, SAID = 50, 2 * 1024 * 1024
 FILES = 6 * 1024 * 1024            # the longest list of files
 TEST = re.compile(r'[A-Za-z_]\w{0,99}(?:/[A-Za-z_]\w{0,199}(?:/[A-Za-z_]\w{0,199}(?:\(\))?)?)?', re.A)      # Target/Class/test
-RAN = re.compile(r'Executed (\d+) tests?\b|Test run with (\d+) tests?\b')
+RAN, SWIFT = re.compile(r"^Test [Cc]ase '([^'\n]+)' (?:passed|failed)", re.M), re.compile(r'Test run with (\d+) tests?\b')
 WAIT = 'Write on meanwhile, and ask again with `wait`.'
 
 
@@ -46,7 +46,7 @@ def result(asked, said):
         raise ValueError('not a result')
     read, tests = log.read(text), 0
     if asked['act'] == 'test':
-        tests = max((int(a or b) for a, b in RAN.findall(text)), default=0)
+        tests = len(set(RAN.findall(text))) + sum(map(int, SWIFT.findall(text)))       # Xcode's own sums are for each part of the tests
     passed = code == 0 and (asked['act'] != 'test' or tests > 0)
     head = f'{"The build" if asked["act"] == "build" else "The test run"} {"passed" if passed else "failed"} after {seconds:.0f} s.'
     if asked['act'] == 'test':
