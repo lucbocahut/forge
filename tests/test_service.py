@@ -1,4 +1,5 @@
 """The whole of Forge as one program: from an issue to a merged pull request."""
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ from unittest.mock import patch
 from forge.box.boundary import Boundary
 from forge.box.docker import Docker
 from forge.engine import Engine, Store
+from forge.mac.built import opened as opened_rows
 from forge.mac.check import LOOK as LOOKS, WORKFLOW
 from forge.mac.files import number
 from forge.service.service import Hands
@@ -228,6 +230,7 @@ class OnAPhone(Case):
             bridge = self.forge.bridge
             bridge.phones.proofs, bridge.phones.wanted = Papers(), lambda p: (REPO, p['head'], (p['run'], 1)) if bridge.waits(REPO, p['head']) else None
         self.hub.opened = opened
+        self.enterContext(patch('forge.mac.built.OPEN', 1)), self.enterContext(patch('forge.mac.built.IDLE', 1))
         self.start(), papers()
         self.hub.issue('Owner', 'Say done, simulator', '', ['ready'])
         self.until(lambda: len(orders) == 2, 300)
@@ -243,6 +246,15 @@ class OnAPhone(Case):
         self.assertEqual((len(orders), driver[0].did), (2, [{'act': 'tap', 'x': 3, 'y': 4}]))
         self.assertEqual([s for s in self.sessions() if s[1] == 'simulator'], [('check', 'simulator', 'done')])
         self.assertFalse(list(self.forge.bridge.requests.iterdir()))
+        self.hub.builds[1] |= dict(status='completed', conclusion='success')
+        self.hub.jobs[2, 1][0] |= dict(status='completed', conclusion='success', completed_at=self.hub.time())
+        for s in self.hub.jobs[2, 1][0]['steps']:
+            s |= dict(conclusion='success', started_at=self.hub.jobs[2, 1][0]['started_at'], completed_at=self.hub.time())
+        with closing(opened_rows(self.root / 'forge/data/mac.sqlite')) as rows:          # the end came after the answer, and is written down all the same
+            self.until(lambda: rows.execute('SELECT final FROM build WHERE run = 2').fetchone()[0], 30)
+            self.assertEqual([tuple(r) for r in rows.execute('SELECT number, attempt, name, head, result FROM build ORDER BY number')], [(n, 1, 'mac', orders[0], 'success') for n in (1, 2)])
+            held = rows.execute('SELECT number, ready <= taken AND taken <= left_at FROM phone').fetchall()
+            self.assertEqual([tuple(r) for r in held], [(2, 1)])
 
     def test_a_pass_without_a_screen_does_not_count(self):
         """An inspector says that the app is fine and never used the phone. That is trouble of the equipment: no builder is sent, and the next one looks."""

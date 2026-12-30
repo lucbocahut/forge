@@ -33,7 +33,7 @@ def make(settings, path, where, note='', clock=time.time):
     new = where / ('.new-' + name)
     shutil.rmtree(new, ignore_errors=True)
     new.mkdir(mode=0o700)
-    for source in [root / 'engine.sqlite', *root.glob('projects/*/github.sqlite')]:
+    for source in [root / 'engine.sqlite', root / 'mac.sqlite', *root.glob('projects/*/github.sqlite')]:
         if source.exists():
             copy(source, new / 'data' / source.relative_to(root))
     runner = root / 'runner'
@@ -64,7 +64,7 @@ def back(settings, copy_, stop=True):
         raise SystemExit(f'{copy_} is not a copy made by Forge.')
     aside = root / time.strftime('before-%Y-%m-%d-%H%M%S', time.gmtime())
     aside.mkdir(mode=0o700)
-    for old in [root / 'runner', *root.glob('engine.sqlite*'), *root.glob('projects/*/github.sqlite*')]:
+    for old in [root / 'runner', *root.glob('engine.sqlite*'), *root.glob('mac.sqlite*'), *root.glob('projects/*/github.sqlite*')]:
         if old.exists():
             (aside / old.relative_to(root)).parent.mkdir(parents=True, exist_ok=True)
             old.rename(aside / old.relative_to(root))

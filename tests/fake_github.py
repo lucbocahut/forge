@@ -223,7 +223,7 @@ class GitHub:
                 ('GET', '/issues/comments', self.get_comments), ('GET', r'/issues/(\d+)/comments', self.get_comments), ('POST', r'/issues/(\d+)/comments', self.post_comment),
                 ('GET', '/pulls', self.get_pulls), ('POST', '/pulls', self.post_pull), ('GET', r'/pulls/(\d+)', lambda q, n: self.show_pull(int(n))),
                 ('PUT', r'/pulls/(\d+)/merge', self.put_merge), ('PATCH', r'/pulls/(\d+)', self.patch_pull),
-                ('GET', '/actions/runs', lambda q: dict(workflow_runs=[r for r in self.builds if r['head_sha'] == q['head_sha']])),
+                ('GET', '/actions/runs', lambda q: dict(workflow_runs=[r for r in self.builds if q.get('head_sha') in (None, r['head_sha'])])),
                 ('GET', r'/actions/runs/(\d+)/attempts/(\d+)/jobs', lambda q, run, n: dict(jobs=self.jobs[int(run), int(n)])),
                 ('GET', '/contents/.github/workflows/mac.yml', lambda q: dict(sha='w')),
                 ('GET', r'/commits/(\w+)/check-runs', lambda q, c: dict(check_runs=self.runs.get(c, []))), ('GET', r'/commits/(\w+)/status', lambda q, c: dict(statuses=[]))]

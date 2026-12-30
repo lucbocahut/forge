@@ -3,6 +3,7 @@
 `forge/mac` says what a Mac made of one exact commit. `forge/service` asks it for every project with `mac` in its settings. It only reads: the building itself is done by GitHub's runner on the Mac, through the project's own `.github/workflows/mac.yml`.
 
 - `check.py`: `look` asks GitHub, `judge` decides. `log.py`: from a log to what is wrong.
+- `built.py` writes down what the Mac did, `minutes.py` counts it.
 
 ```python
 answer = look(project, now, head, base, since, runner)    # project: a forge.github Project
@@ -127,6 +128,28 @@ GitHub shows the old build for a while after that. So Forge notes the newest run
 ## What a workflow needs
 
 The path above, one job `mac` on `forge-mac`, and the step `Build and test`: only a failure of that step can be about the code. A pull request that changes the file does not pass. It builds its own commit, not a trial merge, so `passed` says nothing about a main branch that moved since.
+
+## Where its minutes go
+
+`forge mac 2026-12-31` counts one day in UTC, by project, by part and by use. `--builds` adds a line for each build. It reads only what is on this machine, also when GitHub has thrown the build away.
+
+**What is kept.** One row for each attempt of each build, in `mac.sqlite` beside the engine's store: work, commit, asked, taken by a Mac, ended, result, and each step with its times. Cancelled and replaced builds are in it, and those a person started. When an iPhone was ready, taken by its inspector and given back is kept too. Nothing is counted twice, however often Forge looks or starts again. What GitHub did not say stays empty and shows as "not known"; it is never zero. The nightly copy includes the file. If it cannot be written, the check goes on, and the log says so.
+
+**How it is read.** `look` keeps what it fetches anyway. For the rest Forge asks for the list of builds once an hour, or every ten minutes while a build is not over, and then once for each build that ended. So the end is known after an early `passed` too. An answer that stays incomplete is asked for five times. A build of the 24 hours before Forge first wrote anything down is read as well, older ones are not.
+
+| Part | From the steps |
+|---|---|
+| Waiting: before a Mac took it | From asking to the first step |
+| Waiting: for another project | "Set up runner": the Mac's own first script waits there for its lock |
+| Waiting: for other accounts | A step with the name "Wait for others". More than 5 minutes get a line of their own |
+| Getting ready | Every other step before "Build and test" |
+| Building and testing | "Build and test" |
+| The iPhone, with or without its inspector | "Let Forge look", divided by when the inspector took it and gave it back |
+| Clearing up | Every step after "Build and test" |
+
+The parts add up to the time from asking to the end. Waiting is not part of the Mac's minutes. A minute means that a build held the Mac's one place, not that a processor was busy.
+
+**Used** are builds that were merged, whose failure went back to the builder, that an inspector sent back, and those of the workshop. **Not used** are builds that were stopped, built again, or passed for a commit that was refused, replaced or behind the main branch. **Not known** are builds whose work still goes on, and those a person started. The use is worked out when you ask, so it can change until the work is over.
 
 ## In the engine
 
