@@ -26,7 +26,7 @@ from forge.engine import Engine, Store
 from forge.github import project as github
 from forge.github.store import Store as Remembered
 from forge.github.wire import Away
-from forge.mac import check as mac, power
+from forge.mac import built, check as mac, power
 from forge.mac.phones import Mac as Door
 from forge.machines import inventory
 
@@ -42,6 +42,12 @@ LOG = logging.getLogger('forge')
 LOOK = 10                      # seconds: everybody looks around at least this often
 READ = 30                      # seconds between two looks at GitHub
 SLOWEST = 300                  # seconds between two tries of a part that keeps failing
+
+
+def version():
+    """The folder that the installer made for this version. It has the name of the commit."""
+    here = Path(__file__).resolve().parents[2]
+    return here.name if here.parent.name == 'releases' else 'not installed'
 
 
 class Part(threading.Thread):
@@ -233,6 +239,7 @@ class Hub(Part):
         f = self.forge
         self.github = github.Project(self.folder, self.project.repo, f.logins.github(self.project.repo), f.settings.me, self.project.people, start=self.project.start,
                                      secrets=f.logins.secrets, **f.hub_more)
+        self.github.built = built.Built(f.root / built.FILE, self.project.repo) if self.project.mac else None
 
     def turn(self):
         now, p = time.time(), self.db.row('SELECT * FROM project WHERE name = ?', self.project.repo)
@@ -249,6 +256,8 @@ class Hub(Part):
             self.read_at = away or now + READ
         if p['tip'] and p['lock_tip'] != p['tip'] and (p['lock'] or self.project.lock):
             self.packages(p)
+        if self.github.built and p['state'] == 'on':
+            self.github.built.sweep(now, self.github)
         if self.forge.bridge and now >= self.sought + READ:
             self.sought = now
             self.forge.bridge.seek(self, now)
@@ -294,6 +303,8 @@ class Hub(Part):
     def close(self):
         if hasattr(self, 'github'):
             self.github.close()
+            if getattr(self.github, 'built', None):
+                self.github.built.close()
         super().close()
 
     # ---- for the runner's thread
@@ -467,7 +478,7 @@ class Phones(Part):
 
     def turn(self):
         if self.forge.bridge:
-            self.forge.bridge.phones.tidy(self.forge.bridge.waits)
+            self.forge.bridge.tidy()
         if self.forge.shop:
             self.forge.shop.tidy(self.db)
         return LOOK
@@ -477,6 +488,8 @@ class Phones(Part):
             self.forge.door.shutdown(), self.forge.door.server_close()
             for book in self.books:
                 book.shut()
+            if self.forge.bridge:
+                self.forge.bridge.write_down()
         super().close()
 
 
@@ -590,6 +603,7 @@ class Forge:
         store = Store(self.path)
         try:
             furnish(store, self.settings, here.memory_mb, here.processors)
+            Engine(store).report(time.time(), {'kind': 'began', 'version': version()})
         finally:
             store.db.close()
         for part in self.parts:

@@ -476,8 +476,10 @@ esac''')
         (self.root / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'com.example.App'}))
         (self.root / 'driver.py').write_text(DRIVER.replace('PICTURE', JPEG))
         self.enterContext(patch.object(self.work, 'LEAVING', .5))
-        for name in ('XCODEBUILD', 'XCRUN', 'PS'):
+        for name in ('XCODEBUILD', 'XCRUN'):
             self.enterContext(patch.object(self.work, name, [str(self.root / name.lower())]))
+        self.enterContext(patch.object(self.work.others, 'PS', [str(self.root / 'ps')]))
+        self.room = self.enterContext(patch.object(self.work.others, 'short', return_value=True))
         self.enterContext(patch.object(self.work.look, 'paper', lambda: f'build {MAIN} 1')), self.enterContext(patch.object(self.work, 'BEAT', .2))
         self.enterContext(patch.dict('os.environ', {'GITHUB_WORKSPACE': str(self.place), 'RUNNER_TEMP': str(self.temp), 'FORGE_PORT': str(self.port), 'FORGE_PROJECT': 'App.xcodeproj', 'FORGE_SCHEME': 'App',
                                                      'FORGE_DEVICE': 'iPhone 17', 'FORGE_PREPARE': 'echo prepared >> ../log', 'FORGE_SOURCES': 'core', 'FORGE_EACH': 'echo each >> ../log', 'GITHUB_TOKEN': 'invented', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN': 'invented'}))
@@ -602,7 +604,9 @@ esac''')
             self.assertIn('Somebody else', self.shops.act('s1', {'act': 'test', 'only': []})['text'])
             (self.root / 'others').write_text(f'{os.getuid()} launchd_sim\n')                       # also one of its own account, such as Pixel's
             self.assertIn('Somebody else', self.shops.act('s1', {'act': 'open'})['text'])
-            (self.root / 'others').write_text(f'{os.getuid()} xcodebuild\n{os.getuid() + 1} launchd\n')
+            self.room.return_value = False                                                        # power and memory for both, but never for two of its own account
+            self.assertIn('Somebody else', self.shops.act('s1', {'act': 'open'})['text'])
+            (self.root / 'others').write_text(f'{os.getuid()} xcodebuild\n{os.getuid() + 1} launchd_sim\n{os.getuid() + 1} xcodebuild\n')
             self.assertTrue(self.shops.act('s1', {'act': 'test', 'only': []})['passed'])
         self.with_a_builder(builder)
         self.assertEqual(self.shops.record.counts(7), {'builds': 1, 'tests': 1})

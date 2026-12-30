@@ -8,7 +8,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from forge.engine import Store, store
+from forge.engine import Engine, Store, store
 from forge.service.__main__ import other_form
 from simulation.world import World
 
@@ -21,9 +21,9 @@ def form(db):
 
 
 def rows(db):
-    """Everything in it, without the column that is new."""
-    names = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
-    fields = {n: [r[1] for r in db.execute(f'PRAGMA table_xinfo({n})') if (n, r[1]) != ('machine', 'power')] for n in names}
+    """Everything in it, without the columns and the table that are new."""
+    names = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'waited' ORDER BY name")]
+    fields = {n: [r[1] for r in db.execute(f'PRAGMA table_xinfo({n})') if (n, r[1]) not in (('machine', 'power'), ('history', 'code'))] for n in names}
     return {n: sorted(map(repr, (tuple(r) for r in db.execute(f'SELECT {", ".join(fields[n])} FROM {n}')))) for n in names}
 
 
@@ -165,6 +165,28 @@ store.Store(sys.argv[1])
                     w.hang_some(9, task='manage', project=p)      # so that what was sent back stays so for a while
         return w
 
+    def test_the_waits_begin_with_the_new_form_and_the_work_goes_on(self):
+        """In the middle of the work: the earlier form has no waits and no codes, and everything else stays. After the next update they are written again."""
+        w = self.busy()
+        Engine(w.db).report(w.db.setting('clock') + 1, {'kind': 'switch', 'state': 'stopped', 'by': 'command'})
+        self.assertTrue(w.db.all('SELECT 1 FROM waited') and w.db.all('SELECT 1 FROM history WHERE code IS NOT NULL'))
+        before = rows(w.db.db)
+        w.db.db.close()
+        store.back(self.path, 3)
+        db = sqlite3.connect(self.path)
+        self.assertEqual((rows(db), db.execute('PRAGMA user_version').fetchone()[0]), (before, 3))
+        self.assertEqual(db.execute("SELECT count(*) FROM sqlite_master WHERE name LIKE 'waited%'").fetchone()[0], 0)
+        db.close()
+        s = Store(str(self.path))
+        self.addCleanup(s.db.close)
+        self.assertEqual((form(s.db), rows(s.db), s.value('SELECT count(*) FROM waited')), (form(self.new.db), before, 0))
+        engine = Engine(s)
+        for i in range(1, 4):
+            engine.report(s.setting('clock') + 60, {'kind': 'switch', 'state': ('stopped', 'running')[i % 2], 'by': 'command'})
+            engine.step(s.setting('clock') + 60)
+        self.assertGreater(s.value('SELECT count(*) FROM waited'), 0)
+        self.assertEqual(s.value('SELECT code FROM history ORDER BY id DESC'), 'forge on')
+
     def test_the_trigger_changes_in_the_middle_of_the_work_and_back(self):
         w = self.busy()
         new, before = form(w.db.db), rows(w.db.db)
@@ -173,12 +195,14 @@ store.Store(sys.argv[1])
         store.back(self.path, 1)
         db = sqlite3.connect(self.path)
         self.assertEqual((rows(db), db.execute('PRAGMA user_version').fetchone()[0], guard(db)), (before, 1, store.BACK[1]))
-        self.assertEqual([x for x in form(db) if x != guard(db)], [x for x in new if x != store.STEPS[2]])
+        same = lambda f: [x for x in f if not x.startswith(('CREATE TRIGGER verdict_kept', 'CREATE TABLE history')) and 'waited' not in x]
+        self.assertEqual(same(form(db)), same(new))
+        self.assertEqual([x for x in form(db) if 'waited' in x or 'code TEXT)' in x], [])
         with self.assertRaises(sqlite3.IntegrityError):
             db.execute('DELETE FROM verdict WHERE NOT passed')
         db.close()
         s = Store(str(self.path))
-        self.assertEqual((form(s.db), rows(s.db), s.steps()), (new, before, 3))
+        self.assertEqual((form(s.db), rows(s.db), s.steps()), (new, before, len(store.STEPS)))
         s.db.close()
 
     def test_only_an_overruled_finding_can_go(self):

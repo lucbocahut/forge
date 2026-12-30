@@ -5,6 +5,7 @@
 - `schema.sql`: the facts, the views that follow from them (stage of work, place of an agent, room on a machine, inbox), and guards that refuse what may never happen.
 - `reports.py`: `Engine.report(now, fact)` takes in one fact from the world. It may come late, twice or in the wrong order.
 - `engine.py`: `Engine.step(now)` decides, writes the decisions down and returns what should be happening outside. `RULES` lists the recovery rules.
+- `account.py`: where the time of one job went. It only reads.
 - `store.py`: SQLite; each report and each step is one transaction.
 
 Who starts where is the answer of `forge/machines` ([issue 57](https://github.com/lucbocahut/forge/issues/57)). The engine hands it all turns in order: urgent first, then work that has begun, then the rest; within each the person's order of projects, then the oldest. After a day a job counts as begun, so no job waits without limit. The booking is part of the session and counts until its container is proven gone. The table `waiting` says of every turn that cannot start why (`code`, one of `CODES` in `forge/machines/allocate.py` or `day used up`, and in `data` which agent, machine, model or thing it is about), since when, and until when if that is known. An agent that holds something only one can use, such as Xcode, takes other work only when nobody waits for it.
@@ -31,16 +32,18 @@ While other checks run on a commit, the engine looks at its Mac build too, with 
 
 - A check goes first: no, while the Mac owes an answer about a commit in inspection of any project, or an inspector uses the simulator. A commit that was sent back does not count, nor one that is held, nor one nobody heard of for 160 minutes. So a builder never waits for its own old commit.
 - Many checks in a row: after 30 minutes behind them the builder has the Mac for 20 minutes, and checks wait. Whoever starts jobs on the Mac has to let the workshop take the next free place then; the engine cannot order what GitHub has queued.
-- No new one from 20% battery on, and none at all from 10%. No new one while somebody else builds an app there.
+- No new one from 20% battery on, and none at all from 10%. No new one while somebody else builds an app there and power or memory is short ([power](power.md)).
 
 A builder may end with the outcome `waits`, reported as `result` {"waits": "mac"}. That is no failure. Its files are kept, the job rests, and the same agent goes on from there once a new workshop may open; who has waited longest goes first. Every fourth time, or after two hours in one go, the manager hears of it as a failure with the cause `machine` and a `why`.
 
-**A job that fails.** Everything that stops a job is a failure, and the manager puts it right. After each one it is woken with the event `failed`. `cause` keeps apart what it was: `finding`, `tests`, `mac build`, `conflict`, `machine` (container gone, no memory), `no result`, `lacks something` (with `missing`), `check not done`, `GitHub`; a commit that several checks sent back has them all, joined by "and". With it come `tries`, `findings`, the last `commit` and `mac_build`, as they are when the manager's session starts. It answers for each such work:
+**A job that fails.** Everything that stops a job is a failure, and the manager puts it right. After each one it is woken with the event `failed`. `cause` keeps apart what it was: `finding`, `tests`, `mac build`, `conflict`, `machine` (container gone, no memory), `no result`, `lacks something` (with `missing`), `check not done`, `GitHub`; a commit that several checks sent back has them all, joined by "and". With it come `tries`, `findings` (the service sets those on earlier commits apart, as `earlier_findings`), the last `commit` and `mac_build`, as they are when the manager's session starts. It answers for each such work:
 
 - `go_on` {work, why, wish, needs, lacks}. An empty `why` keeps the old one. The next builder begins at the last commit, also when it is somebody else. With `lacks` the manager says which ability no agent here has: the work rests and one question tells the person. It goes on by itself once an agent can do it.
 - `drop`, with smaller pieces in `works` if it likes.
+- `judged` {finding, word}: one word for each finding about this work that has none yet: `right`, `more than asked`, `wrong` or `unclear`. Without them the answer is not taken and is asked for again. `forge/engine/findings.py` keeps the words, adds whether the next commit changed the named file and whether the Mac built what was said not to compile, and counts them for each inspector. The screens show shares from 20 cases on.
 - `overrule` {work, check, why}, for a finding that does not count while the commit is right as it is. No builder is sent. The verdict goes, the event `overruled` keeps the finding and the reason, the same commit goes on with its inspection, and what it passed stays passed. That check runs again with `overruled` in its command, so the inspector knows what was taken back and why. `may_be_overruled` in the event names the checks for which this is possible: only an inspector's opinion about the last commit, never the tests, the Mac build, a conflict or security, and at most twice for each check of a work. Anything else stands, and a builder goes on as after `go_on`. The store itself refuses to lose any other verdict.
-- `leave_out`, for a check that cannot be done and that a manager added. The verdict then has `passed` and not `counts`, with the reason. The checks a project always wants, also those for certain files, stay.
+- An inspector gets in `to_check` what its check sent back before, and says in `earlier` {finding, repaired} for each whether it is repaired. Without that its answer is asked for again, and nothing passes with a finding that is not repaired. The manager and the next builder read it as `repaired`: `yes`, `no` or `not known`. What was overruled, or judged `wrong` or `more than asked`, is not asked.
+- `leave_out`, for a check that cannot be done and that a manager added. The verdict then has `passed` and not `counts`, with the reason. The checks a project always wants, also those for certain files, stay. A manager's wish for the check `simulator` becomes a check with the first commit that changes a file of the app. Until then, for scripts, `docs`, `.github` and the like (`NO_APP` in `reports.py`), the history says that nobody looks.
 
 `because` {work, text} is the cause in the manager's words. It stands in `history` as `Why it failed (cause): ...`, to be counted.
 
@@ -85,3 +88,11 @@ python3 -m simulation.timing day.json   # where the time went: working on what, 
 ```
 
 In a recording, `start` is the picture at the first minute and each entry of `events` is one change; `simulation.record.apply` shows what each does to the picture. Besides the changes themselves, `stage` says that work moved because of something else, and `session_queued` / `session_unqueued` say that a turn waits, changes place, or no longer waits.
+
+## Why nothing ran
+
+`waited` keeps for good what a job or a manager waited for: the turn, the work, the reason as a code, what it is about (machine, model or thing), from and until. A new row begins only when the reason changes, and waits under ten seconds are not kept. A job that has no turn has a row too, for example while the Mac builds it or while it is in line to be merged. The table holds no words of an issue or of a person.
+
+A line in `history` has a `code` beside its words when it is about a switch (`forge on`, `project off` ...), a model (`model limit`, `model signed out`, `model ok`), the power (`power little` ...) or the start of the program (`version`).
+
+`account(db, work)` divides the time from the issue to the merge. Each moment counts once, for the first reason that holds, so the parts add up to the whole; what nobody can explain has a line of its own. While the program is off, the engine's clock stands still. That time is added as its own line. `forge time NAME ISSUE` shows it. Every scenario and every random week checks that the parts add up.

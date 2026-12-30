@@ -136,12 +136,13 @@ class FaultTest(unittest.TestCase):
 
     def test_the_second_time_it_always_reaches_somebody(self):
         other = SILENT.replace('testAdd', 'testRemove')
-        for before, others in ((other, ''), (None, ''), ('', ''), (UI + 'XCTAssertEqual failed', ''), (SILENT, '\nForge others: 7.2 of 10')):
+        for before, others in ((other, ''), (None, ''), ('', ''), (UI + 'XCTAssertEqual failed', ''), (SILENT, '\nForge others: 7.2 of 10'), (SILENT, '\nForge beside: a simulator')):
             with self.subTest(before=before, others=others):
                 answer = failed(SILENT + others, builds=2, before=before)
                 self.assertEqual((answer['what'], answer['again'], answer['sure']), ('waited', False, 'unclear'))
                 self.assertIn('process ID', answer['seen'][0])                                  # the manager sees what failed
-                self.assertEqual('others used 7 of its 10' in answer['why'], bool(others))
+                self.assertEqual('others used 7 of its 10' in answer['why'], '7.2' in others)
+                self.assertEqual('Somebody else had a simulator open' in answer['why'], 'beside' in others)
         self.assertEqual(failed(SILENT + '\nForge others: 5 of 10', builds=2, before=SILENT)['state'], 'failed')
         self.assertFalse(failed('nothing', 'timed_out', builds=2)['again'])
 
@@ -149,7 +150,7 @@ class FaultTest(unittest.TestCase):
         passed = (Path(__file__).parent / 'fixtures/mac/passed-with-load-167.log').read_text()
         self.assertIn('Forge load: 167.63 of 10', passed)                # a build alone does that: the load says nothing
         self.assertEqual((log.read(passed).code, log.read(passed).waited), ((), ()))
-        for others in ('', '\nForge others: 9.8 of 10'):
+        for others in ('', '\nForge others: 9.8 of 10', '\nForge beside: a simulator'):
             for real in (UI + 'XCTAssertEqual failed: ("0") is not equal to ("1")', UI + 'XCTAssertTrue failed - app is not running', '✘ Test adds() recorded an issue at Count.swift:9:5: Expectation failed',
                          "Test case 'TapTests.testTap()' failed on 'Clone 1' (3.2 seconds)", "App/Main.swift:12:9: error: cannot find 'x' in scope"):
                 for text in (real + '\n' + passed + others, real + '\n' + SILENT + others, REAL + others):
@@ -165,6 +166,7 @@ class FaultTest(unittest.TestCase):
     def test_only_the_workflow_says_what_others_used(self):
         for line in ('Forge others: 9 of 10\n##[error]x', '##[error]x\necho "Forge others: 9 of 10"', '##[error]x\nForge others: many of 10', '##[error]x\nForge others: 9 of 0'):
             self.assertFalse(log.read(line).busy(), line)
+        self.assertEqual([log.read(x).beside for x in ('Forge beside: a simulator\n##[error]x', '##[error]x\nForge beside: a simulator')], [False, True])
         self.assertEqual(log.read('##[error]x\nForge others: 3 of 10\nForge others: 6.5 of 10').others, (6.5, 10))
 
     def test_a_crash_is_the_codes_fault_also_when_nothing_answered_afterwards(self):

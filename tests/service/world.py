@@ -55,8 +55,9 @@ class Model:
 
     def answer(self, c, told):
         done = lambda result: {'outcome': 'done', 'summary': 'Done.', 'missing': [], 'why': None, 'result': result}
+        facts = told['facts'] if 'facts' in told else told
         if c['task'] == 'manage':
-            facts, works, ask = told['facts'], [], []
+            works, ask = [], []
             for i in facts['issues']:
                 if i['title'].startswith('Which') and not facts['asked']:
                     ask.append({'number': i['number'], 'text': 'Which colour?', 'why': 'It is a matter of taste.', 'advice': 0, 'final': False,
@@ -65,14 +66,15 @@ class Model:
                     works.append({'title': i['title'], 'why': i['text'], 'issues': [i['number']], 'checks': [c for c in facts['checks'] if c in i['title']], 'needs': [], 'wish': self.plan.get('wish', 'juno'), 'urgent': False, 'after': None, 'final': False, 'permit': None})
             named = {n for w in works for n in w['issues']} | {a['number'] for a in ask}
             failed = sorted({e['work'] for e in facts['events'] if e['kind'] == 'failed'})
-            return [], done({'works': works, 'ask': ask, 'drop': [], 'go_on': [{'work': w, 'why': '', 'wish': self.plan.get('wish'), 'needs': [], 'lacks': None} for w in failed], 'because': [{'work': w, 'text': 'It was too short.'} for w in failed], 'leave_out': [], 'overrule': [], 'nothing': sorted({e['issue'] for e in facts['events'] if e['issue']} - named)})
+            return [], done({'works': works, 'ask': ask, 'drop': [], 'go_on': [{'work': w, 'why': '', 'wish': self.plan.get('wish'), 'needs': [], 'lacks': None} for w in failed], 'because': [{'work': w, 'text': 'It was too short.'} for w in failed], 'judged': [{'finding': f['finding'], 'word': 'right'} for f in facts['to_judge']], 'leave_out': [], 'overrule': [], 'nothing': sorted({e['issue'] for e in facts['events'] if e['issue']} - named)})
         if c['task'] == 'build':
             if self.plan.get('waits') and self.once('waits'):
                 return ['draft'], {'outcome': 'waits', 'summary': 'The Mac is not free.', 'missing': [], 'why': None, 'result': None}
             return ['.2' if self.once('hasty') else self.plan.get('slow', '.2'), 'commit'], done({'title': 'Add it', 'changes': ['A new file.'], 'how_tested': 'By hand.'})
+        earlier = [{'finding': f['finding'], 'repaired': True} for f in facts['to_check']]
         if self.once('refuse'):
-            return [], done({'passed': False, 'findings': [{'where': 'new file', 'problem': 'It says too little.', 'happens_when': 'Always.', 'breaks': 'issue'}], 'advice': [], 'looked_at': ['all of it']})
-        return ['phone'] if LIVE and c['about'] == 'simulator' else [], done({'passed': True, 'findings': [], 'advice': [], 'looked_at': ['all of it']})
+            return [], done({'passed': False, 'findings': [{'where': 'new file', 'problem': 'It says too little.', 'happens_when': 'Always.', 'breaks': 'issue'}], 'earlier': earlier, 'advice': [], 'looked_at': ['all of it']})
+        return ['phone'] if LIVE and c['about'] == 'simulator' else [], done({'passed': True, 'findings': [], 'earlier': earlier, 'advice': [], 'looked_at': ['all of it']})
 
 
 class Images:

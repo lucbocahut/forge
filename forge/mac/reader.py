@@ -15,9 +15,11 @@ import re
 import subprocess
 import sys
 import time
+from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
 THEIRS = ('xcodebuild', 'launchd_sim')
+MEMORY = 'sysctl', '-n', 'hw.memsize', 'kern.memorystatus_level'
 
 
 def run(*command):
@@ -52,6 +54,12 @@ def theirs(text, own):
     return sum(1 for r in rows if len(r) == 2 and r[0] != str(own) and r[1].strip().rsplit('/', 1)[-1] in THEIRS)
 
 
+def free(text):
+    """`sysctl` with MEMORY -> GB that programs can still get. The second number is the percentage that `memory_pressure` shows."""
+    found = re.match(r'(\d+)\n(\d{1,3})\n', text)
+    return round(int(found.group(1)) / 2 ** 30 * min(int(found.group(2)), 100) / 100, 1) if found else None
+
+
 def calculate():
     """The time of a tiny fixed calculation, in seconds of the processor: other programs do not make it longer, a processor that is held back does."""
     best = None
@@ -78,15 +86,26 @@ def speed(took, file):
     return round(best / took, 3)
 
 
+def send(said, port, key):
+    ask = Request('http://127.0.0.1:%d/power' % port, json.dumps(said).encode(), {'Authorization': 'Bearer ' + key})
+    build_opener(ProxyHandler({})).open(ask, timeout=20).close()
+
+
 def main(folder, account, port='8793'):
     folder, batt = Path(folder), run('pmset', '-g', 'batt')
     if not batt:
         raise SystemExit('pmset does not answer.')            # better no word than a wrong one
     said = {'battery': battery(batt), 'charger_w': charger(run('pmset', '-g', 'ac'), batt), 'used_w': used(run('ioreg', '-rn', 'AppleSmartBattery')),
-            'speed': speed(calculate(), folder / 'fastest'), 'theirs': theirs(run('ps', '-axo', 'uid=,comm='), pwd.getpwnam(account).pw_uid)}
-    ask = Request('http://127.0.0.1:%d/power' % int(port), json.dumps(said).encode(), {'Authorization': 'Bearer ' + (folder / 'key').read_text().strip()})
+            'speed': speed(calculate(), folder / 'fastest'), 'theirs': theirs(run('ps', '-axo', 'uid=,comm='), pwd.getpwnam(account).pw_uid), 'free_gb': free(run(*MEMORY))}
+    port, key = int(port), (folder / 'key').read_text().strip()
     try:
-        build_opener(ProxyHandler({})).open(ask, timeout=20).close()
+        try:
+            send(said, port, key)
+        except HTTPError as no:
+            if no.code != 400:
+                raise
+            del said['free_gb']                              # a Forge from before this number refuses it
+            send(said, port, key)
     except OSError as error:                                 # Forge or the tunnel is away: the next one comes in two minutes
         raise SystemExit('Forge did not take it: %s' % error)
 

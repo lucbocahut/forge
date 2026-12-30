@@ -257,16 +257,19 @@ class Writing:
         with self.store.together():
             self.finish(job, True, work=b['work'])
 
-    def builds(self, head):
-        """The Mac builds of this commit that GitHub shows now. A new one may be missing for a while."""
+    def builds(self, head=None):
+        """The Mac builds of this commit that GitHub shows now, or the newest of all commits. A new one may be missing for a while."""
         try:
-            runs = self.api('GET', f'/actions/runs?head_sha={head}&event=pull_request&per_page=100')['workflow_runs']
+            runs = self.api('GET', f'/actions/runs?{f"head_sha={head}&" if head else ""}event=pull_request&per_page=100')['workflow_runs']
         except No as no:
             if no.status != 404:
                 raise
             return []
-        return [r for r in runs if r['head_sha'] == head and r['path'] == MAC and r['event'] == 'pull_request'
+        return [r for r in runs if head in (None, r['head_sha']) and r['path'] == MAC and r['event'] == 'pull_request'
                 and all((r.get(k) or {}).get('full_name') == self.name for k in ('repository', 'head_repository'))]
+
+    def jobs(self, run, attempt):
+        return self.api('GET', f'/actions/runs/{run}/attempts/{attempt}/jobs?per_page=100')['jobs']
 
     def asked_again(self, head):
         """The last time this commit was to be built once more -> (its newest build before that, when), or None. Only a newer build answers it."""

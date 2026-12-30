@@ -9,6 +9,8 @@ import json
 import random
 
 from forge.engine import Engine, Store
+from forge.engine.account import account
+from forge.engine.findings import before, open_
 from forge.engine.needed import unneeded
 from forge.engine.reports import awaits_simulator
 
@@ -635,6 +637,12 @@ class World:
     grows = 0.0
 
     def do_check(self, c):
+        out = self.checked(c)
+        if 'passed' in out:                # it looks at what it sent back before; one that is not repaired is among the findings again
+            out['earlier'] = [{'finding': f['finding'], 'repaired': out['passed']} for f in before(self.db, self.db.value('SELECT id FROM session WHERE fence = ?', c['fence']))]
+        return out
+
+    def checked(self, c):
         p, head = c['project'], self.heads.get(c['head'])
         if c['about'] != 'test':
             if self.spec(c).get('cannot') == c['about']:
@@ -667,6 +675,7 @@ class World:
     def do_manage(self, c):
         """A manager that reads its events. It knows the issue, not what other sessions knew."""
         out, p = {'works': [], 'ask': [], 'drop': [], 'go_on': [], 'because': [], 'leave_out': [], 'overrule': [], 'nothing': []}, c['project']
+        out['judged'] = [{'finding': f['finding'], 'word': 'more than asked' if 'would be nicer' in f['text'] else 'right'} for f in open_(self.db, self.db.value('SELECT id FROM session WHERE fence = ?', c['fence']))]
         planned = {e['number'] for e in c['events'] if e['kind'] == 'issue'}
         for w, data in {e['work']: json.loads(e['data']) for e in c['events'] if e['kind'] == 'failed'}.items():
             self.advise(out, p, self.db.row('SELECT * FROM work WHERE id = ?', w), data, planned)
@@ -1037,6 +1046,16 @@ class World:
             if self.issues[p][n]['open'] and q['said'] not in self.issues[p][n]['heard']:
                 out.append('words of the person were lost')
         return out
+
+    def accounts(self):
+        """Whether the account of every job adds up, and nearly nobody asks where the time went."""
+        out, every, unknown = [], 0, 0
+        for (w,) in self.db.all('SELECT id FROM work'):
+            a = account(self.db, w)
+            if abs(sum(m for _, m in a['parts']) - a['minutes']) > .01 or min(m for _, m in a['parts']) < 0:
+                out.append(f'the time of job {w} does not add up')
+            every, unknown = every + a['minutes'], unknown + a['parts'][-1][1]
+        return out + ([f'nobody knows where {unknown:.0f} of {every:.0f} minutes went'] if unknown > max(5, .01 * every) else [])
 
     def settle(self, days=8):
         """Let it come to rest, up to so many days."""

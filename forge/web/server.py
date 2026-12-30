@@ -117,7 +117,8 @@ class Host(threading.Thread):
     def do(self, ask):
         if ask['do'] == 'hide':
             return self.hide(ask['project'], ask['on'])
-        return self.tell(fact(ask))
+        order = fact(ask)
+        return self.tell({**order, 'by': 'page'} if order['kind'] == 'switch' else order)
 
     def hide(self, project, on):
         """Only what is seen changes, on every device. The engine does not read this setting, and a backup keeps it."""

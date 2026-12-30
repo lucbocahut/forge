@@ -13,6 +13,12 @@
     "breaks": "use"
    }
   ],
+  "earlier": [
+   {
+    "finding": 58,
+    "repaired": true
+   }
+  ],
   "advice": [
    {
     "where": "src/export.js:30",

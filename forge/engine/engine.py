@@ -10,6 +10,8 @@ from forge.machines import allocate, power
 from .reports import DROP, MOST, STOP, TRIES, TRY, Reports, mac_said, reasons
 
 QUIET, DAY = 600, 86400
+BRIEF = 10           # seconds: a shorter wait is not kept
+KEPT = ('manage', 'build', 'check')      # the turns that a job may wait for
 SOONEST = 60         # when a second message came within the last minute, let the burst end first
 SYNC = 1800          # ask GitHub for everything this often, whatever it reported
 JUMP = 600           # a longer gap between two calls means the engine was off or the clock moved
@@ -87,6 +89,11 @@ def long(seconds):
     return 'a day' if minutes >= 1440 else 'an hour' if 55 <= minutes <= 65 else f'{minutes} minutes' if minutes < 120 else f'{round(minutes / 60)} hours'
 
 
+def bare(data):
+    """The machine, model or thing it is about. Which of several busy agents it is says nothing."""
+    return json.dumps({k: v for k, v in json.loads(data).items() if k != 'agent'}, sort_keys=True)
+
+
 class Engine(Reports):
     def __init__(self, store, without=()):
         self.db, self.without, self.read, self.seen = store, frozenset(without), None, None
@@ -105,12 +112,48 @@ class Engine(Reports):
         if last is not None:
             gap = now - last
             self.t += gap if 0 <= gap <= JUMP else SOONEST if gap > JUMP else 0
+            if gap > JUMP:
+                self.db.add('waited', turn='program', code='program off', data={'seconds': round(gap - SOONEST)}, since=self.t - SOONEST, until=self.t)
         if last != now:
             self.db.set('clock', now)
             self.db.set('time', self.t)
 
-    def note(self, did, project=None, work=None):
-        self.db.add('history', at=self.db.setting('clock', self.t), project=project, work=work, did=did)
+    def note(self, did, project=None, work=None, code=None):
+        self.db.add('history', at=self.db.setting('clock', self.t), project=project, work=work, did=did, code=code)
+
+    # ---- why something waits, kept for good
+
+    def waits_for(self, turn, code, data='{}', project=None, work=None):
+        """From now on this turn waits for this reason."""
+        self.goes_on(turn)
+        self.db.write('INSERT INTO waited (turn, project, work, code, data, since) VALUES (?, ?, ?, ?, ?, ?)', turn, project, work, code, bare(data), self.t)
+
+    def goes_on(self, turn):
+        """It no longer waits for that. What lasted only seconds is not kept."""
+        if not self.db.write('DELETE FROM waited WHERE turn = ? AND until IS NULL AND since > ?', turn, self.t - BRIEF).rowcount:
+            self.db.write('UPDATE waited SET until = ? WHERE turn = ? AND until IS NULL', self.t, turn)
+
+    def resting(self):
+        """Jobs that have no turn now: for each its reason."""
+        old, new = json.loads(self.db.setting('resting', '{}')), {str(k): v for k, v in sorted(self.rest.items())}
+        if new == old:
+            return
+        for w in sorted(old.keys() - new.keys(), key=int):
+            self.goes_on(f'rest:{w}')
+        for w, code in new.items():
+            if old.get(w) != code:
+                self.waits_for(f'rest:{w}', code, work=int(w), project=self.db.value('SELECT project FROM work WHERE id = ?', int(w)))
+        self.db.set('resting', json.dumps(new))
+
+    def turned(self, on, by, project=None):
+        """Forge or one project was switched on or off."""
+        turn, what = (f'project:{project}', 'project') if project else ('forge', 'forge')
+        if on:
+            self.goes_on(turn)
+        elif not self.db.value('SELECT 1 FROM waited WHERE turn = ? AND until IS NULL', turn):
+            self.waits_for(turn, f'{what} off', project=project)
+        name = self.db.value('SELECT name FROM project WHERE id = ?', project) if project else 'Forge'
+        self.note(f'{name} was switched {"on" if on else "off"} {by}.', project, code=f'{what} {"on" if on else "off"}')
 
     # ---- one step
 
@@ -683,12 +726,15 @@ class Engine(Reports):
             db.write('UPDATE event SET handled_at = ? WHERE project = ? AND handled_at IS NULL AND tries >= ?', self.t, q['project'], TRIES)
         elif do == 'stop':
             db.write("UPDATE project SET state = 'stopped' WHERE id = ?", q['project'])
+            self.turned(False, 'as an answer', q['project'])
         elif do == 'signed in':
             db.write("UPDATE model SET state = 'ok', until = NULL, since = ? WHERE name = ?", self.t, data['model'])
+            self.model_is(data['model'], 'ok')
         elif do in ('new', 'back'):
             self.release(db.row('SELECT * FROM project WHERE id = ?', q['project']), do)
         elif do == 'open':
             db.write("UPDATE project SET state = 'on' WHERE id = ?", q['project'])
+            self.turned(True, 'as an answer', q['project'])
             db.add('effect', key=f'unlock:{q["id"]}', project=q['project'], kind='unlock', data={}, made_at=self.t)
 
     # ---- releases
@@ -931,7 +977,7 @@ class Engine(Reports):
 
     def turns(self):
         """Every job that could start now, the most important first: (order, task, project, work, about, head, agents, goes on)."""
-        db, out, self.kept, self.soon = self.db, [], {}, []
+        db, out, self.kept, self.soon, self.rest = self.db, [], {}, [], {}
         for p in self.projects():
             asked = {r[0] for r in db.all("SELECT cause FROM question WHERE project = ? AND kind = 'helpless' AND ended_at IS NULL", p['id'])}
             waiting = db.row('''SELECT min(at) AS first, max(at) AS last, count(CASE WHEN at > ? - 60 THEN 1 END) AS n, max(kind = 'failed' AND json_extract(data, '$.cause') IS NOT 'machine') AS urgent FROM event WHERE project = ? AND handled_at IS NULL AND tries < ?''',
@@ -945,8 +991,16 @@ class Engine(Reports):
             out += self.packages(p)
             main, unsure, retest = self.trials(p['id'], '', p['tip']), self.unsure(p), []
             ask_main = not unsure and not self.checked(p)
-            for w in self.works(p, 'waiting', 'workshop', 'inspection'):
-                if w['held'] or self.open_session(w['id']) or (w['after'] and not db.value('SELECT merged FROM work WHERE id = ?', w['after'])):
+            for w in self.works(p):
+                if w['held'] or self.open_session(w['id']):
+                    if w['strange'] is not None:
+                        self.rest[w['id']] = 'strange branch'
+                    continue
+                if w['stage'] == 'dock':
+                    self.rest[w['id']] = 'in line'         # `merges` takes one after the other
+                    continue
+                if w['after'] and not db.value('SELECT merged FROM work WHERE id = ?', w['after']):
+                    self.rest[w['id']] = 'earlier job'
                     continue
                 since = db.value('SELECT max(ended_at) FROM session WHERE work = ?', w['id']) or w['made_at']
                 up = int((self.t - w['made_at']) // DAY) if self.rule('aging') else 0
@@ -965,22 +1019,28 @@ class Engine(Reports):
                     continue
                 left = self.left(p, w)
                 if not left or not set(left) - {'mac', 'simulator'} and w['built_on'] != p['tip'] and 'mac' in json.loads(w['checks']):
+                    self.rest[w['id']] = 'in line'
                     continue                       # `updates` brings it up to date when it is next
                 if left[0] == 'mac' and (self.builds_again(w) or self.building(w)) or left[0] == 'test' and (unsure == w['id'] or self.slowed(p, w)):
+                    self.rest[w['id']] = 'mac builds' if left[0] == 'mac' else 'in line' if unsure == w['id'] else 'computer held back'
                     if left[0] == 'mac':
                         self.soon.append(self.crew(p['id'], 'mac'))      # its place is needed at any moment
                     continue
                 if left[0] == 'test':
                     if self.trials(p['id'], w['head'], p['tip']) == 'failed':
                         ask_main = True            # the same tests on the main branch alone tell whose fault it is
+                        self.rest[w['id']] = 'main is tested'
                         continue
                     if main == 'failed' and w['repairs'] != 'main':
+                        self.rest[w['id']] = 'main is broken'
                         continue
                 failed = {r['agent'] for r in self.check_failures(w)}
                 agents = sorted(self.here(self.able(w, left[0])), key=lambda a: a['id'] in failed)
                 turn = (order, 'check', p, w, left[0], w['head'], agents, False)
                 (retest if left == ['test'] and db.value('SELECT 1 FROM trial WHERE project = ? AND head = ? AND result = ?', p['id'], w['head'], 'passed') else out).append(turn)
-            out += sorted(retest, key=lambda t: t[0])[:1]          # only the next to merge is tested again on the new main version
+            retest.sort(key=lambda t: t[0])
+            self.rest.update({t[3]['id']: 'in line' for t in retest[1:]})
+            out += retest[:1]                                      # only the next to merge is tested again on the new main version
             if main is None and not unsure and (ask_main or db.value("SELECT 1 FROM work WHERE project = ? AND repairs = 'main' AND merged IS NULL AND dropped IS NULL", p['id'])) and not self.slowed(p, None) and self.again(p, 'check', asked):
                 out.append(((0, p['rank'], 0, self.t), 'check', p, None, 'test', '', self.here(self.crew(p['id'], 'test')), False))
         return sorted(out, key=lambda t: t[0])
@@ -1016,6 +1076,7 @@ class Engine(Reports):
         """Hands the turns to the resource engine in their order, and writes down who starts where and why the others wait."""
         db = self.db
         turns = self.turns()
+        self.resting()
         before = {r['turn']: r for r in db.all('SELECT * FROM waiting')}
         if not turns and not before:
             return
@@ -1051,12 +1112,15 @@ class Engine(Reports):
                     used += (40 if task == 'build' else 10) if a['model'] else 0     # what it will probably take
                     if old:
                         db.write('DELETE FROM waiting WHERE turn = ?', r['id'])
+                        self.goes_on(r['id'])
                     continue
             if got['answer'] == 'grant' or not r['options']:
                 why, about_what, until = ('day used up' if t[6] else 'nobody'), '{}', None
                 if w and self.kept.get(w['id']):
                     why, about_what = 'in use', json.dumps({'thing': 'workshop'})
             no_room = old['no_room_since'] if old and old['no_room_since'] is not None else self.t if got.get('no_room') else None      # until it starts: a busy agent in between changes nothing
+            if task in KEPT and (not old or (old['code'], bare(old['data'])) != (why, bare(about_what))):
+                self.waits_for(r['id'], why, about_what, p['id'], w and w['id'])
             if not old:
                 db.add('waiting', turn=r['id'], project=p['id'], work=w and w['id'], task=task, about=about, since=self.t, no_room_since=no_room, code=why, data=about_what, until=until)
             elif (old['code'], old['data'], old['until'], old['no_room_since']) != (why, about_what, until, no_room):
@@ -1065,6 +1129,7 @@ class Engine(Reports):
                 self.pause(r, bookings, ask)
         for key in before:
             db.write('DELETE FROM waiting WHERE turn = ?', key)
+            self.goes_on(key)
 
     def scarce(self, crew):
         """What only one agent at a time can use, and everybody who could take a turn needs. Such as Xcode."""
