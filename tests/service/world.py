@@ -55,8 +55,9 @@ class Model:
 
     def answer(self, c, told):
         done = lambda result: {'outcome': 'done', 'summary': 'Done.', 'missing': [], 'why': None, 'result': result}
+        facts = told['facts'] if 'facts' in told else told
         if c['task'] == 'manage':
-            facts, works, ask = told['facts'], [], []
+            works, ask = [], []
             for i in facts['issues']:
                 if i['title'].startswith('Which') and not facts['asked']:
                     ask.append({'number': i['number'], 'text': 'Which colour?', 'why': 'It is a matter of taste.', 'advice': 0, 'final': False,
