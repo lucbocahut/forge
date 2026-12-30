@@ -464,6 +464,26 @@ class Place(unittest.TestCase):
         self.assertEqual(self.mac(10), [1, 2])                 # so that the reason is shown
 
 
+class Overruled(unittest.TestCase):
+    def test_only_the_inspector_hears_of_it_and_no_other_verdict_can_go(self):
+        w, bad = play(number['An inspector asks for what the issue does not ask for'])
+        self.assertEqual(bad, [])
+        checks = [c for c in w.seen.values() if c['task'] == 'check' and c['work'] == 1]
+        self.assertEqual([(c['about'], [(o['check'], o['head'] == c['head'], o['why']) for o in c['overruled']]) for c in checks if c['overruled']], [('code', [('code', True, 'The issue does not ask for it.')])])
+        for v in w.db.all('SELECT * FROM verdict'):
+            with self.assertRaises(sqlite3.IntegrityError):
+                w.db.write('DELETE FROM verdict WHERE work = ? AND head = ? AND name = ?', v['work'], v['head'], v['name'])
+        self.assertIn('Rune sent it back, but the manager overruled that: a.py:1: The issue does not ask for it', ' | '.join(Picture(w.db).past(w.db.row('SELECT * FROM work WHERE id = 1'))))
+
+    def test_what_may_be_overruled(self):
+        w, bad = play(number['A manager wants to overrule the security inspector'])
+        told = [json.loads(e['data']) for c in w.seen.values() for e in c['events'] if e['kind'] == 'failed']
+        self.assertEqual((bad, [t['may_be_overruled'] for t in told]), ([], [[]] * len(told)))
+        w, bad = play(number['An inspector says the same again although it was overruled'])
+        told = [json.loads(e['data']) for c in w.seen.values() for e in c['events'] if e['kind'] == 'failed']
+        self.assertEqual((bad, [t['may_be_overruled'] for t in told]), ([], [['code'], ['code'], [], []]))
+
+
 class GitHub(unittest.TestCase):
     def test_the_github_part_takes_every_command(self):
         w, bad = play(number['A scan goes wild and finds 200 things'], log=[])

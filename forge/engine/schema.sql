@@ -196,7 +196,10 @@ CREATE TRIGGER verdict_current BEFORE INSERT ON verdict WHEN NEW.head IS NOT (SE
   OR NOT EXISTS (SELECT 1 FROM session s WHERE s.id = NEW.session AND s.head = NEW.head AND s.work = NEW.work AND s.about = NEW.name)
 BEGIN SELECT RAISE(ABORT, 'a verdict is about the current commit'); END;
 CREATE TRIGGER verdict_stays BEFORE UPDATE ON verdict BEGIN SELECT RAISE(ABORT, 'a verdict never changes'); END;
-CREATE TRIGGER verdict_kept BEFORE DELETE ON verdict BEGIN SELECT RAISE(ABORT, 'a verdict never goes'); END;
+CREATE TRIGGER verdict_kept BEFORE DELETE ON verdict WHEN OLD.passed OR NOT OLD.counts OR OLD.name IN ('test', 'mac', 'security')
+  OR OLD.head IS NOT (SELECT head FROM work WHERE id = OLD.work)
+  OR NOT EXISTS (SELECT 1 FROM event e JOIN work w ON w.project = e.project WHERE w.id = OLD.work AND e.key = 'overruled:' || OLD.work || ':' || OLD.head || ':' || OLD.name || ':' || OLD.session)
+BEGIN SELECT RAISE(ABORT, 'a verdict never goes, unless a manager overruled the finding'); END;
 CREATE TRIGGER checks_complete BEFORE INSERT ON work WHEN EXISTS (SELECT 1 FROM project p, json_each(p.checks) n WHERE p.id = NEW.project AND n.value NOT IN (SELECT value FROM json_each(NEW.checks)))
 BEGIN SELECT RAISE(ABORT, 'a required check cannot be left out'); END;
 CREATE TRIGGER final_allowed BEFORE INSERT ON work WHEN NEW.final AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = NEW.permit AND q.project = NEW.project

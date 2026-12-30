@@ -66,6 +66,8 @@ def facts(db, c, project, read, tail, release):
         out['mac_build'] = mac
     if c['task'] == 'check':
         out['test_run'] = 'not known yet' if not trial else {'result': trial['result'], 'together_with_main': trial['tip'], 'printed': tail(trial['fence'])}
+        if c.get('overruled'):
+            out['withdrawn'] = [{'commit': o['head'], 'found': o['finding'], 'why_it_does_not_count': o['why']} for o in c['overruled']]
     return {**out, 'why_you': c['reason'], 'sent_back' if c['task'] == 'build' else 'earlier_findings': back}
 
 

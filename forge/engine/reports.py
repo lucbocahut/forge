@@ -295,6 +295,7 @@ class Reports:
                 continue
             if self.drop(w, 'the manager planned it differently'):
                 gone |= set(self.numbers(w))
+        decided |= {x['work'] for x in result.get('overrule', []) if self.overrule(s, x)}
         self.go_on(s, result.get('go_on', []), decided)
         for x in result.get('because', []):
             cause = db.value("SELECT coalesce(json_extract(data, '$.cause'), kind) FROM event WHERE session = ? AND work = ?", s['id'], x['work'])
@@ -389,6 +390,24 @@ class Reports:
         made = [r[0] for r in db.all('SELECT w.made_at FROM work w JOIN work_issue x ON x.work = w.id WHERE x.project = ? AND x.number = ? AND w.made_at >= ? ORDER BY w.made_at', p['id'], number, since)]
         said = db.value("SELECT count(*) FROM question WHERE cause = ? AND how = 'answered' AND choice = 0 AND ended_at >= ?", f'missing:{p["id"]}:{number}', since)
         return MOST + TRIES * said - sum(t > made[0] for t in made)
+
+    def overrule(self, s, x):
+        """The manager says that a finding does not count. The verdict goes, so the same commit is inspected again, by an inspector that is told why. What passed on it stays.
+        A finding that may not be overruled stands, and the work goes on as if nothing had been said about it."""
+        db = self.db
+        w = db.row('SELECT * FROM work WHERE id = ? AND merged IS NULL AND dropped IS NULL AND stop IS NULL AND id IN (SELECT work FROM event WHERE session = ? AND kind = ?)', x['work'], s['id'], 'failed')
+        if not w:
+            return False
+        name, why = words(x['check'], 100), words(x['why'], 4000)
+        v = db.row('SELECT * FROM verdict WHERE work = ? AND head = ? AND name = ? AND session < ?', w['id'], w['head'], name, s['id'])
+        if not v or name not in self.may_be_overruled(w):
+            self.note(f'The finding of the check {name} cannot be overruled, so it stands.', w['project'], w['id'])
+            return True
+        db.add('event', project=w['project'], kind='overruled', key=f'overruled:{w["id"]}:{w["head"]}:{name}:{v["session"]}', work=w['id'], at=self.t, handled_at=self.t,
+               data={'check': name, 'head': w['head'], 'finding': v['finding'], 'why': why})
+        db.write('DELETE FROM verdict WHERE work = ? AND head = ? AND name = ?', w['id'], w['head'], name)
+        self.note(f'The manager overruled the check {name}: {why}', w['project'], w['id'])
+        return True
 
     def go_on(self, s, decisions, decided):
         """Work that failed: who goes on, and with what words. An empty `why` keeps the old one. The next builder begins at its last commit."""

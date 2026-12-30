@@ -49,6 +49,7 @@ RULES = {
     'beside': 'what the Mac says is read while the other checks run, and a failure sends the work back at once',
     'heard': 'the place on the Mac goes to a commit the Mac has answered about, not to one that GitHub still builds',
     'cannot': 'an inspector that cannot do its check is not asked again and again: the manager hears why',
+    'overrule': 'a finding that the manager overrules is taken back: the same commit is inspected again, and no builder is sent',
     'line': 'the main branch moved: only the next to merge is brought up to date and built again',
     'scarce': 'an agent that holds what only one can use takes other work only when nobody waits for it',
     'way': 'a check goes before a builder that wants to try something on the Mac',
@@ -132,15 +133,17 @@ class Engine(Reports):
         if running:
             out += [dict(do='release', **r) for r in db.all('''SELECT r.id AS release, r.kind, r.target, p.name AS project FROM release r JOIN project p ON p.id = r.project
                 WHERE r.state = 'running' AND p.state = 'on' ''')]
-            for r in db.all('''SELECT s.id, s.fence, s.task, s.about, s.work, s.head, s.tip, s.reason, s.memory_mb, m.processors, w.title, w.why, a.name AS agent, a.model, m.name AS machine, p.name AS project, c.fence AS continues
+            for r in db.all('''SELECT s.id, s.fence, s.task, s.about, s.work, s.head, s.tip, s.reason, s.memory_mb, m.processors, w.title, w.why, a.name AS agent, a.model, m.name AS machine, p.name AS project, p.id AS project_id, c.fence AS continues
                     FROM session s JOIN agent a ON a.id = s.agent JOIN machine m ON m.id = s.machine JOIN project p ON p.id = s.project LEFT JOIN session c ON c.id = s.continues LEFT JOIN work w ON w.id = s.work
                     WHERE s.ended_at IS NULL AND s.seen IS NULL AND p.state = 'on' AND NOT s.on_mac ORDER BY +s.id'''):
                 row = dict(r)
+                project = row.pop('project_id')
                 row['limits'] = allocate.limits(row.pop('memory_mb'), row.pop('processors'))
                 row['events'] = [{**dict(e), **({'data': json.dumps(self.state(e))} if e['kind'] == 'failed' else {})} for e in db.all('SELECT id, kind, work, number, data FROM event WHERE session = ? ORDER BY id', row.pop('id'))]
                 row['issues'] = [dict(i, trusted=bool(i['trusted'])) for i in db.all('''SELECT i.number, i.title, i.trusted FROM work_issue x JOIN issue i ON i.project = x.project AND i.number = x.number
                     WHERE x.work = ? ORDER BY i.number''', row['work'])]
                 row['findings'] = self.findings({'id': row['work']})
+                row['overruled'] = [o for o in self.overruled({'id': row['work'], 'project': project}) if o['check'] == row['about']] if row['task'] == 'check' and row['work'] else []
                 out.append(dict(do='start', **row))
         behind = db.setting('clock', 0) - db.setting('time', 0)
         for r in db.all('''SELECT s.fence, s.work, s.head, w.built_on AS base, s.ended_at IS NOT NULL AS over, m.name AS machine, p.name AS project,
@@ -385,9 +388,10 @@ class Engine(Reports):
                 found.append(f)
         back = [dict(v) for v in db.all("SELECT head, name, counts, session AS at FROM verdict WHERE work = ? AND NOT passed", w['id']) if v['at'] > w['fresh_from']]
         back += [{'head': v['head'], 'name': 'mac' if v['failed'].startswith('{') else 'test', 'counts': 1, 'at': v['after']} for v in db.all("SELECT * FROM public WHERE work = ? AND state = 'failed'", w['id']) if v['after'] > w['fresh_from']]
+        gone = [o['head'] for o in self.overruled(w)] if back else ()
         for v in sorted(back, key=lambda v: v['at']):
             v['cause'] = 'conflict' if not v['counts'] else {'test': 'tests', 'mac': 'mac build'}.get(v['name'], 'finding')
-            one = heads.setdefault(v['head'], {'at': v['at'], 'id': v['head'], 'cause': v['cause'], 'check': '', 'builder': False})
+            one = heads.setdefault(v['head'], {'at': v['at'], 'id': v['head'] + (f':{gone.count(v["head"])}' if v['head'] in gone else ''), 'cause': v['cause'], 'check': '', 'builder': False})
             if v['cause'] not in one['cause']:
                 one['cause'] += ' and ' + v['cause']
             one['builder'] = one['cause'] != 'conflict'
@@ -484,7 +488,7 @@ class Engine(Reports):
     def state(self, e):
         """What the manager must know about a job that failed, as it is now. Until its session runs the Mac may still add an answer; the machine keeps the first command it takes."""
         w = self.db.row('SELECT * FROM work WHERE id = ?', e['work'])
-        return {**json.loads(e['data']), 'tries': self.tries(w), 'findings': self.findings(w, w['fresh_from'], 3000), 'commit': w['head'], 'may_be_dropped': not w['repairs'], 'owner_is_next': self.too_often(w),
+        return {**json.loads(e['data']), 'tries': self.tries(w), 'findings': self.findings(w, w['fresh_from'], 3000), 'commit': w['head'], 'may_be_overruled': self.may_be_overruled(w), 'may_be_dropped': not w['repairs'], 'owner_is_next': self.too_often(w),
                 **({'mac_build': mac_said(self.db, w['id'], w['head']) or 'not known'} if w['head'] and 'mac' in json.loads(w['checks']) else {})}
 
     def tries(self, w):
@@ -493,6 +497,16 @@ class Engine(Reports):
         return [{'by': s['name'], 'did': s['about'] or s['task'], 'commit': s['made'], 'ended': said.get(s['id']) or ENDED.get(s['ending']) or ('it handed in a commit' if s['made'] else 'GitHub did not take its result')} for s in self.db.all(
             '''SELECT s.*, a.name FROM session s JOIN agent a ON a.id = s.agent WHERE s.work = ? AND s.id > ? AND s.ended_at IS NOT NULL
                AND (s.ending IN ('lost', 'quiet', 'late', 'failed') OR s.task = 'build' AND s.ending = 'done') ORDER BY s.id''', w['id'], w['fresh_from'])]
+
+    def overruled(self, w):
+        """The findings that the manager took back: {check, head, finding, why}."""
+        return [json.loads(r[0]) for r in self.db.all('SELECT data FROM event WHERE project = ? AND key > ? AND key < ? ORDER BY id', w['project'], f'overruled:{w["id"]}:', f'overruled:{w["id"]};')]
+
+    def may_be_overruled(self, w):
+        """Checks that sent back this commit and that the manager may overrule: only an agent's opinion, never about security, and not more than twice for each check of a work."""
+        found = [r[0] for r in self.db.all("SELECT name FROM verdict WHERE work = ? AND head = ? AND NOT passed AND counts AND name NOT IN ('test', 'mac', 'security')", w['id'], w['head'])] if self.rule('overrule') else []
+        before = [o['check'] for o in self.overruled(w)] if found else []
+        return [n for n in found if before.count(n) < 2]
 
     def findings(self, w, since=-1, most=12000):
         """Everything that was sent back: which commit, by which check, and why."""
