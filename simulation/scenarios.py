@@ -196,7 +196,8 @@ def _(w):
     day(w, 12, 8 * H, 10)
     for k in range(5):
         w.at(9 * H + 50 * k, w.machine_off, w.home, 4)
-    return lambda: say(asked_something=asked(w))
+    killed = lambda: max(sum(b['result'] == 'machine' for b in builds) for builds in w.builds.values())        # a commit whose Mac build was hit again and again is worth a question
+    return lambda: say(asked_something=[q for q in asked(w) if q['kind'] != 'mac'], blamed_the_mac_too_soon=asked(w, 'mac') and killed() < 4)
 
 
 @scenario('A job that can never pass review', 4)
@@ -272,8 +273,9 @@ def _(w):
     w.at(9 * H, lambda: w.issue('atlas', 20, fail=0, rounds=3))
 
     def hang():
-        w.hang_some(9, task='manage')
-        w.at(w.now + 1, hang)
+        if not w.merged:                   # afterwards it is needed: only it can say that nothing is missing
+            w.hang_some(9, task='manage')
+            w.at(w.now + 1, hang)
     w.at(9 * H + 15, hang)
     return lambda: say(stood_still=took(w, 'atlas', 1) > 5 * H, manager_answered=count(w, "event WHERE kind = 'failed' AND session IS NOT NULL"), asked_something=asked(w), not_shipped=len(w.merged) != 1)
 
@@ -353,7 +355,8 @@ def _(w):
     w.flaky = .2
     day(w, 18)
     sent = lambda: count(w, "verdict v JOIN work w ON w.id = v.work WHERE v.name = 'test' AND NOT v.passed AND v.counts")
-    return lambda: say(sent_back_for_nothing=sent() > 5)
+    once = "verdict v WHERE v.name = 'test' AND NOT v.passed AND v.counts AND (SELECT count(*) FROM trial t WHERE t.head = v.head AND t.result = 'failed') < 2"
+    return lambda: say(sent_back_for_nothing=sent() > 5, sent_back_after_one_failure=count(w, once))
 
 
 @scenario('The main version itself is broken')
@@ -1070,6 +1073,41 @@ def _(w):
     shop(w, (8 * H, 40))
     w.at(8 * H + 15, w.machine_off, 'mac', 300)
     return lambda: say(the_manager_never_heard=count(w, "event WHERE kind = 'failed' AND json_extract(data, '$.cause') = 'machine'") != 1, never_waited=not w.stays_away, asked_something=asked(w, 'stuck'))
+
+
+@scenario('A failure shows that a part of the issue was never planned')
+def _(w):
+    w.at(9 * H, lambda: w.issue('atlas', forgets='until it fails', parts=[{'size': 40, 'first': 'code', 'fail': 0}, {'size': 15, 'fail': 0}]))
+
+    def both():
+        works = w.db.all("SELECT * FROM work ORDER BY id")
+        return len(works) == 2 and works[1]['made_at'] < w.db.value('SELECT ended_at FROM effect WHERE kind = ? AND work = ?', 'merge', works[0]['id'])
+    return lambda: say(not_planned_beside_the_other=not both(), asked_something=asked(w), refused_it=count(w, "history WHERE did LIKE 'Not planned%'"))
+
+
+@scenario('Nobody noticed that a part of the issue is missing, until all the rest was merged')
+def _(w):
+    for p in ('atlas', 'letters'):
+        w.at(9 * H, lambda p=p: w.issue(p, forgets='until the end', parts=[{'size': 30, 'fail': 0}, {'size': 15, 'fail': 0}]))
+    return lambda: say(not_built=len(w.merged) != 4, asked_something=asked(w), asked_the_manager_too_often=count(w, "event WHERE kind = 'merged'") != 4)
+
+
+@scenario('A comment shows what is missing, and the manager plans it beside the open work')
+def _(w):
+    w.at(9 * H, lambda: w.issue('atlas', forgets='until a comment', parts=[{'size': 60, 'fail': 0}, {'size': 15, 'fail': 0}]))
+    w.at(9 * H + 20, lambda: w.tell(kind='comment', project='atlas', number=1, comment=1, author='somebody', trusted=True))
+    return lambda: say(not_built=len(w.merged) != 2, never_told_why=count(w, "event WHERE kind = 'refused'") != 1, asked_something=asked(w),
+                       only_at_the_end=w.db.value('SELECT max(made_at) FROM work') > w.db.value("SELECT min(ended_at) FROM effect WHERE kind = 'merge'"))
+
+
+@scenario('A manager that always finds something missing', 6)
+def _(w):
+    w.at(9 * H, lambda: w.issue('atlas', forgets='for ever', parts=[{'size': 10, 'fail': 0}, {'size': 5, 'fail': 0}]))
+
+    def before():
+        q = w.db.row("SELECT * FROM question WHERE kind = 'missing' ORDER BY id LIMIT 1")
+        return q and count(w, 'work WHERE made_at < ?', q['asked_at'])
+    return lambda: say(never_asked=not asked(w, 'missing'), asked_late=before() != 9, asked_about_something_else=len(asked(w)) != len(asked(w, 'missing')))
 
 
 def chaos(seed, crash=True, without=(), layout='one mac', workshop=None):
