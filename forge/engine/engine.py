@@ -17,6 +17,7 @@ RELEASE_TIME = 7200
 CLEAN, FULL = .85, allocate.FULL
 MINUTES = {'manage': 15, 'scan': 20, 'check': 60, 'ready': 30, 'mac': 160}       # mac: an hour of waiting and 100 minutes of building
 PATIENCE = 3600      # so long a failure waits for the manager, then the job goes on by itself
+RECEIPT = 120        # so long the tests of a new main version wait for the receipt of a merge
 PLACE = 1800         # so long a builder waits behind Mac checks, then it has the Mac for the next TURN seconds
 TURN = 1200
 LONG = 2 * 3600      # a builder waits so long for the Mac: the manager hears of it
@@ -49,6 +50,7 @@ RULES = {
     'mac': 'a build fails because of the Mac: once more, then the manager, then the person; never the builder',
     'beside': 'what the Mac says is read while the other checks run, and a failure sends the work back at once',
     'heard': 'the place on the Mac goes to a commit the Mac has answered about, not to one that GitHub still builds',
+    'receipt': 'the main branch moved while a merge was under way: no tests of it begin before it is known whether that merge did it',
     'cannot': 'an inspector that cannot do its check is not asked again and again: the manager hears why',
     'overrule': 'a finding that the manager overrules is taken back: the same commit is inspected again, and no builder is sent',
     'line': 'the main branch moved: only the next to merge is brought up to date and built again',
@@ -228,6 +230,14 @@ class Engine(Reports):
             return False
         lately = self.t - MINUTES['mac'] * 60
         return since > lately or bool(self.db.value("SELECT 1 FROM event WHERE kind = 'mac said' AND at > ? LIMIT 1", lately))
+
+    def unsure(self, p):
+        """The main branch moved after Forge asked for a merge and before it heard what became of it. Most often it was that merge, and then everything is tested already."""
+        e = self.db.row("SELECT id, data FROM effect WHERE project = ? AND kind = 'merge' AND state = 'open'", p['id']) if self.rule('receipt') else None
+        if not e or json.loads(e['data'])['tip'] == p['tip']:
+            return False
+        effect, at = json.loads(self.db.setting(f'moved:{p["id"]}', '[0, 0]'))
+        return effect == e['id'] and self.t - at < RECEIPT
 
     def slowed(self, p, w):
         """These tests failed because the computer was held back, and it still is: they wait."""
@@ -863,7 +873,8 @@ class Engine(Reports):
                 if not last or (last['ended_at'] is not None and self.t - last['started_at'] >= (scan['every'] if last['ending'] == 'done' else min(3600, scan['every']))):
                     out.append(((1, p['rank'], 0, self.t), 'scan', p, None, scan['name'], None, self.here(self.crew(p['id'], 'watch')), False))
             out += self.packages(p)
-            main, ask_main, retest = self.trials(p['id'], '', p['tip']), not self.checked(p), []
+            main, unsure, retest = self.trials(p['id'], '', p['tip']), self.unsure(p), []
+            ask_main = not unsure and not self.checked(p)
             for w in self.works(p, 'waiting', 'workshop', 'inspection'):
                 if w['held'] or self.open_session(w['id']) or (w['after'] and not db.value('SELECT merged FROM work WHERE id = ?', w['after'])):
                     continue
@@ -885,7 +896,7 @@ class Engine(Reports):
                 left = self.left(p, w)
                 if not left or not set(left) - {'mac', 'simulator'} and w['built_on'] != p['tip'] and 'mac' in json.loads(w['checks']):
                     continue                       # `updates` brings it up to date when it is next
-                if left[0] == 'mac' and (self.builds_again(w) or self.building(w)) or left[0] == 'test' and self.slowed(p, w):
+                if left[0] == 'mac' and (self.builds_again(w) or self.building(w)) or left[0] == 'test' and (unsure or self.slowed(p, w)):
                     if left[0] == 'mac':
                         self.soon.append(self.crew(p['id'], 'mac'))      # its place is needed at any moment
                     continue
@@ -900,7 +911,7 @@ class Engine(Reports):
                 turn = (order, 'check', p, w, left[0], w['head'], agents, False)
                 (retest if left == ['test'] and db.value('SELECT 1 FROM trial WHERE project = ? AND head = ? AND result = ?', p['id'], w['head'], 'passed') else out).append(turn)
             out += sorted(retest, key=lambda t: t[0])[:1]          # only the next to merge is tested again on the new main version
-            if main is None and (ask_main or db.value("SELECT 1 FROM work WHERE project = ? AND repairs = 'main' AND merged IS NULL AND dropped IS NULL", p['id'])) and not self.slowed(p, None) and self.again(p, 'check', asked):
+            if main is None and not unsure and (ask_main or db.value("SELECT 1 FROM work WHERE project = ? AND repairs = 'main' AND merged IS NULL AND dropped IS NULL", p['id'])) and not self.slowed(p, None) and self.again(p, 'check', asked):
                 out.append(((0, p['rank'], 0, self.t), 'check', p, None, 'test', '', self.here(self.crew(p['id'], 'test')), False))
         return sorted(out, key=lambda t: t[0])
 

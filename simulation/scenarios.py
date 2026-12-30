@@ -758,6 +758,21 @@ def _(w):
     return lambda: say(never_told=not asked(w, 'strange'), asked_twice=asked(w, 'stuck'), merged_it=[x for x, p in w.pulls.items() if p['strange'] and x in w.merged], did_not_start_again=len(w.issues['atlas'][1]['works']) < 2)
 
 
+@scenario('The new main version is known before the receipt of its merge')
+def _(w):
+    day(w, 12)
+    return lambda: say(tested_what_was_tested=w.for_nothing)
+
+
+@scenario('GitHub says only after half an hour what became of a merge')
+def _(w):
+    w.receipt = 30
+    day(w, 8, gap=60)
+    first = "SELECT min(s.started_at) FROM session s WHERE s.about = 'test' AND s.tip = ?"
+    waits = lambda: [w.db.value(first, r[0]) - r[1] for r in w.db.all("SELECT w.merged, e.ended_at FROM work w JOIN effect e ON e.work = w.id AND e.kind = 'merge' AND e.state = 'done'") if w.db.value(first, r[0])]
+    return lambda: say(never_tested=len(waits()) < 4, waited_for_the_receipt=[x for x in waits() if x > -20 * 60])
+
+
 @scenario('A person merges a pull request themselves', 3)
 def _(w):
     for k in range(3):

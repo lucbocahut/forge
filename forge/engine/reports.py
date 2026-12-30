@@ -457,6 +457,9 @@ class Reports:
 
     def on_tip(self, f):
         n = self.db.write('UPDATE project SET tip = ?, tip_version = ? WHERE name = ? AND tip_version < ?', f['tip'], f['version'], f['project'], f['version']).rowcount
+        e = n and self.db.row("SELECT e.id, e.project FROM effect e JOIN project p ON p.id = e.project WHERE p.name = ? AND e.kind = 'merge' AND e.state = 'open'", f['project'])
+        if e and json.loads(self.db.setting(f'moved:{e["project"]}', '[0]'))[0] != e['id']:
+            self.db.set(f'moved:{e["project"]}', json.dumps([e['id'], self.t]))      # only the first time, so that nobody waits longer when it moves again
         return 'taken' if n else 'known'
 
     def on_lock(self, f):
