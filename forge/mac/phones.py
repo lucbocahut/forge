@@ -52,9 +52,9 @@ class Phones:
 
     # ---- the Mac's side
 
-    def hello(self, paper):
-        """-> the key of a new phone, or None when nobody wants it."""
-        found = self.wanted(self.proofs.read(paper))
+    def hello(self, says):
+        """`says`: what its paper said. -> the key of a new phone, or None when nobody wants it."""
+        found = self.wanted(says)
         if not found:
             return None
         repo, head, run = found
@@ -89,7 +89,7 @@ class Phones:
                     self.close(phone, 'It answered something that nobody asked.')
                 elif sent and n == phone.count and not phone.got:
                     try:
-                        phone.got = actions.answer(said)
+                        phone.got = self.read(phone, said)
                     except (ValueError, KeyError, TypeError, AttributeError) as error:
                         self.close(phone, f'It gave an answer that cannot be read ({type(error).__name__}).')
                     self.change.notify_all()
@@ -107,6 +107,20 @@ class Phones:
                 return 'over', None
             finally:
                 phone.asking, phone.heard = False, self.clock()
+
+    def read(self, phone, said):
+        return actions.answer(said)
+
+    def file(self, key, one):
+        return None                                            # a phone needs none
+
+    def alive(self, key):
+        """A word in between, while something takes long. -> whether to go on."""
+        with self.change:
+            phone = next((p for p in self.all if p.key == key and not p.over), None) if self.known(key) else None
+            if phone:
+                phone.heard = self.clock()
+            return bool(phone)
 
     # ---- the inspector's side
 
@@ -222,7 +236,9 @@ class Answers(BaseHTTPRequestHandler):
         return value
 
     def reply(self, status, value=None):
-        raw = b'' if value is None else json.dumps(value).encode()
+        self.send(status, b'' if value is None else json.dumps(value).encode())
+
+    def send(self, status, raw):
         self.send_response(status)
         self.send_header('Content-Length', str(len(raw)))
         self.end_headers()
@@ -231,18 +247,25 @@ class Answers(BaseHTTPRequestHandler):
 
 class FromMac(Answers):
     def do_POST(self):
-        phones = self.server.phones
+        books = self.server.books
         try:
             if self.headers.get('Host', '').partition(':')[0] != '127.0.0.1' or self.headers.get('Origin'):
                 return self.reply(403)                         # a page in somebody's browser
             if self.path == '/hello':
-                key = phones.hello(str(self.body(HELLO).get('paper')))
-                return self.reply(200, {'key': key})
-            if self.path != '/next':
+                says = books[0].proofs.read(str(self.body(HELLO).get('paper')))        # a paper counts once, so it is read once
+                return self.reply(200, {'key': next((key for b in books if (key := b.hello(says))), None)})
+            if self.path not in ('/next', '/alive', '/file'):
                 return self.reply(404)
             kind, _, key = self.headers.get('Authorization', '').partition(' ')
-            if kind != 'Bearer' or not phones.known(key):      # before a single byte of it is read
+            phones = next((b for b in books if b.known(key)), None) if kind == 'Bearer' else None
+            if not phones:                                     # before a single byte of it is read
                 return self.reply(403)
+            if self.path == '/alive':
+                self.body(HELLO)
+                return self.reply(204 if phones.alive(key) else 410)
+            if self.path == '/file':
+                raw = phones.file(key, self.body(HELLO).get('file'))
+                return self.reply(404) if raw is None else self.send(200, raw)
             what, action = phones.next(key, self.body(MOST))
             self.reply({'do': 200, 'wait': 204, 'over': 410}[what], action)
         except (ValueError, RecursionError):
@@ -257,8 +280,9 @@ class FromMac(Answers):
 class Mac(ThreadingHTTPServer):
     daemon_threads, request_queue_size = True, 16
 
-    def __init__(self, phones, port, answers=FromMac):
-        self.phones, self.room = phones, threading.BoundedSemaphore(MANY)
+    def __init__(self, books, port, answers=FromMac):
+        """`books`: the Phones, and the Workshops."""
+        self.books, self.room = books, threading.BoundedSemaphore(MANY)
         super().__init__(('127.0.0.1', port), answers)
 
     def server_bind(self):                                     # without asking the network for the name of 127.0.0.1, which can take half a minute
@@ -311,11 +335,11 @@ class Local(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 class Door:
     """A socket in a folder of its own. Only the gateway of this one session has that folder."""
 
-    def __init__(self, phones, fence, folder, why):
+    def __init__(self, phones, fence, folder, why, answers=FromAgent):
         self.phones, self.fence, self.folder, self.why = phones, fence, folder, why
         folder.mkdir(mode=0o755)
         folder.chmod(0o755)                                    # the gateway has another user; nobody else gets past the folder around it
-        self.server = Local(str(folder / 's'), FromAgent)
+        self.server = Local(str(folder / 's'), answers)
         (folder / 's').chmod(0o666)
         self.server.door = self
         threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': .2}, daemon=True).start()

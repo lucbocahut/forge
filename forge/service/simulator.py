@@ -24,7 +24,7 @@ class Bridge:
         self.server = None
 
     def open(self):
-        self.server = Mac(self.phones, self.forge.settings.phones)
+        self.server = Mac([self.phones], self.forge.settings.phones)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def close(self):

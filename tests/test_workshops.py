@@ -1,0 +1,305 @@
+"""A builder and the Mac, with a pretend Mac: what crosses, what is kept, and what happens when the Mac is needed elsewhere."""
+import http.client
+import json
+from pathlib import Path
+import shutil
+import socket
+from tempfile import mkdtemp
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+from forge.mac import files, workshops
+from forge.mac.files import Record, Wrong, checked, number
+from forge.mac.phones import Mac, Over
+from forge.mac.workshops import Workshops, action, result
+from tests.test_phone import Papers, post
+
+REPO, MAIN = 'someone/thing', 'c' * 40
+APP, TEST = b'let a = 1\n', b'func testA() {}\n'
+
+
+def state(**more):
+    return {p: [number(raw), False] for p, raw in {'App/App.swift': APP, 'Tests/A.swift': TEST, **more}.items()}
+
+
+class PretendMac(threading.Thread):
+    """Has the files of the main branch, fetches what it lacks, and says what `say` says about a build or a test."""
+
+    def __init__(self, port, key, say=lambda action, files: (0, 'Executed 3 tests, with 0 failures'), has=(APP, TEST)):
+        super().__init__(daemon=True)
+        self.port, self.key, self.say, self.has, self.did, self.ended = port, key, say, {number(x): x for x in has}, [], None
+        self.start()
+
+    def fetch(self, one):
+        peer = http.client.HTTPConnection('127.0.0.1', self.port, timeout=30)
+        peer.request('POST', '/file', json.dumps({'file': one}), {'Authorization': 'Bearer ' + self.key})
+        got = peer.getresponse()
+        raw = got.read()
+        peer.close()
+        return raw if got.status == 200 else None
+
+    def run(self):
+        said, wants = {'n': 0}, {}
+        while True:
+            try:
+                status, todo = post(self.port, '/next', said, self.key)
+            except OSError:
+                status = None
+            if status not in (200, 204):
+                self.ended = status
+                return
+            said = {'n': 0}
+            if status == 200 and todo['act'] == 'files':
+                wants = {n for n, _ in todo['files'].values()}
+                said = {'n': todo['n'], 'lacks': sorted(wants - set(self.has))}
+            elif status == 200:
+                for one in wants - set(self.has):
+                    self.has[one] = self.fetch(one)
+                self.did.append(todo['act'])
+                code, text = self.say(todo, {n: self.has[n] for n in wants})
+                said = {'n': todo['n'], 'code': code, 'said': text, 'seconds': 2}
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(mkdtemp(prefix='ws-', dir='/tmp'))
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.why, self.late = None, 0
+        for name, value in (('forge.mac.phones.HOLD', 1), ('forge.mac.workshops.ANSWER', 3)):
+            self.enterContext(patch(name, value))
+        self.shops = Workshops(self.root / 'd', self.root / 'record', Papers(), lambda says: (REPO, says['head'], (says['run'], 1)) if says['head'] == MAIN else None,
+                               lambda repo: self.why, clock=lambda: time.monotonic() + self.late)
+        self.mac = Mac([self.shops], 0)
+        self.port = self.mac.server_address[1]
+        threading.Thread(target=self.mac.serve_forever, kwargs={'poll_interval': .02}, daemon=True).start()
+        self.addCleanup(lambda: (self.shops.shut(), self.mac.shutdown(), self.mac.server_close()))
+        self.folder = self.shops.take('s1', REPO, 7)
+
+    def until(self, true, seconds=10):
+        end = time.monotonic() + seconds
+        while not (out := true()):
+            self.assertLess(time.monotonic(), end, 'it did not happen')
+            time.sleep(.01)
+        return out
+
+    def hello(self, run=1, head=MAIN):
+        return post(self.port, '/hello', {'paper': f'build {head} {run}'})[1]['key']
+
+    def open(self, run=1, now=None, **more):
+        """The builder asks, Forge starts a workshop, and the Mac comes."""
+        got = []
+        asks = threading.Thread(target=lambda: got.append(self.shops.state('s1', now or state())))
+        asks.start()
+        self.until(lambda: self.shops.openings() == [REPO])
+        mac = PretendMac(self.port, self.hello(run), **more)
+        asks.join(10)
+        return mac, got[0]
+
+    def door(self, path, raw):
+        peer = http.client.HTTPConnection('door', timeout=20)
+        peer.sock = socket.socket(socket.AF_UNIX)
+        peer.sock.connect(str(self.folder / 's'))
+        peer.request('POST', path, raw)
+        got = peer.getresponse()
+        body = got.read()
+        peer.close()
+        return got.status, json.loads(body) if body else None
+
+
+class Work(Case):
+    def test_only_changed_files_cross_and_the_answer_names_the_line(self):
+        wrong, right = b'let a = "1"\n', b'let a = 2\n'
+
+        def say(todo, has):
+            return (65, '/x/_work/thing/thing/App/App.swift:1:9: error: cannot convert') if wrong in has.values() else (0, 'Executed 2 tests, with 0 failures')
+        mac, got = self.open(say=say)
+        self.assertEqual(got, {'send': []})                    # the main branch is there already
+        for raw, passed in ((wrong, False), (right, True)):
+            now = state(**{'App/App.swift': raw})
+            self.assertEqual(self.door('/files', json.dumps({'files': now}))[1], {'send': [number(raw)]})
+            self.assertTrue(self.shops.act('s1', {'act': 'build'})['again'])                       # not before they are here
+            self.assertEqual(self.door('/file/' + number(raw), raw), (200, {}))
+            self.assertEqual(self.door('/files', json.dumps({'files': now}))[1], {'send': []})
+            got = self.door('/act', '{"act": "build"}')[1]
+            self.assertEqual(got['passed'], passed)
+        self.assertEqual(mac.did, ['build', 'build'])
+        first = self.shops.record.done(7)[0]
+        self.assertEqual((first['act'], first['passed']), ('build', False))
+        self.assertEqual(self.shops.record.get(7, number(wrong)), wrong)                           # what was tried is kept, also when it was wrong
+
+    def test_the_finding_has_its_file_and_line(self):
+        self.open(say=lambda *_: (65, '/x/_work/thing/thing/App/App.swift:4:9: error: cannot find this'))
+        self.assertIn('- App/App.swift:4: cannot find this', self.shops.act('s1', {'act': 'build'})['text'])
+
+    def test_handing_in_needs_a_build_and_a_test_of_exactly_these_files(self):
+        self.open()
+        green = lambda **more: self.shops.green(7, state(**more))
+        self.assertEqual(green(), {'build': False, 'test': False})
+        self.shops.act('s1', {'act': 'build'})
+        self.assertEqual(green(), {'build': True, 'test': False})
+        self.shops.act('s1', {'act': 'test', 'only': ['Tests/A']})
+        self.assertEqual(green(), {'build': True, 'test': True})
+        self.assertEqual(green(**{'App/App.swift': b'other'}), {'build': False, 'test': False})
+        self.assertEqual(self.shops.record.counts(7), {'builds': 1, 'tests': 1})
+
+    def test_a_long_build_is_asked_for_again(self):
+        go = threading.Event()
+        self.addCleanup(go.set)
+        self.open(say=lambda *_: (go.wait(20), (0, ''))[1])
+        with patch('forge.mac.workshops.ANSWER', .2):
+            self.assertTrue(self.shops.act('s1', {'act': 'build'})['running'])
+            for asked in ({'act': 'build'}, {'act': 'test', 'only': []}):
+                with self.assertRaises(Wrong):
+                    self.shops.act('s1', asked)
+            with self.assertRaises(Wrong):
+                self.shops.state('s1', state(new=b'x'))        # the files may not change under a build
+        go.set()
+        self.assertTrue(self.shops.act('s1', {'act': 'wait'})['passed'])
+        with self.assertRaises(Wrong):
+            self.shops.act('s1', {'act': 'wait'})
+
+    def test_an_answer_that_nobody_read_is_not_lost(self):
+        self.open(say=lambda *_: (time.sleep(.5), (0, ''))[1])
+        with patch('forge.mac.workshops.ANSWER', .1):
+            self.shops.act('s1', {'act': 'build'})
+        self.until(lambda: self.shops.seats['s1'].result)
+        with self.assertRaises(Wrong):
+            self.shops.state('s1', state(new=b'x'))
+        self.assertTrue(self.shops.act('s1', {'act': 'wait'})['passed'])
+
+
+class MakeWay(Case):
+    def test_a_waiting_check_ends_it_after_what_it_does_and_the_work_goes_on_later(self):
+        go = threading.Event()
+        self.addCleanup(go.set)
+        new = b'let b = 1\n'
+        mac, _ = self.open(say=lambda *_: (go.wait(20), (0, ''))[1])
+        now = state(new=new)
+        self.shops.state('s1', now), self.shops.put('s1', number(new), new)
+        with patch('forge.mac.workshops.ANSWER', .2):
+            self.shops.act('s1', {'act': 'build'})
+            self.why = 'A finished piece of work is being checked.'
+            self.shops.tidy()
+            self.assertIsNone(mac.ended)                       # not in the middle
+        go.set()
+        self.assertTrue(self.shops.act('s1', {'act': 'wait'})['passed'])
+        self.until(lambda: mac.ended == 410)
+        self.assertIn('being checked', self.shops.state('s1', now)['text'])
+        self.assertEqual((self.shops.openings(), self.hello(run=2)), ([], None))
+        self.why = None
+        mac, got = self.open(run=3, now=now)
+        self.assertEqual(got, {'send': []})                    # Forge still has the file, so the builder sends nothing twice
+        self.assertTrue(self.shops.act('s1', {'act': 'build'})['passed'])
+        self.assertEqual(mac.has[number(new)], new)
+
+    def test_the_answer_survives_the_end_of_its_workshop(self):
+        self.open(say=lambda *_: (time.sleep(.5), (0, ''))[1])
+        with patch('forge.mac.workshops.ANSWER', .1):
+            self.shops.act('s1', {'act': 'build'})
+        self.until(lambda: self.shops.seats['s1'].result)
+        self.why = 'The battery is low.'
+        self.shops.tidy()
+        self.assertIsNone(self.shops.shop(self.shops.seats['s1']))
+        self.assertTrue(self.shops.act('s1', {'act': 'wait'})['passed'])
+
+    def test_a_lost_mac_is_no_failure_and_a_silent_build_is_not_lost(self):
+        hold = threading.Event()
+        self.addCleanup(hold.set)
+        mac, _ = self.open(say=lambda *_: (hold.wait(20), (0, ''))[1])
+        with patch('forge.mac.workshops.ANSWER', .2):
+            self.shops.act('s1', {'act': 'build'})
+        for _ in range(3):
+            self.late += 80
+            self.assertEqual(post(self.port, '/alive', {}, mac.key)[0], 204)
+            self.shops.tidy()
+        self.assertTrue(self.shops.shop(self.shops.seats['s1']))
+        self.late += 100
+        self.shops.tidy()
+        got = self.shops.act('s1', {'act': 'wait'})
+        self.assertTrue(got['again'])
+        self.assertIn('no failure of your code', got['text'])
+        self.assertEqual(post(self.port, '/alive', {}, mac.key)[0], 403)
+        self.assertEqual(self.shops.record.counts(7), {'builds': 0, 'tests': 0})
+
+    def test_it_ends_when_nobody_uses_it(self):
+        mac, _ = self.open()
+        self.late = workshops.IDLE + 5
+        self.shops.alive(mac.key)
+        self.shops.tidy()
+        self.until(lambda: mac.ended == 410)
+        self.assertEqual(self.shops.openings(), [])            # and no new one starts before the builder asks
+
+
+class Strangers(Case):
+    def test_who_comes_unasked_gets_nothing(self):
+        self.assertIsNone(self.hello())                        # no builder waits
+        mac, _ = self.open()
+        self.assertIsNone(self.hello(run=2, head='d' * 40))
+        for key, one, status in ((mac.key, number(b'secret'), 404), (mac.key, '../did', 404), (mac.key, ['x'], 404), ('f' * 64, number(APP), 403)):
+            self.assertEqual(post(self.port, '/file', {'file': one}, key)[0], status)
+        self.shops.take('s2', REPO, 8)
+        with self.assertRaises(Wrong):
+            self.shops.put('s2', number(APP), APP)             # nobody asked for it
+        self.assertTrue(self.shops.act('s2', {'act': 'build'})['again'])
+        with self.assertRaises(Over):
+            self.shops.act('s3', {'act': 'build'})
+
+    def test_an_answer_that_is_none_ends_the_workshop(self):
+        for said in ({'code': '0', 'said': '', 'seconds': 1}, {'code': 0}, {'code': 0, 'said': ['x'], 'seconds': 1}, {'code': 0, 'said': '', 'seconds': float('nan')}):
+            with self.subTest(said), self.assertRaises((ValueError, KeyError)):
+                result({'act': 'build'}, said)
+
+    def test_only_named_actions(self):
+        for bad in (None, [], {}, {'act': 'run'}, {'act': 'build', 'scheme': 'x'}, {'act': 'test'}, {'act': 'test', 'only': 'A'}, {'act': 'test', 'only': ['-destination']},
+                    {'act': 'test', 'only': ['A/B; ls']}, {'act': 'test', 'only': ['A/B/c/d']}, {'act': 'test', 'only': ['A'] * 51}, {'act': 'test', 'only': ['A\n']}, {'act': ['build']}):
+            with self.subTest(bad), self.assertRaises(Wrong):
+                action(bad)
+        self.assertEqual(action({'act': 'test', 'only': ['AppTests/LoginTests/testEmpty()']})['only'], ['AppTests/LoginTests/testEmpty()'])
+
+    def test_a_run_without_tests_is_not_green(self):
+        got = result({'act': 'test'}, {'code': 0, 'said': 'Executed 0 tests, with 0 failures', 'seconds': 3})
+        self.assertFalse(got['passed'])
+        self.assertIn('No test has these names', got['text'])
+        self.assertTrue(result({'act': 'test'}, {'code': 0, 'said': 'Test run with 4 tests in 1 suite passed', 'seconds': 3})['passed'])
+
+
+class Files(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(mkdtemp(prefix='wr-', dir='/tmp'))
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+
+    def test_the_number_is_the_one_of_git(self):
+        self.assertEqual(number(b'hello\n'), 'ce013625030ba8dba906f756967f9e9ca394464a')
+
+    def test_no_way_out_of_the_checkout(self):
+        one = [number(b''), False]
+        for path in ('/etc/x', '../x', 'a/../x', 'a//b', './a', 'a/', '', 'a\\b', 'a\nb', '.git/config', 'a/.GIT/hooks/x', '.g\u200bit/config', '.github/workflows/mac.yml', '.GitHub/x', 'x' * 401, 'a\0b'):
+            with self.subTest(path), self.assertRaises(Wrong):
+                checked({path: one})
+        for two in (('a/B', 'a/b'), ('a', 'A/x'), ('é', 'e\u0301')):
+            with self.subTest(two), self.assertRaises(Wrong):
+                checked(dict.fromkeys(two, one))
+        for about in (None, [], ['x', False], [number(b''), 1], [number(b'').upper(), False], number(b'')):
+            with self.subTest(about), self.assertRaises(Wrong):
+                checked({'a': about})
+        self.assertEqual(checked({'a/.gitignore': one, 'Möte 1.swift': one}), {'a/.gitignore': one, 'Möte 1.swift': one})
+
+    def test_the_record_is_private_and_goes_with_its_work(self):
+        record = Record(self.root / 'r')
+        record.put(1, number(b'a'), b'a'), record.put(2, number(b'a'), b'a')
+        record.did(1, {'act': 'build'}, {'x': [number(b'a'), False]})
+        for f in (self.root / 'r').rglob('*'):
+            self.assertEqual(f.stat().st_mode & 0o077, 0, f)
+        with self.assertRaises(Wrong):
+            record.put(1, number(b'a'), b'b')
+        with patch.object(files, 'ALL', 1), self.assertRaises(Wrong):
+            record.put(1, number(b'b'), b'b')
+        record.keep([1])
+        self.assertEqual([f.name for f in (self.root / 'r').iterdir()], ['1'])
+        self.assertEqual(record.counts(2), {'builds': 0, 'tests': 0})
+
+
+if __name__ == '__main__':
+    unittest.main()
