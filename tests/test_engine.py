@@ -464,6 +464,84 @@ class Place(unittest.TestCase):
         self.assertEqual(self.mac(10), [1, 2])                 # so that the reason is shown
 
 
+class Overdue(unittest.TestCase):
+    """Each commit has its own time to be answered by the Mac."""
+
+    def setUp(self):
+        self.db = db = Store()
+        furnish(db)
+        self.t, self.last = 100000.0, 0
+        db.set('time', self.t), db.set('clock', self.t), db.set('mode', 'running')
+        self.p = db.value("SELECT id FROM project WHERE name = 'pocket'")
+        self.other = db.value("SELECT id FROM project WHERE name = 'atlas'")
+        db.write('UPDATE project SET checks = ? WHERE id IN (?, ?)', '["mac"]', self.p, self.other)
+        for n, p in ((1, self.p), (2, self.other)):
+            db.add('work', project=p, title=f'job {n}', why='Words.', checks=['mac'], minutes_limit=100, made_at=0, head=f'h{n}', built_on=db.value('SELECT tip FROM project WHERE id = ?', p))
+            self.asked(n, 0)
+
+    def asked(self, work, at, key='publish'):
+        project = self.db.value('SELECT project FROM work WHERE id = ?', work)
+        e = self.db.add('effect', key=f'{key}:{work}:{at}', project=project, work=work, kind=key, data={'head': f'h{work}', 'tip': '', 'with': [], 'base': ''}, made_at=self.t + at * 60)
+        self.db.write("UPDATE effect SET state = 'done', ended_at = ? WHERE id = ?", self.t + at * 60, e)
+
+    def until(self, minutes, anew=True):
+        """Steps every five minutes, by an engine that starts anew each time. The machines are heard all the time."""
+        while self.last < minutes:
+            self.last += 5
+            self.db.write('UPDATE machine SET heard_at = ?', self.t + self.last * 60)
+            Engine(self.db).step(self.t + self.last * 60)
+
+    def said(self, head, at, state='passed'):
+        Engine(self.db).report(self.t + at * 60, {'kind': 'done', 'fence': f'mac:x:{head}', 'result': {'head': head, 'state': state, 'why': 'Words.', 'again': False}})
+
+    def told(self):
+        return [(e['work'], round((e['at'] - self.t) / 60)) for e in self.db.all("SELECT work, at FROM event WHERE kind = 'machine' ORDER BY id")]
+
+    def test_answers_about_later_commits_change_nothing(self):
+        for at in (50, 100, 150):
+            self.until(at)
+            self.asked(2, at - 1, 'again')
+            self.said('h2', at)
+        self.until(155)
+        self.assertEqual(self.told(), [])
+        self.until(200)
+        self.assertEqual(self.told(), [(1, 165)])
+        self.assertFalse(self.db.all("SELECT 1 FROM session WHERE on_mac AND work = 1"))
+
+    def test_a_commit_that_came_before_moves_it(self):
+        self.asked(1, 10, 'again')
+        self.until(100)
+        self.said('h2', 100)
+        self.until(250)
+        self.assertEqual(self.told(), [])
+        self.until(265)
+        self.assertEqual([x for x in self.told() if x[0] == 1], [(1, 260)])
+
+    def test_time_without_listening_does_not_count(self):
+        self.until(100)
+        self.db.write("UPDATE project SET state = 'off'")
+        self.until(300)
+        self.db.write("UPDATE project SET state = 'on'")
+        self.until(400)
+        self.assertEqual(self.told(), [])
+        self.until(480)
+        self.assertEqual({w for w, _ in self.told()}, {1, 2})
+
+    def test_an_answer_after_all(self):
+        self.until(170)
+        self.assertEqual({w for w, _ in self.told()}, {1, 2})
+        self.db.write('UPDATE event SET session = NULL, handled_at = NULL')
+        self.said('h1', 171)
+        self.assertEqual([r[0] for r in self.db.all("SELECT work FROM event WHERE kind = 'machine' AND handled_at IS NULL")], [2])
+
+    def test_a_late_answer_about_a_replaced_commit(self):
+        self.until(170)
+        self.db.write("UPDATE work SET head = 'h1b' WHERE id = 1")
+        self.said('h1', 171)
+        self.assertFalse(self.db.all("SELECT 1 FROM event WHERE kind = 'mac said'"))
+        self.assertEqual(self.db.value('SELECT head FROM work WHERE id = 1'), 'h1b')
+
+
 class Progress(unittest.TestCase):
     def test_a_question_asked_too_early_goes_away_and_the_job_goes_on(self):
         w = World(0, without=('progress',))

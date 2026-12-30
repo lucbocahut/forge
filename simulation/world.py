@@ -83,6 +83,7 @@ class World:
         self.results, self.pulls, self.by_person = {}, {}, set()      # what agents hold ready; pull requests; merged by a person
         self.public_fails, self.install_fails, self.takes = 0.0, False, True
         self.vague = False                    # a model at its limit does not say until when
+        self.iphone, self.unread = {MAC_PROJECT}, set()      # projects that the Mac builds; those whose answers nobody can read
         self.builds, self.mac_free, self.mac_silent = {}, 0.0, 0.0     # what GitHub's runner on the Mac did with each commit; until when the Mac is off; how often it fails by itself
         self.on_mac, self.asked_for = None, None     # the one build that has the Mac, also while it holds its simulator; since when a builder with a workshop wants to be next
         self.behind_main = 0                 # minutes the Mac held a simulator for a commit that the main branch had moved past
@@ -254,7 +255,7 @@ class World:
             if fence in m['live']:
                 self.tell(kind='seen', fence=fence, version=m['version'])
             return
-        if c['about'] == 'simulator' and c['project'] == MAC_PROJECT and not self.phone(c):
+        if c['about'] == 'simulator' and c['project'] in self.iphone and not self.phone(c):
             return self.tell(kind='waits', fence=fence)
         if c['about'] == 'simulator' and self.db.value('''SELECT 1 FROM work w JOIN json_each(w.checks) k WHERE w.id = ? AND k.value NOT IN ('simulator', 'test') AND w.dropped IS NULL
                 AND (w.head <> ? OR NOT EXISTS (SELECT 1 FROM verdict WHERE work = w.id AND head = w.head AND name = k.value AND passed))''', c['work'], c['head']):
@@ -275,7 +276,7 @@ class World:
         away = c['model'] and not self.models[c['model']]['ok']
         m['live'][fence] = {**c, 'hangs': False, 'ends': self.now + (.5 if away else self.time_for(c)), 'stopping': False}
         self.tell(kind='seen', fence=fence, version=m['version'])
-        if self.workshop and c['agent'] == 'Ember' and c['project'] == MAC_PROJECT and c['task'] == 'build' and not away:
+        if self.workshop and c['agent'] == 'Ember' and c['project'] in self.iphone and c['task'] == 'build' and not away:
             if not c['continues'] or c['work'] not in self.desks:
                 length = m['live'][fence]['ends'] - self.now
                 self.desks[c['work']] = {'write': .6 * length, 'tries': 6}
@@ -447,7 +448,7 @@ class World:
             self.yielded.add(work)
         left = self.heads[c['head']].get('left', 0) if c['head'] else spec.get('rounds', 0)
         chance = spec.get('fail', .15) * (.5 if n else 1)
-        bugs = {'code'} if spec.get('impossible') or spec.get('hard_for') == c['model'] else {k for k in ('test', 'code', *(['mac'] if p == MAC_PROJECT else []), *spec.get('checks', ())) if self.rnd.random() < (self.sight(c, n) if k == 'mac' and self.sight(c, n) is not None else chance / 2)}
+        bugs = {'code'} if spec.get('impossible') or spec.get('hard_for') == c['model'] else {k for k in ('test', 'code', *(['mac'] if p in self.iphone else []), *spec.get('checks', ())) if self.rnd.random() < (self.sight(c, n) if k == 'mac' and self.sight(c, n) is not None else chance / 2)}
         if spec.get('astray') and work not in self.told:       # it asks for something that the issue never said; only better words help
             bugs = {'code'}
         if spec.get('twice'):
@@ -461,7 +462,7 @@ class World:
             breaks = True
         made = f'r{len(self.results) + 1}'
         self.results[made] = {'work': work, 'project': p, 'base': next(i for i, x in enumerate(self.main[p]) if x['tip'] == c['tip']), 'bugs': bugs, 'left': max(0, left - 1), 'area': spec.get('area'), 'breaks': breaks,
-                              'repairs': spec.get('repairs'), 'needs': {'code', *(['mac'] if p == MAC_PROJECT else []), *spec.get('checks', ()), *(['security'] if spec.get('files') else [])}, 'number': spec.get('number'), 'files': spec.get('files', ['a.py']), 'lock': made if spec.get('packages') else None}
+                              'repairs': spec.get('repairs'), 'needs': {'code', *(['mac'] if p in self.iphone else []), *spec.get('checks', ()), *(['security'] if spec.get('files') else [])}, 'number': spec.get('number'), 'files': spec.get('files', ['a.py']), 'lock': made if spec.get('packages') else None}
         self.kept[c['fence']] = made
         self.saved.pop(work, None)
         self.machines[c['machine']]['disk'] += self.grows
@@ -493,7 +494,7 @@ class World:
 
     def build(self, p, work, head):
         """GitHub's runner on the Mac takes one build after another."""
-        if p != MAC_PROJECT:
+        if p not in self.iphone:
             return
         long = self.mac_minutes[0] + self.mac_minutes[1] * self.rnd.random()
         result = 'machine' if self.rnd.random() < self.mac_silent else 'failed' if 'mac' in self.heads[head]['bugs'] else 'passed'
@@ -515,7 +516,7 @@ class World:
         if self.now < b['end']:                # the Mac was off in between
             return self.at(b['end'], self.built, b)
         p, work, head = b['about']
-        if b['result'] != 'passed':
+        if b['result'] != 'passed' and p not in self.unread:
             self.tell(kind='checks', project=p, work=work, head=head, state='failed', failed=['mac'])
         b['holds'] = self.now
         self.hold(b, True)
@@ -548,10 +549,15 @@ class World:
         self.build(c['project'], c['work'], c['head'])
         return False
 
+    def also_iphone(self, p):
+        """The Mac builds this project too."""
+        self.iphone.add(p)
+        self.db.write('UPDATE project SET checks = ? WHERE name = ?', '["test", "code", "mac"]', p)
+
     def obey_look(self, c):
         """What `forge/mac` reads on GitHub. It says nothing while a build waits or runs."""
         builds, f = self.builds[c['head']], {'fence': c['fence']}
-        if not self.github or builds[-1]['end'] > self.now:
+        if not self.github or c['project'] in self.unread or builds[-1]['end'] > self.now:
             return
         if c['over']:
             return self.tell(kind='gone', **f)

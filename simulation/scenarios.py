@@ -544,6 +544,18 @@ def watch_first(w):
         w.at(w.now + .1, watch_first, w)
 
 
+@scenario('The answers of one project cannot be read, those of another can')
+def _(w):
+    w.also_iphone('atlas')
+    w.unread.add('atlas')
+    w.at(8 * H, lambda: w.issue('atlas', 20, fail=0))
+    for k in range(24):
+        w.at(8 * H + 25 * k, lambda: w.issue('pocket', 10, fail=0, files=()))
+    silent = lambda: w.db.all("SELECT e.at, (SELECT max(ended_at) FROM effect WHERE work = e.work AND kind IN ('publish', 'update', 'again') AND ended_at <= e.at) AS since FROM event e WHERE e.kind = 'machine' ORDER BY e.id")
+    return lambda: say(never_told=not silent(), told_twice_of_one=len({e['since'] for e in silent()}) != len(silent()), waited_too_long=[(e['at'] - e['since']) / 3600 for e in silent() if e['at'] - e['since'] > 5 * 3600],
+                       place_only_to_find_out=count(w, "session s JOIN project p ON p.id = s.project WHERE s.on_mac AND p.name = 'atlas'"), healthy_stands_still=len(w.merged) < 20, false_alarm=count(w, "event e JOIN project p ON p.id = e.project WHERE e.kind = 'machine' AND p.name = 'pocket'"))
+
+
 @scenario('The Mac fails for a day', 4)
 def _(w):
     w.mac_silent = 1

@@ -17,6 +17,7 @@ RELEASE_TIME = 7200
 CLEAN, FULL = .85, allocate.FULL
 MINUTES = {'manage': 15, 'scan': 20, 'check': 60, 'ready': 30, 'mac': 160}       # mac: an hour of waiting and 100 minutes of building
 PATIENCE = 3600      # so long a failure waits for the manager, then the job goes on by itself
+DEAF = 900           # after so long without listening, a commit's time to be answered begins anew
 PLACE = 1800         # so long a builder waits behind Mac checks, then it has the Mac for the next TURN seconds
 TURN = 1200
 LONG = 2 * 3600      # a builder waits so long for the Mac: the manager hears of it
@@ -48,6 +49,7 @@ RULES = {
     'clean': 'a disk fills up: remove the copies of finished work',
     'mac': 'a build fails because of the Mac: once more, then the manager, then the person; never the builder',
     'beside': 'what the Mac says is read while the other checks run, and a failure sends the work back at once',
+    'overdue': 'a commit the Mac says nothing about is reported by its own time limit, whatever the Mac says about others, and without the place on the Mac',
     'heard': 'the place on the Mac goes to a commit the Mac has answered about, not to one that GitHub still builds',
     'cannot': 'an inspector that cannot do its check is not asked again and again: the manager hears why',
     'overrule': 'a finding that the manager overrules is taken back: the same commit is inspected again, and no builder is sent',
@@ -78,7 +80,7 @@ class Engine(Reports):
     def __init__(self, store, without=()):
         self.db, self.without, self.read, self.seen = store, frozenset(without), None, None
         self.shops = [r[0] for r in store.all("SELECT a.id FROM agent a, json_each(a.needs) n WHERE a.active AND n.value = 'workshop'")]       # builders that try things on the Mac
-        self.t, self.asked = store.setting('time', 0.0), (None, {})
+        self.t, self.asked, self.asked_after = store.setting('time', 0.0), (None, {}), -DEAF
 
     def rule(self, name):
         assert name in RULES
@@ -116,6 +118,7 @@ class Engine(Reports):
                 self.releases()
                 self.merges()
                 self.updates()
+                self.unheard()
                 self.share()
                 self.outside()
                 self.start()
@@ -219,15 +222,42 @@ class Engine(Reports):
         return self.asked[1][work]
 
     def building(self, w):
-        """GitHub builds in its own order, so a commit takes the place on the Mac only when its answer is there: then for a moment, and its inspector follows at once.
-        When the Mac has said nothing about any commit for as long as a build may last, the turn is given all the same, so that somebody hears of it."""
+        """GitHub builds in its own order, so a commit takes the place on the Mac only when its answer is there: then for a moment, and its inspector follows at once."""
         if not (self.rule('heard') and self.rule('beside')) or not any(self.machines[i]['up'] for a in self.crew(w['project'], 'mac') for i in self.places[a['id']]):
             return False
         since = self.asked_at(w['id'])
         if since is None or self.db.value('SELECT 1 FROM event WHERE project = ? AND key = ?', w['project'], f'mac said:{w["head"]}:{since}'):
             return False
+        if self.rule('overdue'):
+            return True                    # `unheard` tells somebody when it takes too long
         lately = self.t - MINUTES['mac'] * 60
         return since > lately or bool(self.db.value("SELECT 1 FROM event WHERE kind = 'mac said' AND at > ? LIMIT 1", lately))
+
+    def unheard(self):
+        """Each commit has its own time to be answered: as long as a build may last, from when it was next on the Mac. Only the answers about commits that came before it can move that,
+        and time in which nobody could listen does not count: Forge or the project was off, or the Mac was."""
+        if not self.rule('overdue') or 0 <= self.t - self.asked_after < DEAF / 2:
+            return                         # every eight minutes is enough
+        self.asked_after = self.t
+        for p in self.projects():
+            works = [w for w in self.works(p, 'inspection') if not w['held'] and 'mac' in json.loads(w['checks']) and not self.builds_again(w) and self.building(w)] if 'mac' in p['checks'] else ()
+            if not works:
+                continue
+            start, last = json.loads(self.db.setting(f'listens:{p["id"]}', '[0, 0]'))
+            if self.t - last > DEAF:
+                start = self.t
+            if self.t > last:
+                self.db.set(f'listens:{p["id"]}', json.dumps([start, self.t]))
+            for w in works:
+                since, limit = self.asked_at(w['id']), self.t - MINUTES['mac'] * 60
+                key = f'silent:{w["id"]}:{since}'
+                if max(since, start) > limit or self.db.value('SELECT 1 FROM event WHERE project = ? AND key = ?', p['id'], f'machine:{key}') \
+                        or self.db.value("SELECT 1 FROM event WHERE kind = 'mac said' AND at > ? AND json_extract(data, '$.since') < ? LIMIT 1", limit, since) \
+                        or self.db.value("SELECT 1 FROM verdict WHERE work = ? AND head = ? AND name = 'mac'", w['id'], w['head']):
+                    continue
+                other = self.db.value("SELECT max(at) FROM event WHERE kind = 'mac said'")
+                more = 'It has said nothing about any commit in that time.' if other is None or other < since else f'It answered about another commit {(self.t - other) / 60:.0f} minutes ago, so perhaps only this project cannot be read.'
+                self.mac_trouble({'id': key, 'project': p['id'], 'work': w['id'], 'head': w['head']}, f'No answer from the Mac about this commit for {(self.t - since) / 60:.0f} minutes. {more}')
 
     def slowed(self, p, w):
         """These tests failed because the computer was held back, and it still is: they wait."""
@@ -553,6 +583,8 @@ class Engine(Reports):
             works = db.all('SELECT w.* FROM question_work x JOIN work w ON w.id = x.work WHERE x.question = ? AND w.merged IS NULL AND w.dropped IS NULL', q['id'])
             if q['kind'] == 'stuck':
                 works = [w for w in works if self.asks(w, self.failures(w))]       # an earlier version asked sooner
+            if q['kind'] == 'mac':             # the answer came after all
+                works = [w for w in works if not db.value("SELECT 1 FROM event WHERE work = ? AND kind = 'mac said' AND at > ? AND json_extract(data, '$.head') = ?", w['id'], q['asked_at'], w['head'])]
             return any((q['kind'] not in ('stuck', 'mac') or w['strange'] is None) if q['kind'] != 'nobody' else any(name == data['name'] for _, name, _ in self.lacks(w)) for w in works)
         if q['kind'] == 'github':
             return db.value('SELECT synced_at FROM project WHERE id = ?', data['project']) <= q['asked_at']
