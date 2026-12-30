@@ -13,6 +13,8 @@ agent ── tools ──> its gateway ── socket ──> Forge (127.0.0.1:87
 
 Nothing is built twice, and the build keeps the Mac's one place all the time. A phone waits 15 minutes for its inspector. It is let go sooner when nobody will come: when the commit was sent back, or when the main branch moved past it, because it is then brought up to date and built anew. If the inspector comes too late, Forge has the same commit built once more; after four builds the inspector starts without a phone and answers `blocked`.
 
+**A pass needs a screen.** Forge writes down which actions showed the app to which session, for which commit and build: no picture, no text. A pass without that is not taken. It counts as trouble of the equipment (`machine`), so no builder is sent and the check is done again. The screens and what the inspector says it looked at are kept apart, in the event `seen`.
+
 ## What it can do
 
 `look`, `tap`, `hold`, `swipe`, `type`, `erase`, `back`, `restart`, `dark`, `large_text`. Each answers with a picture and a list of what is on the screen. `forge/mac/actions.py` is the list; Forge checks every action against it, and the driver (`forge/mac/driver/Phone.swift`) knows no others.

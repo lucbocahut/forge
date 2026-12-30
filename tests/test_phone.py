@@ -18,7 +18,9 @@ from unittest.mock import patch
 from forge.engine import Store
 from forge.mac import actions, proof
 from forge.mac.phones import Mac, Over, Phones
+from forge.box.runner import Equipment
 from forge.service import simulator, workshop
+from forge.service.service import Hands
 
 INSIDE = Path(__file__).parents[1] / 'forge/box/inside'
 REPO, HEAD, OTHER = 'someone/thing', 'a' * 40, 'b' * 40
@@ -121,6 +123,43 @@ class Bridge(Case):
         self.phones.leave(())
         self.until(lambda: driver.ended == 410)
         self.assertFalse(list((self.root / 'p').iterdir()))
+
+    def test_what_a_session_was_shown_is_written_down_without_the_screen(self):
+        bridge = simulator.Bridge(SimpleNamespace(root=self.root / 'forge', settings=None), None)
+        asked = lambda fence='s1', head=HEAD: bridge.seen({'fence': fence, 'project': REPO, 'head': head})
+        self.phones.saw = bridge.saw
+        answers = iter(({'front': False}, {'problem': 'There is no field.'}, {}, {}, {'picture': 'none'}))
+        driver = self.ready(answer=lambda n, **_: seen(n, **next(answers)))
+        self.phones.act('s1', {'act': 'look'})
+        self.assertIsNone(asked())                             # another app, or none, was in front
+        for a in ({'act': 'tap', 'x': 1, 'y': 2}, {'act': 'type', 'text': 'my secret'}, {'act': 'look'}):
+            self.phones.act('s1', a)
+        with self.assertRaises(Over):
+            self.phones.act('s1', {'act': 'look'})             # its answer was no picture
+        kept = {'1.1': {'look': 2, 'type': 1}}                 # the tap did not work, but it showed the app
+        self.assertEqual((asked(), asked('s2'), asked(head=OTHER)), (kept, None, None))
+        file, = bridge.screens.iterdir()
+        self.assertEqual(json.loads(file.read_text()), {'session': 's1', 'project': REPO, 'commit': HEAD, 'builds': kept})
+        self.assertFalse('secret' in file.read_text() or JPEG in file.read_text())
+        bridge.saw('s2', REPO, OTHER, (3, 1), 'look')          # a record of another session or commit under the wrong name is none
+        bridge.record('s2').rename(bridge.record('s1'))
+        self.assertIsNone(asked())
+        again = simulator.Bridge(SimpleNamespace(root=self.root / 'forge', settings=None), None)
+        again.saw('s1', REPO, HEAD, (1, 1), 'look') if not again.record('s1').unlink() else None
+        self.assertEqual(simulator.Bridge(SimpleNamespace(root=self.root / 'forge', settings=None), None).seen({'fence': 's1', 'project': REPO, 'head': HEAD}), {'1.1': {'look': 1}})     # also after a restart
+        bridge.leave({'s1'}), self.assertIsNotNone(asked())
+        bridge.leave(()), self.assertIsNone(asked())
+
+    def test_only_a_pass_needs_a_screen(self):
+        hands, c = SimpleNamespace(forge=SimpleNamespace(bridge=None)), {'task': 'check', 'about': 'simulator', 'fence': 's1', 'project': REPO, 'head': HEAD}
+        answer = lambda passed: {'outcome': 'done', 'summary': 'x', 'missing': [], 'why': None, 'result': {'passed': passed, 'advice': [], 'looked_at': ['every screen'],
+                                 'findings': [] if passed else [{'where': 'a', 'problem': 'b', 'happens_when': 'c', 'breaks': 'use'}]}}
+        with self.assertRaises(Equipment):
+            Hands.form(hands, c, answer(True))
+        self.assertEqual(Hands.form(hands, c, answer(False))['seen'], {})
+        self.assertNotIn('seen', Hands.form(hands, {**c, 'about': 'code'}, answer(True)))
+        hands.forge.bridge = SimpleNamespace(seen=lambda c: {'1.1': {'look': 1}})
+        self.assertEqual(Hands.form(hands, c, answer(True))['seen'], {'1.1': {'look': 1}})
 
     def test_only_the_named_actions_with_exactly_their_fields(self):
         driver = self.ready()

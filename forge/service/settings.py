@@ -27,6 +27,7 @@ class Project:
     ship: str = 'merge'
     start: str = 'ready'
     about: str = ''
+    standard: str = ''                # what every change must keep to, in the owner's words. Every agent of the project hears it
     test: str = ''
     needs: tuple = ()                 # what its tests need: "web", "database", "browser"
     memory: int = 4                   # GB for its tests
@@ -88,7 +89,7 @@ def take(where, table, **known):
 def project(repo, table, crew):
     if not REPO.fullmatch(repo):
         raise Refused(f'{repo!r} does not look like owner/name on GitHub.')
-    got = take(repo, table, people=list, ship=str, start=str, about=str, test=str, needs=list, memory=int, lock=str, packages=str, install=str, checks=list, agents=list, mac=int, workshop=int,
+    got = take(repo, table, people=list, ship=str, start=str, about=str, standard=str, test=str, needs=list, memory=int, lock=str, packages=str, install=str, checks=list, agents=list, mac=int, workshop=int,
                release=str, live=str, close=str, open=str)
     if not got.get('people'):
         raise Refused(f'{repo}: people must name at least one GitHub login. Only their words count.')

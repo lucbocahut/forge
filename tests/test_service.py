@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 from tempfile import mkdtemp
+from threading import Timer
 import time
 from types import SimpleNamespace
 import unittest
@@ -16,6 +17,7 @@ from unittest.mock import patch
 from forge.box.boundary import Boundary
 from forge.box.docker import Docker
 from forge.engine import Engine, Store
+from forge.mac.check import WORKFLOW
 from forge.mac.files import number
 from forge.service.service import Hands
 from forge.service.workshop import Shop
@@ -140,6 +142,33 @@ class OnAMac(Case):
         self.assertEqual({runner for _, runner in asked}, {17})
 
 
+    def test_a_build_that_github_shows_late_is_asked_for_once(self):
+        """The real check, against a GitHub that lists a build only some seconds after it was asked for. Until then it shows the failed one."""
+        orders = []                                            # when a build was asked for
+
+        def opened(head):
+            orders.append(time.time())
+            n, stopped = len(orders), len(orders) == 1
+
+            def show():
+                at, end = self.hub.time(), 'cancelled' if stopped else 'success'
+                self.hub.jobs[n, 1] = [dict(id=n, name='mac', run_id=n, run_attempt=1, head_sha=head, status='completed', conclusion=end, runner_id=17, labels=['forge-mac'], created_at=at, started_at=at,
+                                            steps=[dict(name='Build and test', conclusion=None if stopped else 'success')])]
+                self.hub.builds.append(dict(id=n, run_number=n, run_attempt=1, head_sha=head, path=WORKFLOW, event='pull_request', status='completed', conclusion=end, run_started_at=at,
+                                            html_url='https://example.com', repository=dict(full_name=REPO), head_repository=dict(full_name=REPO)))
+            late = Timer(0 if stopped else 10, show)
+            late.start()
+            self.addCleanup(late.cancel)
+        self.hub.opened = opened
+        self.enterContext(patch('forge.service.service.READ', 1))
+        self.start()
+        self.hub.issue('Owner', 'Say done', '', ['ready'])
+        self.until(self.merged, 90)
+        self.assertEqual([round(x - orders[0]) for x in orders[2:]], [], 'it was asked for more than once')
+        self.assertEqual([tuple(r) for r in self.db.all("SELECT kind, state FROM effect WHERE kind = 'again'")], [('again', 'done')])
+        self.assertEqual([s for s in self.sessions() if s[0] == 'build'], [('build', '', 'done')])
+
+
 class OnAPhone(Case):
     MORE = 'mac = 17\n[phone]\nport = 0\n'
 
@@ -171,11 +200,42 @@ class OnAPhone(Case):
         self.assertIsNone(post(port, '/hello', {'paper': f'build {"c" * 40} 2'})[1]['key'])
         drivers.append(Driver(port, post(port, '/hello', {'paper': f'build {head} 2'})[1]['key']))
         self.until(self.merged, 300)
-        self.assertEqual(drivers[0].did, [{'act': 'tap', 'x': 3, 'y': 4}] if LIVE else [])      # through a real gateway only with real containers
+        self.assertEqual(drivers[0].did, [{'act': 'tap', 'x': 3, 'y': 4}])      # through a real gateway only with real containers
+        self.assertIn('Pixel passed it. The iPhone showed it 1 screen', ' | '.join(Picture(self.db).past(self.db.row('SELECT * FROM work'))))
+        self.assertEqual(json.loads(self.db.value("SELECT data FROM event WHERE kind = 'seen'")), {'commit': head, 'builds': {'2.1': {'tap': 1}}, 'says': ['all of it']})
         self.assertEqual([s for s in self.sessions() if s[1] == 'simulator'], [('check', 'simulator', 'done')])
         self.assertTrue(any('You have an iPhone' in t['instructions'] for t in self.told('check')))
         self.until(lambda: drivers[0].ended in (410, 403))
-        self.until(lambda: not list((self.root / 'forge/data/phones').iterdir()))
+        self.until(lambda: not list((self.root / 'forge/data/phones').iterdir()) and not list((self.root / 'forge/data/screens').iterdir()))
+
+    def test_a_pass_without_a_screen_does_not_count(self):
+        """An inspector says that the app is fine and never used the phone. That is trouble of the equipment: no builder is sent, and the next one looks."""
+        self.plan['trouble'] = {'blind': 1}
+        seen, builds, drivers = [], [1], []
+        def look(project, now, head, base, since, runner):
+            seen.append(head)
+            return {'head': head, 'state': 'passed', 'builds': builds[0], 'runs': builds[0], 'looking': len(drivers) < builds[0] or drivers[-1].ended is None, 'stepped': True}
+        def again(project, now, job, d, plan):
+            builds[0] += 1
+            with project.store.together():
+                project.finish(job, True, work=d['work'])
+        self.enterContext(patch('forge.service.service.mac.look', look)), self.enterContext(patch('forge.github.project.Project.do_again', again))
+        self.start()
+        bridge = self.forge.bridge
+        bridge.phones.proofs, bridge.phones.wanted = Papers(), lambda p: (REPO, p['head'], (p['run'], 1)) if bridge.waits(REPO, p['head']) else None
+        self.hub.issue('Owner', 'Say done, simulator', '', ['ready'])
+        def go():
+            if seen and len(drivers) < builds[0]:
+                port = self.forge.door.server_address[1]
+                key = post(port, '/hello', {'paper': f'build {seen[-1]} {len(drivers) + 1}'})[1]['key']
+                if key:
+                    drivers.append(Driver(port, key))
+            return self.merged()
+        self.until(go, 300)
+        self.assertEqual([s for s in self.sessions() if s[1] == 'simulator'], [('check', 'simulator', 'failed'), ('check', 'simulator', 'done')])
+        self.assertEqual([d.did for d in drivers], [[], [{'act': 'tap', 'x': 3, 'y': 4}]])
+        self.assertEqual(self.db.value("SELECT json_extract(data, '$.cause') FROM event WHERE kind = 'failed'"), 'machine')
+        self.assertEqual(sum(s[0] == 'build' for s in self.sessions()), 1)
 
 
 class Turn(unittest.TestCase):

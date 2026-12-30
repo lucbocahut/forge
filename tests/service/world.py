@@ -71,8 +71,8 @@ class Model:
                 return ['draft'], {'outcome': 'waits', 'summary': 'The Mac is not free.', 'missing': [], 'why': None, 'result': None}
             return ['.2' if self.once('hasty') else self.plan.get('slow', '.2'), 'commit'], done({'title': 'Add it', 'changes': ['A new file.'], 'how_tested': 'By hand.'})
         if self.once('refuse'):
-            return [], done({'passed': False, 'findings': [{'where': 'new file', 'problem': 'It says too little.', 'happens_when': 'Always.'}], 'looked_at': ['all of it']})
-        return ['phone'] if LIVE and c['about'] == 'simulator' else [], done({'passed': True, 'findings': [], 'looked_at': ['all of it']})
+            return [], done({'passed': False, 'findings': [{'where': 'new file', 'problem': 'It says too little.', 'happens_when': 'Always.', 'breaks': 'issue'}], 'advice': [], 'looked_at': ['all of it']})
+        return ['phone'] if LIVE and c['about'] == 'simulator' else [], done({'passed': True, 'findings': [], 'advice': [], 'looked_at': ['all of it']})
 
 
 class Images:
@@ -113,6 +113,8 @@ def make(plan, docker=None):
         given = real(c)
         if given['settings']['program']:
             do, answer = model.answer(c, given['facts'])
+            if c['about'] == 'simulator' and (model.once('blind') or not LIVE and not forge.bridge.phones.act(c['fence'], {'act': 'tap', 'x': 3, 'y': 4})):
+                do = []                    # it says that it passed the app and never looked
             with open(folder / 'told.jsonl', 'a') as told:
                 told.write(json.dumps({'fence': c['fence'], 'task': c['task'], **{k: given[k] for k in ('facts', 'instructions')}}) + '\n')
             given = {**given, 'settings': {**given['settings'], 'program': 'fake', 'network': 'none'}, 'facts': {'do': do, 'answer': answer, 'file': f'new-{c["work"]}.txt', 'text': c['fence'] + '\n'}}
