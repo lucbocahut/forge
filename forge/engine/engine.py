@@ -29,6 +29,7 @@ RULES = {
     'other': 'after a second failure another agent takes over, on the other model if there is one',
     'each': 'the manager hears of every failure of a job at once, and says how it goes on',
     'often': 'after eight failures the person decides',
+    'progress': 'when a part of an issue is merged, the failures of its dropped jobs before that no longer count',
     'unheard': 'a failure that the manager does not answer goes on by itself',
     'sound': 'a commit that passed its tests is never put aside: whoever comes next goes on from it',
     'rerun': 'a failed test runs once more on the same commit',
@@ -418,11 +419,16 @@ class Engine(Reports):
 
     def too_often(self, w):
         """How often the manager decided, for this work and those that it replaces, since the owner last changed their issues. So a job cannot be cut into pieces for ever, and cutting it is a try too.
+        A merge of another part is progress, and the count begins again; only what this work itself needed always counts, and twice as much for the whole issue.
         The main branch moves without its fault, so that counts only when it never ends. Each answer of the person allows four more, for all pieces together."""
-        n = self.db.row(f"""SELECT count(*) AS every, coalesce(sum(json_extract(data, '$.cause') <> 'conflict'), 0) + count(DISTINCT CASE WHEN work <> ?1 THEN work END) AS fault FROM event
+        merged = self.db.value("""SELECT max(coalesce((SELECT ended_at FROM effect WHERE work = m.id AND kind = 'merge' AND state = 'done'), (SELECT max(ended_at) FROM session WHERE work = m.id))) FROM work m
+            WHERE m.merged IS NOT NULL AND m.id IN (SELECT y.work FROM work_issue x JOIN work_issue y ON y.project = x.project AND y.number = x.number WHERE x.work = ?)""", w['id']) if self.rule('progress') else None
+        n = self.db.row(f"""SELECT count(*) AS every, coalesce(sum(json_extract(data, '$.cause') <> 'conflict' AND work = ?1), 0) AS own,
+            coalesce(sum(json_extract(data, '$.cause') <> 'conflict' AND at > ?3), 0) + count(DISTINCT CASE WHEN work <> ?1 AND at > ?3 THEN work END) AS lately FROM event
             WHERE kind = 'failed' AND work IN (SELECT ?1 UNION {REPLACED}) AND at > coalesce((SELECT max(v.at) FROM event v JOIN work_issue i ON i.project = v.project AND i.number = v.number WHERE i.work = ?1 AND v.kind = 'issue'), -1)
-            AND (work <> ?1 OR at >= coalesce((SELECT max(started_at) FROM session WHERE id = ?2), -1))""", w['id'], w['fresh_from'])
-        return n['fault'] >= MOST and n['fault'] >= MOST + TRIES * self.answered(w) or n['every'] >= 2 * MOST
+            AND (work <> ?1 OR at >= coalesce((SELECT max(started_at) FROM session WHERE id = ?2), -1))""", w['id'], w['fresh_from'], -1 if merged is None else merged)
+        fault = max(n['own'], n['lately'])
+        return fault >= MOST and fault >= MOST + TRIES * self.answered(w) or n['every'] >= 2 * MOST
 
     def asks(self, w, failed):
         """Whether the person decides now: the manager heard of the newest failure too, it decided too often already, and nobody tried again since."""
