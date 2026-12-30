@@ -11,7 +11,9 @@ agent ── tools ──> its gateway ── socket ──> Forge (127.0.0.1:87
 3. The Mac check counts as passed from here on, so the engine can start the inspector. It gets the phone with its commit, for 20 minutes at most.
 4. When its session ends, the driver ends, and the build removes its simulator.
 
-Nothing is built twice, and the build keeps the Mac's one place all the time. A phone waits 15 minutes for its inspector. It is let go sooner when nobody will come: when the commit was sent back, or when the main branch moved past it, because it is then brought up to date and built anew. If the inspector comes too late, Forge has the same commit built once more; after four builds the inspector starts without a phone and answers `blocked`.
+Nothing is built twice, and the build keeps the Mac's one place all the time. A phone waits 15 minutes for its inspector. It is let go sooner when nobody will come: when the commit was sent back, or when the main branch moved past it, because it is then brought up to date and built anew. If the inspector comes too late, Forge has the same commit built once more, up to four builds.
+
+**Waiting for a phone.** The inspector's session is open while it waits, but its time begins only when it has its phone. There is one request for each commit, in the folder `phones-asked`, so a restart begins no new wait. It ends after 160 minutes: as long as one build may wait for the Mac and last. While Forge is off this time stands still. When no phone comes in that time, or no build can bring one, the inspector does not start at all. The manager hears once that the equipment failed (`machine`); a build without the step "Let Forge look" is `cannot` instead, because trying again does not help. A commit that nobody inspects any more loses its request.
 
 **A pass needs a screen.** Forge writes down which actions showed the app to which session, for which commit and build: no picture, no text. A pass without that is not taken. It counts as trouble of the equipment (`machine`), so no builder is sent and the check is done again. The screens and what the inspector says it looked at are kept apart, in the event `seen`.
 

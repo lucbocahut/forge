@@ -139,17 +139,15 @@ class Phones:
         with self.change:
             return any((p.repo, p.head) == (repo, head) and not p.over for p in self.all)
 
-    def take(self, fence, repo, head, why=None):
-        """This session gets the phone with this commit, and a door to it -> the folder with the door. Without a phone the door only says `why`."""
+    def take(self, fence, repo, head):
+        """This session gets the phone with this commit, and a door to it -> the folder with the door, or None."""
         with self.change:
             phone = self.there(repo, head)
-            if not phone and why is None:
+            if not phone:
                 return None
-            if phone:
-                phone.fence, phone.end = fence, self.clock() + TIME
+            phone.fence, phone.end = fence, self.clock() + TIME
             if fence not in self.doors:
-                self.doors[fence] = Door(self, fence, self.folder / hashlib.sha256(fence.encode()).hexdigest()[:16], why)
-            self.doors[fence].why = None if phone else why
+                self.doors[fence] = Door(self, fence, self.folder / hashlib.sha256(fence.encode()).hexdigest()[:16], None)
             return self.doors[fence].folder
 
     def act(self, fence, asked):
@@ -158,7 +156,7 @@ class Phones:
         with self.change:
             phone = next((p for p in reversed(self.all) if p.fence == fence), None)
             if not phone:
-                raise Over(self.doors[fence].why if fence in self.doors and self.doors[fence].why else 'There is no phone for you.')
+                raise Over('There is no phone for you.')
             if phone.over:
                 raise Over(phone.over)
             if phone.todo:

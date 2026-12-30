@@ -467,7 +467,7 @@ class Phones(Part):
 
     def turn(self):
         if self.forge.bridge:
-            self.forge.bridge.phones.tidy(self.forge.bridge.waits)
+            self.forge.bridge.tidy()
         if self.forge.shop:
             self.forge.shop.tidy(self.db)
         return LOOK
