@@ -18,6 +18,7 @@ from forge.web.picture import Picture
 from simulation import run
 from simulation.scenarios import ALL, chaos, play
 from simulation.world import DAY, H, World, furnish
+from tests.service.world import Model
 
 ROOT = Path(__file__).resolve().parents[1]
 number = {s[0]: i for i, s in enumerate(ALL)}
@@ -752,6 +753,20 @@ class Judged(unittest.TestCase):
         look(4, 'h3')
         say(4, None, [{'finding': new, 'repaired': True}])
         self.assertEqual(db.value("SELECT passed FROM verdict WHERE head = 'h3'"), 1)
+
+    def test_an_inspector_starts_with_and_without_earlier_findings(self):
+        """From the brief to an answer that the engine takes, with the invented model of the whole service: here a mistake shows in a second."""
+        db, engine, look, _ = self.rounds([])
+        answers = Model({'folder': '.'})
+        for n, about, head, known in ((2, 'simulator', 'h2', 1), (3, 'code', 'h2', 0)):
+            db.write('UPDATE work SET head = ?', head)
+            look(n, head, about=about, agent=db.value('SELECT a.id FROM agent a JOIN allowed l ON l.agent = a.id WHERE a.role = ? AND l.project = (SELECT project FROM work)', about))
+            c = {'task': 'check', 'about': about, 'project': 'pocket', 'work': 1, 'head': head, 'tip': 't', 'reason': '', 'fence': f's{n}', 'overruled': [], 'findings': engine.findings({'id': 1})}
+            brief = briefs.facts(db, c, SimpleNamespace(repo='pocket', about='', test=''), lambda n: None, lambda s: '', None)
+            self.assertEqual((len(brief['to_check']), len(brief['earlier_findings'])), (known, 1 - known))
+            _, answer = answers.answer(c, brief)
+            engine.report(n * 10 + 5, {'kind': 'done', 'fence': f's{n}', 'result': briefs.form(c, answer)})
+            self.assertEqual(db.value('SELECT passed FROM verdict WHERE name = ? AND head = ?', about, head), 1)
 
     def test_what_does_not_count_is_not_asked_again(self):
         for word, asked in (('right', 1), ('unclear', 1), ('more than asked', 0), ('wrong', 0)):

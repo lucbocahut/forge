@@ -8,7 +8,7 @@ import unittest
 
 from forge.agents import forms
 from forge.engine import Engine, Store
-from forge.engine.findings import open_
+from forge.engine.findings import before, open_
 from forge.github.source import Source
 from tests.box.pretend import Pretend
 from tests.box.world import World, git
@@ -59,7 +59,7 @@ class Together(unittest.TestCase):
         elif c['about'] == 'code':
             found = [FOUND] if 'code' in self.refuse else []
             self.refuse.discard('code')
-            result = {'passed': not found, 'findings': found, 'earlier': [], 'advice': [], 'looked_at': ['new.txt']}
+            result = {'passed': not found, 'findings': found, 'earlier': [{'finding': f['finding'], 'repaired': True} for f in before(self.db, self.db.value('SELECT id FROM session WHERE fence = ?', c['fence']))], 'advice': [], 'looked_at': ['new.txt']}
         if c['task'] == 'build' or c['about'] == 'code':       # the same form the agents are held to
             forms.check('builder' if c['task'] == 'build' else 'inspector', json.dumps({'outcome': 'done', 'summary': 'x', 'missing': [], 'why': None, 'result': result}))
         if answer := self.answers.get(c['about'] or c['task'], self.answers.get(c['task'])):

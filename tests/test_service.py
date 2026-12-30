@@ -139,7 +139,8 @@ class OnAMac(Case):
         self.until(self.merged)
         self.assertEqual([s for s in self.sessions() if s[0] == 'build'], [('build', '', 'done')] * 3)
         self.assertEqual([[b['found'] for b in told['facts']['sent_back']] for told in self.told('build')],
-                         [[], ['The app ends when it starts, 1.'], ['The app ends when it starts, 1.', 'The app ends when it starts, 2.']])
+                         [[], ['The app ends when it starts, 1.'], ['The app ends when it starts, 2.']])
+        self.assertEqual([[(b['found'], b['repaired']) for b in told['facts']['earlier_findings']] for told in self.told('build')], [[], [], [('The app ends when it starts, 1.', 'not known')]])
         self.assertEqual(self.db.value("SELECT count(*) FROM effect WHERE kind = 'again'"), 1)
         self.assertEqual({runner for _, runner in asked}, {17})
 
