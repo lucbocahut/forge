@@ -1,14 +1,17 @@
 """Power, from the numbers on the Mac to what the engine does with them."""
 from contextlib import redirect_stdout
 from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import http.client
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from forge.engine import Store
 from forge.engine.engine import DAY
@@ -21,6 +24,7 @@ from forge.service.service import Power
 from forge.service.settings import Refused, furnish, read
 from forge.web.picture import take
 from simulation.world import H, World
+from tests.test_phone import load
 
 SAID = {'battery': .5, 'charger_w': 15, 'used_w': 40.5, 'speed': 1.0, 'theirs': 0}
 KEY = 'k' * 64
@@ -40,6 +44,9 @@ class Reading(unittest.TestCase):
         rows = '  501 /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild\n  502 /usr/bin/xcodebuild\n  501 launchd_sim\n  501 /bin/zsh\n  501 my xcodebuild notes\n\n'
         self.assertEqual(reader.theirs(rows, 502), 2)
 
+    def test_free_memory(self):
+        self.assertEqual([reader.free(x) for x in ('68719476736\n50\n', '17179869184\n7\n', '68719476736\n', '', 'x\n50\n')], [32, 1.1, None, None, None])
+
     def test_the_best_time_is_normal(self):
         with tempfile.TemporaryDirectory() as folder:
             file = Path(folder) / 'fastest'
@@ -47,6 +54,45 @@ class Reading(unittest.TestCase):
             file.write_text('broken')
             self.assertEqual(reader.speed(.02, file), 1)
         self.assertGreater(reader.calculate(), 0)
+
+
+class Waiting(unittest.TestCase):
+    """The step "Wait for others" of a project's Mac build."""
+
+    def wait(self, *others, short=False, alone=''):
+        """-> how often it looked again while these others were there, one list for each look, and what it said."""
+        step, looks = load('others', Path(__file__).parents[1] / 'forge/mac/driver'), list(others)
+        with tempfile.TemporaryDirectory() as folder, redirect_stdout(StringIO()) as said:
+            note, clock = Path(folder) / 'forge-alone', [0]
+            note.write_text(alone + '\n')
+            sleep = lambda seconds: (clock.__setitem__(0, clock[0] + seconds), looks.pop(0) if len(looks) > 1 else None)
+            with patch.object(step, 'programs', lambda: looks[0]), patch.object(step, 'short', lambda _: short), patch.object(step, 'time', SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep)), \
+                    patch.dict('os.environ', {'RUNNER_WORKSPACE': folder, 'FORGE_HEAD': 'c1'}):
+                step.main()
+            return clock[0], said.getvalue(), note.exists()
+
+    def test_only_when_something_is_short_or_the_commit_must_be_alone(self):
+        me, other = [(os.getuid(), 'launchd_sim')], [(os.getuid() + 1, 'launchd_sim')]
+        self.assertEqual(self.wait(me, short=True)[0], 0)
+        self.assertEqual(self.wait(other)[:2], (0, 'Waited 0 minutes for others. Somebody else builds an app too, and there is room for both.\n'))
+        self.assertEqual(self.wait(other, other, me, short=True)[0], 30)
+        self.assertEqual(self.wait(other, other, me, alone='c1')[::2], (30, False))         # it failed beside them; that is over now
+        self.assertEqual(self.wait(other, alone='c2')[::2], (0, True))                      # another commit did
+        waited, said, kept = self.wait(other, short=True, alone='c1')
+        self.assertTrue(15 * 60 < waited <= 16 * 60)
+        self.assertIn('goes on beside', said)
+        self.assertTrue(kept)
+
+    def test_what_is_short(self):
+        with tempfile.TemporaryDirectory() as folder:
+            step, says = load('others', Path(__file__).parents[1] / 'forge/mac/driver'), {}
+            with patch.object(step.reader, 'run', lambda *command: says[command[0]]):
+                for percent, battery, short in ((50, 90, False), (37, 90, True), (50, 30, True), ('', 90, True)):
+                    says.update(sysctl=f'68719476736\n{percent}\n', pmset=f' -InternalBattery-0\t{battery}%; charging')
+                    self.assertEqual(step.short(folder), short, (percent, battery))
+                says.update(sysctl='68719476736\n50\n')
+                (Path(folder) / 'forge-fastest').write_text('0.0000001')
+                self.assertTrue(step.short(folder))                 # the processors are held back
 
 
 class TheDoor(unittest.TestCase):
@@ -68,9 +114,11 @@ class TheDoor(unittest.TestCase):
     def test_only_these_numbers_come_in(self):
         good = [SAID, {**SAID, 'battery': None, 'charger_w': None, 'used_w': None, 'speed': None}, {**SAID, 'charger_w': 0, 'battery': 1}]
         self.assertEqual([self.post(x) for x in good], [204] * 3)
-        self.assertEqual(self.got, good)
+        self.assertEqual(self.got, [{'free_gb': None, **x} for x in good])       # an older reader does not say it
+        self.assertEqual(self.post({**SAID, 'free_gb': 31.5}), 204)
+        self.assertEqual(self.got.pop()['free_gb'], 31.5)
         for bad in ({**SAID, 'more': 1}, {k: v for k, v in SAID.items() if k != 'speed'}, *({**SAID, k: v} for k, v in (
-                ('battery', 1.1), ('battery', '0.5'), ('battery', True), ('battery', [1]), ('charger_w', -1), ('used_w', 5000), ('speed', 11), ('theirs', None), ('theirs', 1.5))),
+                ('battery', 1.1), ('battery', '0.5'), ('battery', True), ('battery', [1]), ('charger_w', -1), ('used_w', 5000), ('speed', 11), ('theirs', None), ('theirs', 1.5), ('free_gb', -1), ('free_gb', '32'))),
                 [1], '', '{', '[' * 900, '{"battery": NaN, "charger_w": 1, "used_w": 1, "speed": 1, "theirs": 0}', '{"battery": 1e999, "charger_w": 1, "used_w": 1, "speed": 1, "theirs": 0}', {**SAID, 'x': 'y' * 2000}):
             self.assertEqual(self.post(bad), 400, bad)
         self.assertEqual(len(self.got), 3)
@@ -85,7 +133,29 @@ class TheDoor(unittest.TestCase):
             before, reader.run = reader.run, lambda *command: "Now drawing from 'AC Power'\n -InternalBattery-0\t42%; charging" if command[-1] == 'batt' else ''
             self.addCleanup(setattr, reader, 'run', before)
             reader.main(folder, 'root', self.server.server_address[1])
-        self.assertEqual(self.got, [{'battery': .42, 'charger_w': None, 'used_w': None, 'speed': 1, 'theirs': 0}])
+        self.assertEqual(self.got, [{'battery': .42, 'charger_w': None, 'used_w': None, 'speed': 1, 'theirs': 0, 'free_gb': None}])
+
+    def test_an_older_forge_gets_the_numbers_that_it_knows(self):
+        got = []
+
+        class Older(BaseHTTPRequestHandler):
+            def do_POST(self):
+                said = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                got.append(sorted(said))
+                self.send_response(204 if set(said) == set(SAID) else 400)
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+        older = HTTPServer(('127.0.0.1', 0), Older)
+        threading.Thread(target=older.serve_forever, kwargs={'poll_interval': .05}, daemon=True).start()
+        self.addCleanup(older.server_close), self.addCleanup(older.shutdown)
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / 'key').write_text(KEY)
+            before, reader.run = reader.run, lambda *command: '68719476736\n50\n' if command == reader.MEMORY else "Now drawing from 'AC Power'\n -InternalBattery-0\t42%; charging"
+            self.addCleanup(setattr, reader, 'run', before)
+            reader.main(folder, 'root', older.server_address[1])
+        self.assertEqual(got, [sorted([*SAID, 'free_gb']), sorted(SAID)])
 
 
 class Shop(unittest.TestCase):
@@ -219,12 +289,12 @@ class Service(unittest.TestCase):
             part = Power(SimpleNamespace(path=str(root / 'engine.sqlite'), settings=settings, over=threading.Event(), decider=SimpleNamespace(poke=lambda: None)), 'power')
             part.open()
             try:
-                part.take(door.check(SAID))
+                part.take(door.check({**SAID, 'free_gb': 31}))
                 part.turn()
             finally:
                 part.close()
             kept = {r['name']: json.loads(r['power']) for r in db.all('SELECT name, power FROM machine')}
-            self.assertEqual((kept['mac']['battery'], kept['mac']['level'], kept['server']), (.5, 'enough', {'on': 'mac'}))
+            self.assertEqual((kept['mac']['battery'], kept['mac']['free_gb'], kept['mac']['level'], kept['server']), (.5, 31, 'enough', {'on': 'mac'}))
             furnish(db, settings, 32768, 8)
             self.assertEqual(db.value('SELECT count(*) FROM machine WHERE power IS NOT NULL'), 2)
             db.set('mode', 'running')

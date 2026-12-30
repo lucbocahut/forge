@@ -18,6 +18,7 @@ import time
 from forge.engine import Engine, Store
 from forge.engine.store import Newer, back
 from forge.github.store import Store as Remembered
+from forge.mac import built, minutes
 from forge.machines import power
 from forge.web.door import MINUTES, Door
 
@@ -189,6 +190,19 @@ class Command:
             print(f'  {name} has trouble: {why}')
         return not alive
 
+    def mac(self, args):
+        """Where the Mac's minutes of one day went."""
+        try:
+            name, begin, end = minutes.day_of(args.day)
+        except ValueError:
+            raise SystemExit('Write the day like 2026-12-31.') from None
+        path = self.settings.root / built.FILE
+        if not path.exists():
+            raise SystemExit('Nothing about a Mac is written down here yet.')
+        db, _ = self.engine()
+        with closing(built.opened(path)) as rows:
+            print('\n'.join(minutes.words(name, minutes.count(rows, db.db, begin, end), args.builds)))
+
     def say(self, fact):
         _, engine = self.engine()
         return engine.report(time.time(), fact)
@@ -265,6 +279,8 @@ def main():
         do.add_parser(name, help=words)
     for name, words in dict(on='let Forge work on a project', off='stop work on a project').items():
         do.add_parser(name, help=words).add_argument('project')
+    m = do.add_parser('mac', help="where the Mac's minutes of a day went")
+    m.add_argument('day', nargs='?', help='such as 2026-12-31, in UTC; today when left out'), m.add_argument('--builds', action='store_true', help='each build too')
     do.add_parser('forget', help='sign out a device').add_argument('device', help='its number, or all')
     do.add_parser('login', help='save a sign-in, read from standard input').add_argument('program', choices=sorted(KINDS))
     b = do.add_parser('backup', help='copy what cannot be made again')

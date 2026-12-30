@@ -38,6 +38,7 @@ The Mac check (`forge/mac`) is connected: with `mac` set, each commit of that pr
 | `forge on NAME`, `forge off NAME` | One project |
 | `forge device` | A link that signs in one phone or computer, once, within ten minutes |
 | `forge devices`, `forge forget ID` | Which ones there are; sign one out |
+| `forge mac [DAY] [--builds]` | Where the Mac's minutes of a day went, see [the Mac](mac.md#where-its-minutes-go) |
 | `forge backup`, `forge restore FOLDER` | Copy; go back to a copy. There is one every night, and the last 14 stay |
 | `sudo forge update [version]` | Ends the program, makes a copy, starts the new version. If that does not run within 90 seconds, the old one comes back, with what was written meanwhile. Agents at work go on |
 

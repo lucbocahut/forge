@@ -74,6 +74,12 @@
     "text": "The description did not say that a recipe can be without a picture."
    }
   ],
+  "judged": [
+   {
+    "finding": 61,
+    "word": "right"
+   }
+  ],
   "leave_out": [],
   "overrule": [],
   "nothing": [

@@ -9,11 +9,12 @@ from .phones import Answers
 
 PORT = 8793
 MOST = 1024                      # bytes
-RANGES = {'battery': (0, 1), 'charger_w': (0, 1000), 'used_w': (0, 1000), 'speed': (0, 10), 'theirs': (0, 10000)}
+RANGES = {'battery': (0, 1), 'charger_w': (0, 1000), 'used_w': (0, 1000), 'speed': (0, 10), 'theirs': (0, 10000), 'free_gb': (0, 10000)}
 
 
 def check(said):
-    """-> the same numbers, or ValueError. Nothing else may be in it."""
+    """-> the same numbers, or ValueError. Nothing else may be in it. An older reader does not say how much memory is free."""
+    said = {'free_gb': None, **said}
     if set(said) != set(RANGES):
         raise ValueError('other fields')
     for name, (least, most) in RANGES.items():
@@ -24,7 +25,7 @@ def check(said):
             raise ValueError(name)
     if type(said['theirs']) is not int:
         raise ValueError('theirs')
-    return dict(said)
+    return said
 
 
 class FromReader(Answers):

@@ -24,7 +24,7 @@ def maybe(*kinds):
 # What comes back from each kind of agent, as `result`: the runner and the engine read that name. The commits themselves travel beside the answer, and the runner checks them.
 RESULTS = {
     'builder': form(title=TEXT, changes=many(TEXT), how_tested=TEXT),
-    'inspector': form(passed=YES, findings=many(form(where=TEXT, problem=TEXT, happens_when=TEXT, breaks={'type': 'string', 'enum': ['issue', 'standard', 'use']})), advice=many(form(where=TEXT, text=TEXT)), looked_at=many(TEXT)),
+    'inspector': form(passed=YES, findings=many(form(where=TEXT, problem=TEXT, happens_when=TEXT, breaks={'type': 'string', 'enum': ['issue', 'standard', 'use']})), earlier=many(form(finding=WHOLE, repaired=YES)), advice=many(form(where=TEXT, text=TEXT)), looked_at=many(TEXT)),
     'deployer': form(commit=TEXT, where=TEXT, how_checked=TEXT),
     'watch': form(found=many(form(key=TEXT, title=TEXT, urgent=YES, break_in=YES))),
     # As `done_manage` in forge/engine/reports.py reads it. `after` is a place in `works`, counted from 0, or work that is already there.
@@ -32,7 +32,7 @@ RESULTS = {
         works=many(form(title=TEXT, why=TEXT, issues=many(WHOLE), checks=many(TEXT), needs=many(TEXT), wish=maybe(TEXT), urgent=YES,
                         after=maybe(WHOLE, form(work=WHOLE)), final=YES, permit=maybe(WHOLE))),
         ask=many(form(number=WHOLE, text=TEXT, why=TEXT, options=many(form(text=TEXT, then=TEXT, allows=YES)), advice=WHOLE, final=YES)),
-        drop=many(WHOLE), go_on=many(form(work=WHOLE, why=TEXT, wish=maybe(TEXT), needs=many(TEXT), lacks=maybe(TEXT))), because=many(form(work=WHOLE, text=TEXT)), leave_out=many(form(work=WHOLE, check=TEXT, why=TEXT)), overrule=many(form(work=WHOLE, check=TEXT, why=TEXT)), nothing=many(WHOLE)),
+        drop=many(WHOLE), go_on=many(form(work=WHOLE, why=TEXT, wish=maybe(TEXT), needs=many(TEXT), lacks=maybe(TEXT))), because=many(form(work=WHOLE, text=TEXT)), judged=many(form(finding=WHOLE, word={'type': 'string', 'enum': ['right', 'more than asked', 'wrong', 'unclear']})), leave_out=many(form(work=WHOLE, check=TEXT, why=TEXT)), overrule=many(form(work=WHOLE, check=TEXT, why=TEXT)), nothing=many(WHOLE)),
 }
 
 

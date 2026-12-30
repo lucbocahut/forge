@@ -43,10 +43,11 @@ class Phone:
 
 class Phones:
     """`wanted(paper)` -> (repo, commit, number of the build) when a check waits for exactly this build, or None. `proofs.read(text)` -> the paper.
-    `saw(fence, repo, commit, build, action)`: this session was shown the app. Never what was on the screen or typed."""
+    `saw(fence, repo, commit, build, action)`: this session was shown the app. Never what was on the screen or typed.
+    `note(repo, build, what)`: a phone is `ready`, `taken` by its inspector, or over (`left_at`)."""
 
-    def __init__(self, folder, proofs, wanted, clock=time.monotonic, saw=lambda *_: None):
-        self.saw, self.folder, self.proofs, self.wanted, self.clock = saw, Path(folder), proofs, wanted, clock
+    def __init__(self, folder, proofs, wanted, clock=time.monotonic, saw=lambda *_: None, note=lambda *_: None):
+        self.note, self.saw, self.folder, self.proofs, self.wanted, self.clock = note, saw, Path(folder), proofs, wanted, clock
         self.all, self.change, self.doors = [], threading.Condition(threading.RLock()), {}
         self.clear()
 
@@ -86,6 +87,8 @@ class Phones:
             if phone.asking:
                 self.close(phone, 'Two programs used its key.')
                 return 'over', None
+            if not phone.there:
+                self.note(phone.repo, phone.run, 'ready')
             phone.heard, phone.there, phone.asking = self.clock(), True, True
             self.change.notify_all()
             try:
@@ -139,17 +142,16 @@ class Phones:
         with self.change:
             return any((p.repo, p.head) == (repo, head) and not p.over for p in self.all)
 
-    def take(self, fence, repo, head, why=None):
-        """This session gets the phone with this commit, and a door to it -> the folder with the door. Without a phone the door only says `why`."""
+    def take(self, fence, repo, head):
+        """This session gets the phone with this commit, and a door to it -> the folder with the door, or None."""
         with self.change:
             phone = self.there(repo, head)
-            if not phone and why is None:
+            if not phone:
                 return None
-            if phone:
-                phone.fence, phone.end = fence, self.clock() + TIME
+            phone.fence, phone.end = fence, self.clock() + TIME
+            self.note(repo, phone.run, 'taken')
             if fence not in self.doors:
-                self.doors[fence] = Door(self, fence, self.folder / hashlib.sha256(fence.encode()).hexdigest()[:16], why)
-            self.doors[fence].why = None if phone else why
+                self.doors[fence] = Door(self, fence, self.folder / hashlib.sha256(fence.encode()).hexdigest()[:16], None)
             return self.doors[fence].folder
 
     def act(self, fence, asked):
@@ -158,7 +160,7 @@ class Phones:
         with self.change:
             phone = next((p for p in reversed(self.all) if p.fence == fence), None)
             if not phone:
-                raise Over(self.doors[fence].why if fence in self.doors and self.doors[fence].why else 'There is no phone for you.')
+                raise Over('There is no phone for you.')
             if phone.over:
                 raise Over(phone.over)
             if phone.todo:
@@ -198,6 +200,7 @@ class Phones:
         with self.change:
             if not phone.over:
                 phone.over = why
+                self.note(phone.repo, phone.run, 'left_at')
                 LOG.info('%s: the simulator with %s ended: %s', phone.repo, phone.head[:9], why)
                 self.change.notify_all()
 

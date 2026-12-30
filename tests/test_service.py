@@ -1,4 +1,5 @@
 """The whole of Forge as one program: from an issue to a merged pull request."""
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -17,7 +18,8 @@ from unittest.mock import patch
 from forge.box.boundary import Boundary
 from forge.box.docker import Docker
 from forge.engine import Engine, Store
-from forge.mac.check import WORKFLOW
+from forge.mac.built import opened as opened_rows
+from forge.mac.check import LOOK as LOOKS, WORKFLOW
 from forge.mac.files import number
 from forge.service.service import Hands
 from forge.service.workshop import Shop
@@ -137,7 +139,8 @@ class OnAMac(Case):
         self.until(self.merged)
         self.assertEqual([s for s in self.sessions() if s[0] == 'build'], [('build', '', 'done')] * 3)
         self.assertEqual([[b['found'] for b in told['facts']['sent_back']] for told in self.told('build')],
-                         [[], ['The app ends when it starts, 1.'], ['The app ends when it starts, 1.', 'The app ends when it starts, 2.']])
+                         [[], ['The app ends when it starts, 1.'], ['The app ends when it starts, 2.']])
+        self.assertEqual([[(b['found'], b['repaired']) for b in told['facts']['earlier_findings']] for told in self.told('build')], [[], [], [('The app ends when it starts, 1.', 'not known')]])
         self.assertEqual(self.db.value("SELECT count(*) FROM effect WHERE kind = 'again'"), 1)
         self.assertEqual({runner for _, runner in asked}, {17})
 
@@ -207,6 +210,52 @@ class OnAPhone(Case):
         self.assertTrue(any('You have an iPhone' in t['instructions'] for t in self.told('check')))
         self.until(lambda: drivers[0].ended in (410, 403))
         self.until(lambda: not list((self.root / 'forge/data/phones').iterdir()) and not list((self.root / 'forge/data/screens').iterdir()))
+
+    def test_one_request_for_a_phone_lasts_through_a_restart(self):
+        """The real check and the real request, against a GitHub that lists the new build late. Forge starts again in between: the inspector waits on, and nobody asks twice."""
+        orders, driver = [], []
+
+        def show(n, head):
+            at, over = self.hub.time(), n == 1                 # the first one ended before anybody could look
+            self.hub.jobs[n, 1] = [dict(id=n, name='mac', run_id=n, run_attempt=1, head_sha=head, status='completed' if over else 'in_progress', conclusion='success' if over else None, runner_id=17, labels=['forge-mac'],
+                                        created_at=at, started_at=at, steps=[dict(name='Build and test', conclusion='success'), dict(name=LOOKS, status='completed' if over else 'in_progress', conclusion='success' if over else None)])]
+            self.hub.builds.append(dict(id=n, run_number=n, run_attempt=1, head_sha=head, path=WORKFLOW, event='pull_request', status='completed' if over else 'in_progress', conclusion='success' if over else None,
+                                        run_started_at=at, html_url='https://example.com', repository=dict(full_name=REPO), head_repository=dict(full_name=REPO)))
+
+        def opened(head):
+            orders.append(head)
+            if len(orders) == 1:
+                show(1, head)
+
+        def papers():
+            bridge = self.forge.bridge
+            bridge.phones.proofs, bridge.phones.wanted = Papers(), lambda p: (REPO, p['head'], (p['run'], 1)) if bridge.waits(REPO, p['head']) else None
+        self.hub.opened = opened
+        self.enterContext(patch('forge.mac.built.OPEN', 1)), self.enterContext(patch('forge.mac.built.IDLE', 1))
+        self.start(), papers()
+        self.hub.issue('Owner', 'Say done, simulator', '', ['ready'])
+        self.until(lambda: len(orders) == 2, 300)
+        asked = lambda: self.forge.bridge.asked_for(REPO, orders[0])
+        first = self.until(lambda: (r := asked()) and r['tries'] and r['first'])
+        self.forge.stop(), self.start_again(), papers()
+        time.sleep(3)
+        self.assertEqual((asked()['first'], len(orders)), (first, 2))
+        show(2, orders[1])
+        port = self.forge.door.server_address[1]
+        driver.append(Driver(port, post(port, '/hello', {'paper': f'build {orders[1]} 2'})[1]['key']))
+        self.until(self.merged, 300)
+        self.assertEqual((len(orders), driver[0].did), (2, [{'act': 'tap', 'x': 3, 'y': 4}]))
+        self.assertEqual([s for s in self.sessions() if s[1] == 'simulator'], [('check', 'simulator', 'done')])
+        self.assertFalse(list(self.forge.bridge.requests.iterdir()))
+        self.hub.builds[1] |= dict(status='completed', conclusion='success')
+        self.hub.jobs[2, 1][0] |= dict(status='completed', conclusion='success', completed_at=self.hub.time())
+        for s in self.hub.jobs[2, 1][0]['steps']:
+            s |= dict(conclusion='success', started_at=self.hub.jobs[2, 1][0]['started_at'], completed_at=self.hub.time())
+        with closing(opened_rows(self.root / 'forge/data/mac.sqlite')) as rows:          # the end came after the answer, and is written down all the same
+            self.until(lambda: rows.execute('SELECT final FROM build WHERE run = 2').fetchone()[0], 30)
+            self.assertEqual([tuple(r) for r in rows.execute('SELECT number, attempt, name, head, result FROM build ORDER BY number')], [(n, 1, 'mac', orders[0], 'success') for n in (1, 2)])
+            held = rows.execute('SELECT number, ready <= taken AND taken <= left_at FROM phone').fetchall()
+            self.assertEqual([tuple(r) for r in held], [(2, 1)])
 
     def test_a_pass_without_a_screen_does_not_count(self):
         """An inspector says that the app is fine and never used the phone. That is trouble of the equipment: no builder is sent, and the next one looks."""

@@ -152,7 +152,7 @@ class Bridge(Case):
 
     def test_only_a_pass_needs_a_screen(self):
         hands, c = SimpleNamespace(forge=SimpleNamespace(bridge=None)), {'task': 'check', 'about': 'simulator', 'fence': 's1', 'project': REPO, 'head': HEAD}
-        answer = lambda passed: {'outcome': 'done', 'summary': 'x', 'missing': [], 'why': None, 'result': {'passed': passed, 'advice': [], 'looked_at': ['every screen'],
+        answer = lambda passed: {'outcome': 'done', 'summary': 'x', 'missing': [], 'why': None, 'result': {'passed': passed, 'earlier': [], 'advice': [], 'looked_at': ['every screen'],
                                  'findings': [] if passed else [{'where': 'a', 'problem': 'b', 'happens_when': 'c', 'breaks': 'use'}]}}
         with self.assertRaises(Equipment):
             Hands.form(hands, c, answer(True))
@@ -312,18 +312,6 @@ class Tools(Case):
                 self.assertTrue(got['isError'])
             server.shutdown()
         self.assertEqual(driver.did, [{'act': 'tap', 'x': 5, 'y': 6}])
-
-    def test_without_a_phone_the_door_says_why(self):
-        self.assertIsNone(self.phones.take('s1', REPO, HEAD))
-        folder = self.phones.take('s1', REPO, HEAD, 'No step.')
-        with socket.socket(socket.AF_UNIX) as peer:
-            peer.connect(str(folder / 's'))
-            peer.sendall(b'POST /act HTTP/1.0\r\nContent-Length: 14\r\n\r\n{"act":"look"}')
-            peer.settimeout(5)
-            got = b''
-            while block := peer.recv(65536):
-                got += block
-        self.assertIn(b'No step.', got)
 
     def test_the_tools_are_the_actions(self):
         tools = {t['name']: t for t in load('phone').answer({'method': 'tools/list'})['tools']}

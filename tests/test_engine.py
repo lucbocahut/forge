@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from forge.engine import RULES, Engine, Store
+from forge.engine import RULES, Engine, Store, findings
 from forge.engine.needed import unneeded
 from forge.engine.reports import awaits_simulator, reasons
 from forge.github.project import Project
@@ -18,6 +18,7 @@ from forge.web.picture import Picture
 from simulation import run
 from simulation.scenarios import ALL, chaos, play
 from simulation.world import DAY, H, World, furnish
+from tests.service.world import Model
 
 ROOT = Path(__file__).resolve().parents[1]
 number = {s[0]: i for i, s in enumerate(ALL)}
@@ -25,7 +26,7 @@ number = {s[0]: i for i, s in enumerate(ALL)}
 
 class Shape(unittest.TestCase):
     def test_engine_touches_nothing_outside(self):
-        allowed = {'json', 'sqlite3', 'contextlib', 'pathlib', 'reports', 'engine', 'store', 'forge.machines', 'fnmatch'}
+        allowed = {'json', 'sqlite3', 'contextlib', 'pathlib', 'reports', 'engine', 'store', 'forge.machines', 'fnmatch', 'findings', 're'}
         for path in (ROOT / 'forge/engine').glob('*.py'):
             for node in ast.walk(ast.parse(path.read_text())):
                 names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module] if isinstance(node, ast.ImportFrom) else []
@@ -239,7 +240,9 @@ class Stuck(unittest.TestCase):
         self.assertEqual((more['commit'], more['may_be_dropped'], more['owner_is_next']), (more['tries'][-1]['commit'], True, False))
         project = SimpleNamespace(repo='atlas', about='', test='')
         told = briefs.facts(w.db, {'task': 'manage', 'project': 'atlas', 'events': [event]}, project, lambda n: {'number': n, 'title': 't', 'author': 'a', 'trusted': True, 'open': True, 'body': '', 'comments': []}, None, None)['facts']
-        self.assertEqual(([i['number'] for i in told['issues']], told['events'][0]['more']), ([1], more))
+        got = told['events'][0]['more']
+        self.assertEqual(([i['number'] for i in told['issues']], {**got, 'findings': more['findings']}), ([1], {**more, 'earlier_findings': got['earlier_findings']}))
+        self.assertEqual((got['findings'], [f['commit'] for f in got['earlier_findings']]), (more['findings'][-1:], [f['commit'] for f in more['findings'][:-1]]))
         self.assertEqual([(m['tries'][0]['ended'], m['missing'][0]['name']) for _, m in events if m['cause'] == 'lacks something'], [('It could not go on: The commit in the assignment is not here. Missing: the older commit', 'the older commit')])
         self.assertEqual(list(reasons(w.db, 1).values()) + list(reasons(w.db, 2).values()), ['It could not go on: The commit in the assignment is not here. Missing: the older commit'])
         works = {r['id'] for r in w.db.all('SELECT id FROM work')}
@@ -372,8 +375,8 @@ class Workshop(unittest.TestCase):
         finally:
             self.assertEqual(self.db.db.total_changes, before)
 
-    def power(self, battery, at, charger_w=0):
-        Engine(self.db).report(at, {'kind': 'power', 'machines': ['mac', 'linux'], 'battery': battery, 'charger_w': charger_w, 'used_w': 40, 'speed': 1, 'theirs': False})
+    def power(self, battery, at, charger_w=0, **more):
+        Engine(self.db).report(at, {'kind': 'power', 'machines': ['mac', 'linux'], 'battery': battery, 'charger_w': charger_w, 'used_w': 40, 'speed': 1, 'theirs': False, **more})
 
     def test_a_check_goes_first_until_the_mac_has_answered(self):
         self.assertIsNone(self.may())
@@ -392,6 +395,12 @@ class Workshop(unittest.TestCase):
         self.db.set('time', 1000)
         self.db.write('''INSERT INTO public VALUES (1, 'h1', 'failed', '["lint"]', 0)''')
         self.assertIsNone(self.may())                          # sent back: its own builder needs the Mac now
+
+    def test_somebody_elses_build(self):
+        for at, free_gb, new in ((2000, 32, True), (2120, 20, False), (2240, None, False)):
+            self.power(.9, at, 96, theirs=1, free_gb=free_gb)
+            self.assertEqual((self.may('new') is None, self.may('open')), (new, None), free_gb)
+        self.assertEqual(self.may('new'), 'Somebody else builds an app on the Mac.')
 
     def test_the_battery(self):
         for battery, new, open_ in ((.5, True, True), (.2, False, True), (.1, False, False)):
@@ -789,6 +798,175 @@ class Advice(unittest.TestCase):
         shown = lambda w: ' | '.join(Picture(w.db).past(w.db.row('SELECT * FROM work WHERE id = 1')))
         self.assertIn('Rune passed it. Only advice, nobody repairs it: Empty list: A picture would be nice.', shown(w))
         self.assertNotIn('advice', shown(plain))
+
+
+class Judged(unittest.TestCase):
+    def found(self, w):
+        return [json.loads(e['data']) for e in w.db.all("SELECT data FROM event WHERE kind = 'finding' ORDER BY id")]
+
+    def play(self, **answers):
+        """One job that is sent back once. `answers`: how the manager's answer is changed, by the number of its turn about a failure."""
+        w, manage, turns = World(3), World.do_manage, []
+        w.issue('atlas', 20, fail=0, first='code')
+        def answer(w, c):
+            out = manage(w, c)
+            if any(e['kind'] == 'failed' for e in c['events']):
+                turns.append(c)
+                out = {**out, **answers.get(f'turn_{len(turns)}', {})}
+            return out
+        with mock.patch.object(World, 'do_manage', answer):
+            w.run(DAY)
+        return w, turns
+
+    def test_each_finding_gets_one_word_and_what_is_certain(self):
+        w, turns = self.play()
+        f, = self.found(w)
+        self.assertEqual((f['check'], f['where'], f['word'], f['changed'] in (0, 1), len(turns), len(w.merged)), ('code', 'a.py:1', 'right', True, 1, 1))
+        w, _ = play(number['An inspector asks for what the issue does not ask for'])
+        self.assertEqual({f['word'] for f in self.found(w)}, {'more than asked'})
+
+    def test_an_answer_without_a_word_is_asked_for_again(self):
+        w, turns = self.play(turn_1={'judged': []})
+        self.assertEqual(([f['word'] for f in self.found(w)], len(turns), len(w.merged)), (['right'], 2, 1))
+        self.assertEqual(w.db.value("SELECT count(*) FROM session WHERE task = 'manage' AND ending = 'failed'"), 1)
+        self.assertEqual(w.db.value("SELECT count(*) FROM session WHERE task = 'build'"), 2)       # nobody built before the answer was whole
+
+    def test_only_a_named_file_can_have_changed(self):
+        db = Store()
+        furnish(db)
+        db.add('work', project=1, title='t', why='', checks=['test', 'code'], minutes_limit=1, made_at=0)
+        for n, where in enumerate(('src/Menu.swift:12', 'Menu.swift', 'OtherMenu.swift:3', 'The list, after "Add"')):
+            db.add('event', project=1, kind='finding', key=str(n), work=1, at=0, data={'head': 'h1', 'where': where})
+        findings.changed(db, 1, 'h1', ['src/Menu.swift'])
+        findings.changed(db, 1, 'h2', [])
+        self.assertEqual([f.get('changed') for f in self.found(SimpleNamespace(db=db))], [1, 1, 0, None])
+
+    def test_a_builder_that_gives_up_at_once_is_heard_before_the_next_one_starts(self):
+        """The rule `each` covers it: not after two such turns, but after the first."""
+        w, build, manage, order = World(3), World.do_build, World.do_manage, []
+        w.issue('atlas', 20, fail=0)
+        def quick(w, c):
+            order.append('build')
+            return {'failed': f'it changed nothing. The builder says: reason {order.count("build")}'} if order.count('build') < 3 else build(w, c)
+        def hears(w, c):
+            order.extend(json.loads(e['data'])['tries'][-1]['ended'][-8:] for e in c['events'] if e['kind'] == 'failed')
+            return manage(w, c)
+        with mock.patch.object(World, 'do_build', quick), mock.patch.object(World, 'do_manage', hears):
+            w.run(DAY)
+        self.assertEqual((order, len(w.merged)), (['build', 'reason 1', 'build', 'reason 2', 'build'], 1))
+
+    def test_few_cases_say_nothing(self):
+        w, _ = self.play()
+        rune = w.db.row("SELECT a.* FROM agent a JOIN session s ON s.agent = a.id WHERE s.about = 'code' ORDER BY s.id")
+        r = findings.rates(w.db)[rune['id']]
+        self.assertEqual((r['back'], r['words']['right']), (1, 1))
+        shown = lambda: [x['text'] for x in Picture(w.db).record(rune)]
+        with mock.patch('forge.web.picture.rates', lambda db: {rune['id']: r}):
+            self.assertEqual(shown()[1], '1 so far, too few to judge')
+            r.update(checks=20, back=8, overruled=4, minutes=6.2, words={'right': 10, 'more than asked': 5, 'wrong': 3, 'unclear': 1}, named=14, changed=9, built=1)
+            self.assertEqual((shown()[0][:3], shown()[1]), ('20,', '19 so far, too few to judge'))
+            r['words']['unclear'], r['checks'] = 2, 19
+            self.assertEqual(shown(), ['19 so far, too few to judge', 'Of 20: 10 right, 5 more than asked, 3 wrong, 2 unclear. The next commit changed the named file for 9 of 14. The Mac built 1 that it said would not build'])
+
+    def rounds(self, second):
+        """Two rounds of the simulator's inspector, each with another finding. `second`: what it says of the first one in its second look, once for each try."""
+        db = Store()
+        furnish(db)
+        p = db.value("SELECT id FROM project WHERE name = 'pocket'")
+        db.add('work', project=p, title='Pay', why='Words.', checks=['test', 'code', 'mac', 'simulator'], minutes_limit=100, made_at=0, head='h1', built_on='m0')
+        engine, look = Engine(db), lambda n, head, **x: db.add('session', **{'agent': db.value("SELECT id FROM agent WHERE role = 'simulator'") or 1, 'about': 'simulator', 'fence': f's{n}', 'project': p, 'machine': 2, 'memory_mb': 64,
+            'started_at': n * 10, 'progress_at': n * 10, 'deadline': 9e9, 'reason': '', 'task': 'check', 'work': 1, 'head': head, 'tip': 't', **x})
+        found = lambda what: [{'where': f'Pay screen, {what}', 'problem': f'{what} is wrong.', 'happens_when': 'Always.', 'breaks': 'use'}]
+        say = lambda n, what, earlier: engine.report(n * 10 + 5, {'kind': 'done', 'fence': f's{n}', 'result': {'passed': not what, 'findings': found(what) if what else [], 'earlier': earlier, 'advice': [], 'looked_at': ['all']}})
+        look(1, 'h1')
+        say(1, 'plural', [])
+        db.write("UPDATE work SET head = 'h2'")
+        for n, earlier in enumerate(second, 2):
+            look(n, 'h2')
+            say(n, 'scrolling', [{'finding': db.value("SELECT min(id) FROM event WHERE kind = 'finding'"), 'repaired': r} for r in earlier])
+        return db, engine, look, say
+
+    def test_the_manager_and_the_builder_read_the_last_round_apart(self):
+        project, text = SimpleNamespace(repo='pocket', about='', test=''), lambda n: None
+        for repaired, word in ((True, 'yes'), (False, 'no')):
+            db, engine, *_ = self.rounds([[repaired]])
+            w = db.row('SELECT * FROM work')
+            state = engine.state({'work': 1, 'data': '{"cause": "finding"}'})
+            more = briefs.facts(db, {'task': 'manage', 'project': 'pocket', 'events': [{'kind': 'failed', 'number': None, 'work': 1, 'data': json.dumps(state)}]}, project, text, None, None)['facts']['events'][0]['more']
+            self.assertEqual(([f['finding'][:23] for f in more['findings']], [(f['commit'], f['finding'][:20], f['repaired']) for f in more['earlier_findings']]), (['Pay screen, scrolling: '], [('h1', 'Pay screen, plural: ', word)]))
+            build = briefs.facts(db, {'task': 'build', 'project': 'pocket', 'work': 1, 'head': 'h2', 'tip': 't', 'reason': '', 'findings': engine.findings(w)}, project, text, lambda s: '', None)
+            self.assertEqual(([f['commit'] for f in build['sent_back']], [(f['commit'], f['by'], f['repaired']) for f in build['earlier_findings']]), (['h2'], [('h1', 'simulator', word)]))
+            anew = briefs.facts(db, {'task': 'build', 'project': 'pocket', 'work': 1, 'head': None, 'tip': 't', 'reason': '', 'findings': engine.findings(w)}, project, text, lambda s: '', None)
+            self.assertEqual(([f['commit'] for f in anew['sent_back']], anew['earlier_findings']), (['h1', 'h2'], []))
+
+    def test_an_inspector_says_of_each_whether_it_is_repaired(self):
+        db, *_ = self.rounds([[], [True]])
+        self.assertEqual([r[0] for r in db.all('SELECT ending FROM session ORDER BY id')], ['done', 'failed', 'done'])
+        self.assertEqual([f.get('repaired') for f in self.found(SimpleNamespace(db=db))], [1, None])
+        db, engine, look, say = self.rounds([[True]])
+        old, new = [r[0] for r in db.all("SELECT id FROM event WHERE kind = 'finding' ORDER BY id")]
+        db.write("UPDATE work SET head = 'h3'")
+        look(3, 'h3')
+        brief = briefs.facts(db, {'task': 'check', 'about': 'simulator', 'project': 'pocket', 'work': 1, 'head': 'h3', 'tip': 't', 'reason': '', 'fence': 's3', 'overruled': [], 'findings': engine.findings({'id': 1})},
+                             SimpleNamespace(repo='pocket', about='', test=''), lambda n: None, lambda s: '', None)
+        self.assertEqual(([f['finding'] for f in brief['to_check']], [(f['commit'], f['repaired']) for f in brief['earlier_findings']]), ([new], [('h1', 'yes')]))       # each is asked once
+        say(3, None, [{'finding': new, 'repaired': False}])       # it cannot pass with one that is not repaired
+        self.assertEqual(db.value("SELECT ending FROM session WHERE fence = 's3'"), 'failed')
+        look(4, 'h3')
+        say(4, None, [{'finding': new, 'repaired': True}])
+        self.assertEqual(db.value("SELECT passed FROM verdict WHERE head = 'h3'"), 1)
+
+    def test_an_inspector_starts_with_and_without_earlier_findings(self):
+        """From the brief to an answer that the engine takes, with the invented model of the whole service: here a mistake shows in a second."""
+        db, engine, look, _ = self.rounds([])
+        answers = Model({'folder': '.'})
+        for n, about, head, known in ((2, 'simulator', 'h2', 1), (3, 'code', 'h2', 0)):
+            db.write('UPDATE work SET head = ?', head)
+            look(n, head, about=about, agent=db.value('SELECT a.id FROM agent a JOIN allowed l ON l.agent = a.id WHERE a.role = ? AND l.project = (SELECT project FROM work)', about))
+            c = {'task': 'check', 'about': about, 'project': 'pocket', 'work': 1, 'head': head, 'tip': 't', 'reason': '', 'fence': f's{n}', 'overruled': [], 'findings': engine.findings({'id': 1})}
+            brief = briefs.facts(db, c, SimpleNamespace(repo='pocket', about='', test=''), lambda n: None, lambda s: '', None)
+            self.assertEqual((len(brief['to_check']), len(brief['earlier_findings'])), (known, 1 - known))
+            _, answer = answers.answer(c, brief)
+            engine.report(n * 10 + 5, {'kind': 'done', 'fence': f's{n}', 'result': briefs.form(c, answer)})
+            self.assertEqual(db.value('SELECT passed FROM verdict WHERE name = ? AND head = ?', about, head), 1)
+
+    def test_what_does_not_count_is_not_asked_again(self):
+        for word, asked in (('right', 1), ('unclear', 1), ('more than asked', 0), ('wrong', 0)):
+            db, _, look, _ = self.rounds([])
+            db.write("UPDATE event SET data = json_set(data, '$.word', ?) WHERE kind = 'finding'", word)
+            self.assertEqual(len(findings.before(db, look(2, 'h2'))), asked)
+        db, _, look, _ = self.rounds([])
+        db.add('event', project=db.value('SELECT project FROM work'), kind='overruled', key='overruled:1:h1:simulator:1', work=1, at=9, data={})
+        self.assertEqual(findings.before(db, look(2, 'h2')), [])
+
+    def test_the_simulator_is_not_held_for_scripts(self):
+        """Decided from the files of the commit. It becomes a check with the first commit that changes the app."""
+        app, none = ['scripts/ship.sh', 'core/src/lib.rs'], ['scripts/ship.sh', 'tools/a.sh', 'README.md']
+        for always, commits, wanted in ((False, [none], [False]), (False, [app], [True]), (False, [none, none, app], [False, False, True]), (False, [app, none], [True, True]), (True, [none], [True])):
+            db = Store()
+            furnish(db)
+            p = db.value("SELECT id FROM project WHERE name = 'pocket'")
+            if always:
+                db.write("UPDATE project SET checks = json_insert(checks, '$[#]', 'simulator') WHERE id = ?", p)
+            db.write("INSERT INTO issue VALUES (?, 1, 1, 1, 1, 'Issue', 'a')", p)
+            boss = db.row('SELECT * FROM agent WHERE manages = ?', p)
+            db.add('session', agent=boss['id'], about='', fence='m', project=p, machine=boss['machine'], memory_mb=64, started_at=0, progress_at=0, deadline=9e9, reason='', task='manage', tip='t')
+            Engine(db).report(1, {'kind': 'done', 'fence': 'm', 'result': {'works': [{'title': 'x', 'why': 'y', 'issues': [1], 'checks': ['simulator']}]}})
+            got = []
+            for n, files in enumerate(commits):
+                db.add('effect', key=f'publish:{n}', project=p, work=1, kind='publish', made_at=0, data={'session': 'x', 'base': 'b', 'with': []})
+                Engine(db).report(n, {'kind': 'published', 'key': f'publish:{n}', 'ok': True, 'work': 1, 'head': f'h{n}', 'pull': 1, 'files': files})
+                got.append('simulator' in json.loads(db.value('SELECT checks FROM work')))
+            self.assertEqual((got, db.value("SELECT count(*) FROM history WHERE did LIKE 'Nobody looks at it in the simulator%'")), (wanted, int(not wanted[0])))
+
+    def test_what_the_mac_built_after_all(self):
+        w, _ = self.play()
+        e = w.db.row("SELECT e.id, e.work, s.* FROM event e JOIN session s ON s.id = json_extract(e.data, '$.session') WHERE e.kind = 'finding'")
+        built = lambda: findings.rates(w.db)[e['agent']]['built']
+        w.db.write("UPDATE event SET data = json_set(data, '$.text', 'This does not compile.') WHERE kind = 'finding'")
+        self.assertEqual(built(), 0)
+        w.db.write("INSERT INTO public VALUES (?, ?, 'passed', '{\"mac\": \"\"}', ?) ON CONFLICT DO UPDATE SET state = 'passed', failed = excluded.failed", e['work'], e['head'], 1)
+        self.assertEqual(built(), 1)
 
 
 class Simulator(unittest.TestCase):

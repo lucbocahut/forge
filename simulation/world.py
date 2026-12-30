@@ -9,6 +9,7 @@ import json
 import random
 
 from forge.engine import Engine, Store
+from forge.engine.findings import before, open_
 from forge.engine.needed import unneeded
 from forge.engine.reports import awaits_simulator
 
@@ -628,6 +629,12 @@ class World:
     grows = 0.0
 
     def do_check(self, c):
+        out = self.checked(c)
+        if 'passed' in out:                # it looks at what it sent back before; one that is not repaired is among the findings again
+            out['earlier'] = [{'finding': f['finding'], 'repaired': out['passed']} for f in before(self.db, self.db.value('SELECT id FROM session WHERE fence = ?', c['fence']))]
+        return out
+
+    def checked(self, c):
         p, head = c['project'], self.heads.get(c['head'])
         if c['about'] != 'test':
             if self.spec(c).get('cannot') == c['about']:
@@ -660,6 +667,7 @@ class World:
     def do_manage(self, c):
         """A manager that reads its events. It knows the issue, not what other sessions knew."""
         out, p = {'works': [], 'ask': [], 'drop': [], 'go_on': [], 'because': [], 'leave_out': [], 'overrule': [], 'nothing': []}, c['project']
+        out['judged'] = [{'finding': f['finding'], 'word': 'more than asked' if 'would be nicer' in f['text'] else 'right'} for f in open_(self.db, self.db.value('SELECT id FROM session WHERE fence = ?', c['fence']))]
         planned = {e['number'] for e in c['events'] if e['kind'] == 'issue'}
         for w, data in {e['work']: json.loads(e['data']) for e in c['events'] if e['kind'] == 'failed'}.items():
             self.advise(out, p, self.db.row('SELECT * FROM work WHERE id = ?', w), data, planned)

@@ -9,7 +9,8 @@ import re
 import time
 
 from forge.engine import Engine
-from forge.engine.reports import reasons
+from forge.engine.findings import rates
+from forge.engine.reports import EXTRA, reasons
 from forge.machines import power
 
 ROOM = {'waiting': 0, 'workshop': 1, 'inspection': 2, 'dock': 3}
@@ -23,6 +24,7 @@ SHIPS = {'merge': 'Merging is shipping. Nothing else runs.', 'script': 'Forge ru
          'iphone': 'Forge makes an iPhone build of what was merged. If it does not work, the old version comes back and a repair is made.'}
 BOSSES = ('Maud', 'Otis', 'Pip', 'Nell', 'Gus', 'Ada', 'Rolf', 'Bea')
 FAILED = ('lost', 'quiet', 'late', 'failed')
+ENOUGH = 20          # cases, before a share of them says anything
 
 
 def called(name):
@@ -88,6 +90,7 @@ class Picture:
         db = self.db
         self.machines = {m['id']: {**dict(m), 'memory': m['room'], 'free': m['room'] - m['booked_mb'], 'xcode': 'xcode' in json.loads(m['offers'])}
                          for m in db.all('SELECT m.*, r.size_mb AS room, r.booked_mb FROM machine m JOIN room r ON r.machine = m.id ORDER BY m.id')}
+        self.rates = rates(db)
         self.booked = {s['agent']: s['memory_mb'] for s in db.all('SELECT agent, memory_mb FROM session WHERE released_at IS NULL')}
         self.why = {r['work']: r for r in db.all('SELECT * FROM waiting WHERE work IS NOT NULL')}
         self.sure = {r['name']: r['sure'] for r in db.all('SELECT name, sure FROM model')}
@@ -346,11 +349,21 @@ class Picture:
         else:
             now = 'Resting. No waiting job is meant for ' + a['name'] + '.' if a['role'] != 'manager' else ''
         booked, places = self.booked.get(a['id']), self.places(a)
+        record = self.record(a) if a['role'] in EXTRA + ('code',) else []
         return {'id': f'a{a["id"]}', 'name': a['name'], 'send': a['send'], 'role': a['role'], 'trade': 'iPhone builder' if a['role'] == 'builder' and 'ios' in a['can'] else TRADE[a['role']], 'project': home, 'job': f'w{s["work"]}' if s and s['work'] else None,
                 'task': s and s['task'], 'busy': bool(s), 'away': away, 'now': now, 'queue': [f'w{w}' for w in self.queue[a['id']]], 'gives': self.gives(a, s), 'memory': booked or a['memory_mb'], 'booked': booked is not None, 'xcode': bool(places) and all(m['xcode'] for m in places), 'since': self.at(s['started_at']) if s else '',
                 'can': [{'what': 'Model', 'text': called(a['model']) if a['model'] else 'None, a plain program'}, {'what': 'Memory', 'text': f'{gb(a["memory_mb"])} GB at work, none at rest'},
                         {'what': 'Works on', 'text': called(' or '.join(self.machine_name(m) for m in places)) + (', one job at a time' if any(m['xcode'] for m in places) else '') if places else 'No machine has what it needs'},
-                        {'what': 'Access', 'text': ACCESS[a['role']]}]}
+                        {'what': 'Access', 'text': ACCESS[a['role']]}, *record]}
+
+    def record(self, a):
+        """How often this inspector was right. Few cases say nothing, so then only their number is shown."""
+        r = self.rates.get(a['id']) or {'checks': 0, 'words': {}}
+        judged, few = sum(r['words'].values()), lambda n: f'{n} so far, too few to judge'
+        checks = few(r['checks']) if r['checks'] < ENOUGH else f'{r["checks"]}, {long(max(1, r["minutes"]))} each. Sent back {r["back"]}, and {r["overruled"]} of these were overruled'
+        found = few(judged) if judged < ENOUGH else f'Of {judged}: ' + ', '.join(f'{n} {word}' for word, n in r['words'].items()) \
+            + (f'. The next commit changed the named file for {r["changed"]} of {r["named"]}' if r['named'] else '') + (f'. The Mac built {r["built"]} that it said would not build' if r['built'] else '')
+        return [{'what': 'Checks', 'text': checks}, {'what': 'Findings', 'text': found}]
 
     def gives(self, a, s):
         """Waiting jobs the person may give to this builder. The engine checks it again."""
@@ -460,7 +473,7 @@ class Picture:
             if has['held']:
                 note.append('The processors are held back. What fails now is done again later.')
             if has['theirs_until'] and has['theirs_until'] > self.t:
-                note.append(f'Somebody else builds an app, so Forge waits with its own until {self.at(has["theirs_until"])} at most.')
+                note.append(f'Somebody else builds an app and there is not enough for two, so Forge waits with its own until {self.at(has["theirs_until"])} at most.')
             note.append({'enough': '', 'little': 'One heavy job at a time.', 'very little': f'Nothing new begins before {power.CLEARLY[2]:.0%}.', 'empty': f'Everybody stopped, and their work is kept. It goes on at {power.CLEARLY[2]:.0%}.'}[has['level']])
             out.append({'name': 'Power', 'state': {'enough': 'Enough', 'little': 'Little', 'very little': 'Very little', 'empty': 'Nearly empty'}[has['level']], 'full': state['battery'], 'note': ' '.join(filter(None, note))})
         return out
