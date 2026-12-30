@@ -59,6 +59,10 @@ class NotYet(Exception):
         self.free = free
 
 
+class Equipment(ValueError):
+    """An answer that cannot count because its tools did not work. Not the agent's fault, and not the code's."""
+
+
 def plain(command, answer):
     """The answer as it is."""
     return answer['result']
@@ -385,8 +389,8 @@ class Runner:
             except (ValueError, KeyError, TypeError, AttributeError) as error:
                 why = str(error) if isinstance(answer, dict) and answer.get('outcome') == 'done' else answer.get('why') or answer.get('summary') if isinstance(answer, dict) else out.get('why')
                 fact['result'] = {'failed': str(why or 'It ran out of time.')[:600]}
-                if out.get('machine') is True:
-                    fact['result']['machine'] = True            # no memory: not the agent's fault
+                if out.get('machine') is True or isinstance(error, Equipment):
+                    fact['result']['machine'] = True            # no memory, or no phone: not the agent's fault
                 if isinstance(answer, dict) and answer.get('outcome') in ('failed', 'blocked'):
                     fact['result']['cannot'] = True             # it says so itself, so the same agent would say it again
                 if isinstance(answer, dict) and answer.get('outcome') == 'blocked':
