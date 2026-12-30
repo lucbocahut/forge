@@ -10,6 +10,7 @@ One session of one agent. Only these two packages cross; there is no shared fold
 - the login for its own model, handed over last
 - where there are any: the project's ready packages, as one read-only file
 - `phone`, only for the iPhone tester: a folder with a socket that its gateway passes the named actions on to ([more](../../docs/phone.md))
+- `mac`, only for a builder that works with a Mac: the same, for its files, builds and tests ([more](../../docs/workshop.md))
 
 **Out**
 - a report: how it ended and its answer, `{"outcome": "done", "result": {...}}` or why not

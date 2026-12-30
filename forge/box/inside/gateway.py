@@ -34,6 +34,14 @@ MAX_INFERENCE_BODY = 8 * 1024**2
 MAX_INFERENCE_RESPONSE = 64 * 1024**2
 INFERENCE_SECONDS = 600
 MAX_ACTION, MAX_SCREEN, ACTION_SECONDS = 4096, 5 * 1024**2, 90
+FILE = re.compile('/file/[0-9a-f]{40}')
+
+
+def longest(path):
+    """What may go to the Mac, and how much of it. Nothing for any other path."""
+    return MAX_ACTION if path == '/act' else 6 * 1024**2 if path == '/files' else 20 * 1024**2 if FILE.fullmatch(path) else 0
+
+
 MAX_ACTIVE = 2
 MAX_CONNECTIONS = 8
 
@@ -179,7 +187,7 @@ class Handler(socketserver.StreamRequestHandler):
                 raise ValueError('invalid inference request length')
         elif self.server.mode == 'phone':
             length = headers.get('content-length', '')
-            if not length.isdecimal() or int(length) > MAX_ACTION or 'transfer-encoding' in headers:
+            if not length.isdecimal() or int(length) > longest(target) or 'transfer-encoding' in headers:
                 raise ValueError('invalid action length')
         elif headers.get('content-length','0')!='0' or 'transfer-encoding' in headers:
             raise ValueError('request body is forbidden')
@@ -211,8 +219,8 @@ class Handler(socketserver.StreamRequestHandler):
                     self.reply(403); return
                 if self.admit(): self.inference(target, headers)
             elif self.server.mode == 'phone':
-                if method != 'POST' or target != '/act': self.reply(403); return
-                if self.admit(): self.phone(int(headers['content-length']))
+                if method != 'POST' or not longest(target): self.reply(403); return
+                if self.admit(): self.phone(target, int(headers['content-length']))
             else:
                 if method not in {'GET','HEAD'}:self.reply(403);return
                 host,path=registry_target(target)
@@ -225,15 +233,17 @@ class Handler(socketserver.StreamRequestHandler):
             if timer: timer.cancel()
             if self.admitted:self.server.slots.release()
 
-    def phone(self, length):
-        """One action for the iPhone of this session. The other end of the socket decides what is allowed; nothing else leads there."""
-        body = b''
-        while len(body) < length:
-            chunk = self.rfile.read(length - len(body))
-            if not chunk: raise ValueError('incomplete action')
-            body += chunk
+    def phone(self, path, length):
+        """One action for the iPhone or the Mac of this session, or a file for it. The other end of the socket decides what is allowed; nothing else leads there."""
+        def body():                                            # passed on in pieces: this program has little memory
+            left = length
+            while left:
+                chunk = self.rfile.read(min(65536, left))
+                if not chunk: raise ValueError('incomplete action')
+                left -= len(chunk)
+                yield chunk
         with closing(CacheConnection(self.server.phone_socket, timeout=ACTION_SECONDS)) as upstream:
-            upstream.request('POST', '/act', body=body)
+            upstream.request('POST', path, body=body(), headers={'Content-Length': str(length)})
             response = upstream.getresponse()
             answer = response.read(MAX_SCREEN + 1)
             if len(answer) > MAX_SCREEN: raise ValueError('answer exceeds limit')

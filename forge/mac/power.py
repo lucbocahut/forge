@@ -28,10 +28,10 @@ def check(said):
 
 
 class FromReader(Answers):
-    """`self.server.phones` is what `Mac` was given: here (key, what takes the numbers)."""
+    """`self.server.books` is what `Mac` was given: here (key, what takes the numbers)."""
 
     def do_POST(self):
-        key, take = self.server.phones
+        key, take = self.server.books
         try:
             kind, _, given = self.headers.get('Authorization', '').partition(' ')
             if self.headers.get('Host', '').partition(':')[0] != '127.0.0.1' or self.headers.get('Origin') or kind != 'Bearer' or not hmac.compare_digest(given.encode(), key.encode()):
