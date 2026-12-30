@@ -1150,6 +1150,20 @@ class GitHub(unittest.TestCase):
         db.add('effect', key='b', **merge)
 
 
+class Stranger(unittest.TestCase):
+    def test_the_scenario_shows_an_engine_that_forgets_who_changed_the_branch(self):
+        """The simulated GitHub only compares commits, as the real one does. An engine that asks for the merge all the same is found."""
+        def forgets(engine, fact, right=Engine.on_strange):
+            said = right(engine, fact)
+            engine.db.write('DELETE FROM question_work WHERE work = ?', fact['work'])
+            engine.db.write('UPDATE work SET strange = NULL WHERE id = ?', fact['work'])
+            return said
+        i = number['A stranger adds a commit to a branch of Forge']
+        self.assertEqual(play(i)[1], [])
+        with mock.patch.object(Engine, 'on_strange', forgets):
+            self.assertIn('asked to merge a branch that it knew somebody else had changed', ' '.join(play(i)[1]))
+
+
 class Promises(unittest.TestCase):
     """The store refuses these even when the engine is wrong."""
 

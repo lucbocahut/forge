@@ -385,6 +385,20 @@ class WritingTest(Case):
         self.hub.commit('forge/work-9', {'x': 'y'})
         self.assertFalse(self.publish(work=9, name='c')['ok'])
 
+    def test_someone_elses_commit_at_the_moment_of_the_merge(self):
+        """It lands after Forge looked for the last time. The merge names the commit that was checked, so GitHub refuses."""
+        first, main, theirs = self.publish(), self.hub.ref('main'), []
+
+        def slips_in(method, path):
+            if method == 'PUT' and path.endswith('/merge') and not theirs:
+                theirs.append(self.hub.commit('forge/work-1', {'x': 'y'}))
+        self.hub.fault = slips_in
+        refused = self.merge(first['head'])
+        self.assertTrue(theirs)
+        self.assertEqual((refused['ok'], self.hub.ref('main'), self.hub.ref('forge/work-1')), (False, main, theirs[0]))
+        self.assertIn('409', refused['why'])
+        self.assertEqual([x for x in self.hub.log if x[0] == 'merged'], [])
+
     def test_a_person_merges_or_closes_it(self):
         first = self.publish()
         self.hub.merge(first['pull'])

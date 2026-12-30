@@ -87,6 +87,7 @@ class World:
         self.public_fails, self.install_fails, self.takes = 0.0, False, True
         self.vague = False                    # a model at its limit does not say until when
         self.iphone, self.unread = {MAC_PROJECT}, set()      # projects that the Mac builds; those whose answers nobody can read
+        self.slips_in = None                  # an issue whose branch gets a stranger's commit while GitHub merges it
         self.no_repair = False                # nobody can put the main branch right
         self.builds, self.mac_free, self.mac_silent = {}, 0.0, 0.0     # what GitHub's runner on the Mac did with each commit; until when the Mac is off; how often it fails by itself
         self.on_mac, self.asked_for = None, None     # the one build that has the Mac, also while it holds its simulator; since when a builder with a workshop wants to be next
@@ -498,7 +499,7 @@ class World:
         return self.new_head(c, pull, head, c['with'])
 
     def new_head(self, c, pull, head, holds):
-        pull['head'] = head
+        pull['head'] = pull['ends'] = head
         self.build(c['project'], c['work'], head)
         self.tell(.2, kind='checks', project=c['project'], work=c['work'], head=head, state='running', failed=[])
         self.tell(6, kind='checks', project=c['project'], work=c['work'], head=head, state='failed' if self.rnd.random() < self.public_fails else 'passed', failed=[])
@@ -631,7 +632,7 @@ class World:
     def stranger(self, p, n):
         """Somebody else puts a commit on Forge's branch."""
         work = self.pull_of(p, n)
-        self.pulls[work]['strange'] = True
+        self.pulls[work].update(strange=True, ends='evil')
         self.tell(1, kind='strange', project=p, work=work, head=self.pulls[work]['head'], found='evil', why='Its branch ends at a commit that Forge did not make.')
 
     grows = 0.0
@@ -822,7 +823,12 @@ class World:
         pull = self.pulls[c['work']]
         if pull['state'] == 'merged' and pull['head'] == c['head']:
             return {'ok': True, 'on': on}
-        if c['tip'] != on or pull['state'] != 'open' or pull['strange'] or pull['head'] != c['head']:
+        if self.slips_in and c['work'] in self.issues[p][self.slips_in]['works']:
+            self.stranger(p, self.slips_in)                 # at the very moment of the merge
+            self.slips_in = None
+        if self.db.value("SELECT 1 FROM effect f JOIN question q ON q.cause = 'strange:' || f.work WHERE f.key = ? AND f.made_at > q.asked_at", c['key']):
+            self.wrong('asked to merge a branch that it knew somebody else had changed')
+        if c['tip'] != on or pull['state'] != 'open' or pull['ends'] != c['head']:       # GitHub only compares the commit that is named with the end of the branch
             return {'ok': False}
         if h['work'] in self.merged:
             self.wrong('merged twice')

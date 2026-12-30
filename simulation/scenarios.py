@@ -822,11 +822,26 @@ def _(w):
 
 @scenario('A stranger adds a commit to a branch of Forge', 4)
 def _(w):
+    """Once while it is checked, and once at the very moment of the merge."""
     for k in range(3):
         w.at(8 * H + k, lambda: w.issue('atlas', 20, fail=0))
-    for k in (1, 2):                             # once while it is checked, once right after it was sent to be merged
-        w.at(8 * H + 26 + 8 * k, lambda k=k: w.stranger('atlas', k) if any(x in w.pulls and w.pulls[x]['state'] == 'open' for x in w.issues['atlas'][k]['works']) else None)
-    return lambda: say(never_told=not asked(w, 'strange'), asked_twice=asked(w, 'stuck'), merged_it=[x for x, p in w.pulls.items() if p['strange'] and x in w.merged], did_not_start_again=len(w.issues['atlas'][1]['works']) < 2)
+    w.slips_in = 2
+
+    def comes():
+        works = w.issues['atlas'][1]['works']
+        if works and w.pulls.get(works[0], {}).get('state') == 'open' and w.db.value("SELECT 1 FROM session WHERE work = ? AND task = 'check' AND ended_at IS NULL", works[0]):
+            w.stranger('atlas', 1)
+        else:
+            w.at(w.now + .5, comes)
+    w.at(8 * H + 3, comes)
+
+    def test():
+        changed = [x for x, p in w.pulls.items() if p['strange']]
+        said = {x: w.db.row("SELECT * FROM question WHERE kind = 'strange' AND cause = ?", f'strange:{x}') for x in changed}
+        again = [x for x, q in said.items() if q and json.loads(q['options'])[q['choice'] or 0]['do'] == 'again']
+        return say(never_came=len(changed) != 2, never_told=not all(said.values()), asked_twice=asked(w, 'stuck'), merged_it=[x for x in changed if x in w.merged],
+                   did_not_start_again=[x for x in again if not any(max(i['works'], default=0) > x for i in w.issues['atlas'].values() if x in i['works'])])
+    return test
 
 
 @scenario('The new main version is known before the receipt of its merge')

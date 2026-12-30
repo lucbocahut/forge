@@ -79,13 +79,15 @@ The engine reads no clock, starts nothing and uses no network. Whoever carries o
 `simulation` is a made-up world that keeps its own record of what really happened and checks the engine against it.
 
 ```sh
-python3 -m simulation.run scenarios      # every scenario
-python3 -m simulation.run rules          # leave out one rule after another
+python3 -m simulation.run scenarios      # every scenario; "scenarios 6 100" plays six seeds from 100 on
+python3 -m simulation.run rules          # leave out one rule after another; "rules 1 8" is the first of eight parts
 python3 -m simulation.run weeks 0 250    # random weeks of disasters, the engine dying at random writes
 python3 -m simulation.run crashes        # die before every single write of every scenario
 python3 -m simulation.record --scenario "A bad day" --out day.json   # one change at a time, for a screen to play back
 python3 -m simulation.timing day.json   # where the time went: working on what, or waiting for what
 ```
+
+The checks of a pull request play each scenario once, with seed 0. `gh workflow run long.yml --ref BRANCH` plays all of the above on GitHub, side by side, with other seeds each day. Some scenarios fail there now and then, on main too (issue 203), so compare with main before you blame a change.
 
 In a recording, `start` is the picture at the first minute and each entry of `events` is one change; `simulation.record.apply` shows what each does to the picture. Besides the changes themselves, `stage` says that work moved because of something else, and `session_queued` / `session_unqueued` say that a turn waits, changes place, or no longer waits.
 
