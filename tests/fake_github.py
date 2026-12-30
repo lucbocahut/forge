@@ -46,8 +46,8 @@ class GitHub:
         self.issues, self.comments, self.pulls, self.runs, self.log, self.moves = {}, {}, {}, {}, [], []
         self.id, self.number, self.away, self.last = 77, 0, False, {}
         self.fault = lambda method, path: None
-        self.protected, self.marks = False, True      # marks: it sees at once that a pull request came into the main branch
         self.lock = threading.RLock()
+        self.protected, self.marks = False, True      # marks: it sees at once that a pull request came into the main branch
         if not like:
             self.commit('main', {'readme.md': 'hello\n'}, 'first')
         outer = self
@@ -217,12 +217,12 @@ class GitHub:
     def routes(self):
         return [('GET', '', lambda q: dict(id=self.id, default_branch='main', node_id='R_1')),
                 ('GET', '/git/ref/heads/(.+)', self.get_ref), ('GET', r'/git/commits/(\w+)', self.get_commit),
+                ('GET', '/branches/main', lambda q: dict(name='main', protected=self.protected)), ('GET', r'/compare/(\w+)\.\.\.(\w+)', self.compare),
                 ('POST', '/git/blobs', self.post_blob), ('POST', '/git/trees', self.post_tree), ('POST', '/git/commits', self.post_commit),
                 ('GET', '/issues', self.get_issues), ('POST', '/issues', self.post_issue), ('PATCH', r'/issues/(\d+)', self.patch_issue),
                 ('GET', '/issues/comments', self.get_comments), ('GET', r'/issues/(\d+)/comments', self.get_comments), ('POST', r'/issues/(\d+)/comments', self.post_comment),
                 ('GET', '/pulls', self.get_pulls), ('POST', '/pulls', self.post_pull), ('GET', r'/pulls/(\d+)', lambda q, n: self.show_pull(int(n))),
                 ('PUT', r'/pulls/(\d+)/merge', self.put_merge), ('PATCH', r'/pulls/(\d+)', self.patch_pull),
-                ('GET', '/branches/main', lambda q: dict(name='main', protected=self.protected)), ('GET', r'/compare/(\w+)\.\.\.(\w+)', self.compare),
                 ('GET', r'/commits/(\w+)/check-runs', lambda q, c: dict(check_runs=self.runs.get(c, []))), ('GET', r'/commits/(\w+)/status', lambda q, c: dict(statuses=[]))]
 
     # ---- commits
