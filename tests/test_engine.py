@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 
 from forge.engine import RULES, Engine, Store, findings
+from forge.engine.account import WORDS, account
 from forge.engine.needed import unneeded
 from forge.engine.reports import awaits_simulator, reasons
 from forge.github.project import Project
@@ -574,6 +575,55 @@ class Overdue(unittest.TestCase):
         self.said('h1', 336)
         self.assertFalse(self.db.all("SELECT 1 FROM event WHERE kind = 'mac said'"))
         self.assertEqual(self.db.value('SELECT head FROM work WHERE id = 1'), 'h1b')
+
+
+class Account(unittest.TestCase):
+    """Why something waited is kept, and the time of each job adds up."""
+
+    def test_the_table_stays_small_and_holds_no_words(self):
+        jobs = 0
+        for seed in (21, 22):
+            w, bad, _ = chaos(seed, crash=False)
+            self.assertEqual(bad, [])
+            jobs += (n := w.db.value('SELECT count(*) FROM work'))
+            size = w.db.value('SELECT sum(length(turn) + length(code) + length(data) + 40) FROM waited')          # 40: the numbers, and the two indexes
+            self.assertLess(size / n, 1000)                    # below 1 MB for 1000 jobs
+            known = {r[0] for t in ('machine', 'model', 'project', 'agent') for r in w.db.all(f'SELECT name FROM {t}' if t != 'agent' else 'SELECT id FROM agent')}
+            for r in w.db.all('SELECT turn, code, data FROM waited'):
+                self.assertIn(r['code'], WORDS)
+                for key, value in json.loads(r['data']).items():
+                    self.assertTrue(isinstance(value, (int, float)) or value in known or key in ('thing', 'needs', 'what'), (key, value))
+                self.assertRegex(r['turn'], r'^(forge|program|(rest|ready|project):\d+|(manage|build|check):[\w-]+:\w*)$')
+            wishes = [i['title'] for i in w.db.all('SELECT title FROM issue')] + [r[0] for r in w.db.all('SELECT title FROM work')]
+            text = json.dumps([tuple(r) for r in w.db.all('SELECT * FROM waited')])
+            self.assertEqual([t for t in wishes if t in text], [])
+        self.assertGreater(jobs, 50)
+
+    def test_a_switch_is_written_once_with_who_and_a_start_with_its_version(self):
+        db = Store()
+        furnish(db)
+        t = 100000.0
+        db.set('time', t), db.set('clock', t), db.set('mode', 'running')
+        engine = Engine(db)
+        for i, fact in enumerate(({'kind': 'began', 'version': 'abc123'}, {'kind': 'switch', 'state': 'stopped', 'by': 'page'}, {'kind': 'switch', 'state': 'stopped', 'by': 'page'},
+                                  {'kind': 'switch', 'project': 'atlas', 'state': 'stopped', 'by': 'command'}, {'kind': 'switch', 'state': 'running'})):
+            engine.report(t + 60 * i, fact)
+        self.assertEqual([tuple(r) for r in db.all('SELECT code, did FROM history WHERE code IS NOT NULL ORDER BY id')],
+                         [('version', 'Forge started with version abc123.'), ('forge off', 'Forge was switched off on the page.'), ('project off', 'atlas was switched off with the command.'), ('forge on', 'Forge was switched on by hand.')])
+        self.assertEqual([(r['code'], r['since'], r['until']) for r in db.all('SELECT * FROM waited ORDER BY id')], [('forge off', t + 60, t + 240), ('project off', t + 180, None)])
+
+    def test_the_time_the_program_was_off_is_a_part(self):
+        db = Store()
+        furnish(db)
+        t = 100000.0
+        db.set('time', t), db.set('clock', t), db.set('mode', 'running')
+        db.add('work', project=1, title='job', why='Words.', checks=json.loads(db.value('SELECT checks FROM project WHERE id = 1')), minutes_limit=100, made_at=t)
+        Engine(db).report(t + 5 * 3600, {'kind': 'began', 'version': 'x'})
+        got = account(db, 1)
+        self.assertEqual(round(dict(got['parts'])[WORDS['program off']]), 299)
+        self.assertAlmostEqual(got['minutes'], 300)
+        self.assertAlmostEqual(sum(m for _, m in got['parts']), 300)
+        self.assertIsNone(account(db, 99))
 
 
 class Needed(unittest.TestCase):

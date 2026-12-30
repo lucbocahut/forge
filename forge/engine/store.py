@@ -13,12 +13,20 @@ STEPS = (
   OR OLD.head IS NOT (SELECT head FROM work WHERE id = OLD.work)
   OR NOT EXISTS (SELECT 1 FROM event e JOIN work w ON w.project = e.project WHERE w.id = OLD.work AND e.key = 'overruled:' || OLD.work || ':' || OLD.head || ':' || OLD.name || ':' || OLD.session)
 BEGIN SELECT RAISE(ABORT, 'a verdict never goes, unless a manager overruled the finding'); END''',
+    'ALTER TABLE history ADD COLUMN code TEXT',
+    """CREATE TABLE waited (id INTEGER PRIMARY KEY, turn TEXT NOT NULL, project INTEGER, work INTEGER, code TEXT NOT NULL, data TEXT NOT NULL DEFAULT '{}', since REAL NOT NULL, until REAL)""",
+    'CREATE UNIQUE INDEX waited_open ON waited (turn) WHERE until IS NULL',
+    'CREATE INDEX waited_work ON waited (work) WHERE work IS NOT NULL',
 )
 # The way back from each step, for an update that fails after it: the earlier version then goes on with everything that was written since.
 BACK = (
     'ALTER TABLE machine DROP COLUMN power',
     """CREATE TRIGGER verdict_kept BEFORE DELETE ON verdict BEGIN SELECT RAISE(ABORT, 'a verdict never goes'); END""",
     'DROP TRIGGER verdict_kept',
+    'ALTER TABLE history DROP COLUMN code',
+    'DROP TABLE waited',
+    'DROP INDEX waited_open',
+    'DROP INDEX waited_work',
 )
 
 

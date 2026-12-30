@@ -44,6 +44,12 @@ READ = 30                      # seconds between two looks at GitHub
 SLOWEST = 300                  # seconds between two tries of a part that keeps failing
 
 
+def version():
+    """The folder that the installer made for this version. It has the name of the commit."""
+    here = Path(__file__).resolve().parents[2]
+    return here.name if here.parent.name == 'releases' else 'not installed'
+
+
 class Part(threading.Thread):
     """One thread with its own connection to the store. A mistake stops only this pass; the next one comes later and later."""
 
@@ -597,6 +603,7 @@ class Forge:
         store = Store(self.path)
         try:
             furnish(store, self.settings, here.memory_mb, here.processors)
+            Engine(store).report(time.time(), {'kind': 'began', 'version': version()})
         finally:
             store.db.close()
         for part in self.parts:

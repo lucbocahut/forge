@@ -5,6 +5,7 @@
 - `schema.sql`: the facts, the views that follow from them (stage of work, place of an agent, room on a machine, inbox), and guards that refuse what may never happen.
 - `reports.py`: `Engine.report(now, fact)` takes in one fact from the world. It may come late, twice or in the wrong order.
 - `engine.py`: `Engine.step(now)` decides, writes the decisions down and returns what should be happening outside. `RULES` lists the recovery rules.
+- `account.py`: where the time of one job went. It only reads.
 - `store.py`: SQLite; each report and each step is one transaction.
 
 Who starts where is the answer of `forge/machines` ([issue 57](https://github.com/lucbocahut/forge/issues/57)). The engine hands it all turns in order: urgent first, then work that has begun, then the rest; within each the person's order of projects, then the oldest. After a day a job counts as begun, so no job waits without limit. The booking is part of the session and counts until its container is proven gone. The table `waiting` says of every turn that cannot start why (`code`, one of `CODES` in `forge/machines/allocate.py` or `day used up`, and in `data` which agent, machine, model or thing it is about), since when, and until when if that is known. An agent that holds something only one can use, such as Xcode, takes other work only when nobody waits for it.
@@ -85,3 +86,11 @@ python3 -m simulation.timing day.json   # where the time went: working on what, 
 ```
 
 In a recording, `start` is the picture at the first minute and each entry of `events` is one change; `simulation.record.apply` shows what each does to the picture. Besides the changes themselves, `stage` says that work moved because of something else, and `session_queued` / `session_unqueued` say that a turn waits, changes place, or no longer waits.
+
+## Why nothing ran
+
+`waited` keeps for good what a job or a manager waited for: the turn, the work, the reason as a code, what it is about (machine, model or thing), from and until. A new row begins only when the reason changes, and waits under ten seconds are not kept. A job that has no turn has a row too, for example while the Mac builds it or while it is in line to be merged. The table holds no words of an issue or of a person.
+
+A line in `history` has a `code` beside its words when it is about a switch (`forge on`, `project off` ...), a model (`model limit`, `model signed out`, `model ok`), the power (`power little` ...) or the start of the program (`version`).
+
+`account(db, work)` divides the time from the issue to the merge. Each moment counts once, for the first reason that holds, so the parts add up to the whole; what nobody can explain has a line of its own. While the program is off, the engine's clock stands still. That time is added as its own line. `forge time NAME ISSUE` shows it. Every scenario and every random week checks that the parts add up.

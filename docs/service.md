@@ -34,6 +34,7 @@ The Mac check (`forge/mac`) is connected: with `mac` set, each commit of that pr
 | Command | Does |
 |---|---|
 | `forge status` | What is going on, and which part has trouble |
+| `forge time NAME ISSUE` | Where the time of each job of an issue went, from the issue to the merge |
 | `forge stop`, `forge start` | Begin nothing new, at once; and again |
 | `forge on NAME`, `forge off NAME` | One project |
 | `forge device` | A link that signs in one phone or computer, once, within ten minutes |

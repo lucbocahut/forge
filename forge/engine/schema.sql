@@ -136,7 +136,11 @@ CREATE INDEX cause_ever ON question (cause);
 CREATE TABLE question_work (question INTEGER NOT NULL REFERENCES question, work INTEGER NOT NULL REFERENCES work, PRIMARY KEY (question, work)) WITHOUT ROWID;
 CREATE INDEX work_question ON question_work (work);
 
-CREATE TABLE history (id INTEGER PRIMARY KEY, at REAL NOT NULL, project INTEGER, work INTEGER, did TEXT NOT NULL);
+CREATE TABLE history (id INTEGER PRIMARY KEY, at REAL NOT NULL, project INTEGER, work INTEGER, did TEXT NOT NULL, code TEXT); -- code: for switches, limits, power and versions, so that nobody has to read the words
+-- Why something waited, kept for good: a row for each reason, no words of an issue or a person. until: empty while it lasts. forge/engine/account.py reads it.
+CREATE TABLE waited (id INTEGER PRIMARY KEY, turn TEXT NOT NULL, project INTEGER, work INTEGER, code TEXT NOT NULL, data TEXT NOT NULL DEFAULT '{}', since REAL NOT NULL, until REAL);
+CREATE UNIQUE INDEX waited_open ON waited (turn) WHERE until IS NULL;
+CREATE INDEX waited_work ON waited (work) WHERE work IS NOT NULL;
 
 -- Where everything is.
 CREATE VIEW stage AS SELECT w.id AS work, w.project, CASE

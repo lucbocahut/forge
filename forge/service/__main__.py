@@ -16,6 +16,7 @@ import threading
 import time
 
 from forge.engine import Engine, Store
+from forge.engine.account import UNKNOWN, account
 from forge.engine.store import Newer, back
 from forge.github.store import Store as Remembered
 from forge.mac import built, minutes
@@ -27,6 +28,10 @@ from .logins import KINDS, Keeper, Logins, Lost
 from .settings import Refused, read
 
 LOG = logging.getLogger('forge')
+
+
+def long(minutes):
+    return f'{minutes / 60:.1f} h' if minutes >= 90 else f'{minutes:.0f} min'
 
 
 def sqlite_problem(version=sqlite3.sqlite_version_info, package=None):
@@ -203,6 +208,19 @@ class Command:
         with closing(built.opened(path)) as rows:
             print('\n'.join(minutes.words(name, minutes.count(rows, db.db, begin, end), args.builds)))
 
+    def time(self, args):
+        """Where the time of each job of one issue went."""
+        db, _ = self.engine()
+        works = db.all('SELECT w.id, w.title FROM work w JOIN work_issue x ON x.work = w.id JOIN project p ON p.id = x.project WHERE p.name = ? AND x.number = ? ORDER BY w.id', args.project, args.issue)
+        if not works:
+            raise SystemExit(f'Forge has no job for issue {args.issue} of {args.project}.')
+        for w in works:
+            a = account(db, w['id'])
+            print(f'{w["title"]}: {long(a["minutes"])}, {"merged" if a["merged"] else "dropped" if a["over"] else "still going on"}')
+            for what, spent in a['parts']:
+                if spent >= .1 or what == UNKNOWN:
+                    print(f'  {long(spent):>9}  {what}')
+
     def say(self, fact):
         _, engine = self.engine()
         return engine.report(time.time(), fact)
@@ -214,21 +232,21 @@ class Command:
             raise SystemExit(f'There is no project {args.project} in the settings.')
         if not p['tip']:
             raise SystemExit('Forge has not read this project on GitHub yet. Is the program running, and may its GitHub App see the project?')
-        engine.report(time.time(), {'kind': 'switch', 'project': args.project, 'state': 'on'})
+        engine.report(time.time(), {'kind': 'switch', 'project': args.project, 'state': 'on', 'by': 'command'})
         print(f'{args.project} is on.' + ('' if db.setting('mode') == 'running' else ' New work is still stopped: forge start'))
 
     def off(self, args):
         if args.project not in self.settings.projects:
             raise SystemExit(f'There is no project {args.project} in the settings.')
-        self.say({'kind': 'switch', 'project': args.project, 'state': 'stopped'})
+        self.say({'kind': 'switch', 'project': args.project, 'state': 'stopped', 'by': 'command'})
         print(f'{args.project} is off.')
 
     def start(self, _):
-        self.say({'kind': 'switch', 'state': 'running'})
+        self.say({'kind': 'switch', 'state': 'running', 'by': 'command'})
         print('New work may begin.')
 
     def stop(self, _):
-        self.say({'kind': 'switch', 'state': 'stopped'})
+        self.say({'kind': 'switch', 'state': 'stopped', 'by': 'command'})
         print('Nothing new begins. The screens and the program go on.')
 
     def device(self, _):
@@ -281,6 +299,8 @@ def main():
         do.add_parser(name, help=words).add_argument('project')
     m = do.add_parser('mac', help="where the Mac's minutes of a day went")
     m.add_argument('day', nargs='?', help='such as 2026-12-31, in UTC; today when left out'), m.add_argument('--builds', action='store_true', help='each build too')
+    t = do.add_parser('time', help='where the time of one issue went')
+    t.add_argument('project'), t.add_argument('issue', type=int)
     do.add_parser('forget', help='sign out a device').add_argument('device', help='its number, or all')
     do.add_parser('login', help='save a sign-in, read from standard input').add_argument('program', choices=sorted(KINDS))
     b = do.add_parser('backup', help='copy what cannot be made again')

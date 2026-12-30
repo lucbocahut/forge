@@ -176,6 +176,24 @@ class Started(Case):
         self.db.write("UPDATE session SET seen = 1 WHERE fence = 'waits'")
         self.assertIn('1 agents at work', said(ready=[3, 9]))
 
+    def test_a_person_sees_where_the_time_of_a_job_went(self):
+        self.start()
+        self.until(self.ready)
+        self.forge.stop()
+        self.assertEqual(self.db.value("SELECT did FROM history WHERE code = 'version'"), 'Forge started with version not installed.')
+        name, now = self.db.value('SELECT name FROM project WHERE id = 1'), self.db.setting('time')
+        w = self.db.add('work', project=1, title='A job', why='Words.', checks=json.loads(self.db.value('SELECT checks FROM project WHERE id = 1')), minutes_limit=100, made_at=now - 7200)
+        self.db.add('issue', project=1, number=77, version=1, open=1, trusted=1, title='A wish')
+        self.db.add('work_issue', work=w, project=1, number=77)
+        self.db.add('waited', turn=f'build:{w}:', project=1, work=w, code='used up', data={'model': 'claude'}, since=now - 7200, until=now - 600)
+        ask = lambda n: Command(self.root / 'forge/forge.toml').time(SimpleNamespace(project=name, issue=n))
+        with redirect_stdout(io.StringIO()) as out:
+            ask(77)
+        for line in ('A job: 2.0 h, still going on', '1.8 h  Claude was at its limit', '10 min  nobody knows'):
+            self.assertIn(line, out.getvalue())
+        with self.assertRaises(SystemExit):
+            ask(78)
+
     def test_a_restart_proves_nothing_twice_and_another_ground_everything(self):
         self.start()
         self.until(self.ready)
