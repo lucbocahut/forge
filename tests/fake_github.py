@@ -157,6 +157,8 @@ class GitHub:
                 return self.answer(h, 401, dict(message='Bad credentials'))
             if fault == 'before':
                 return self.answer(h, 502, None)
+            if fault == 'refused':
+                return self.answer(h, 403, dict(message='Resource not accessible by integration'))
             if fault == 'limit':
                 return self.answer(h, 403, dict(message='API rate limit exceeded'), {'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '1000000300', 'Date': 'Sun, 09 Sep 2001 01:46:40 GMT'})
             if fault == 'second limit':

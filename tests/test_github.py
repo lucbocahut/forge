@@ -396,10 +396,27 @@ class WritingTest(Case):
         self.assertEqual([f['tip'] for f in self.read('tip')], [self.hub.ref('main')])
 
     def test_a_main_branch_that_github_does_not_move(self):
-        first, before, graph = self.publish(), self.hub.ref('main'), self.hub.graph
-        self.hub.graph = lambda query, v: dict(data=None, errors=[dict(type='UNPROCESSABLE', message='A rule says no')]) if 'updateRefs' in query else graph(query, v)
-        self.assertIn('A rule says no', self.merge(first['head'])['why'])
-        self.assertEqual(self.hub.ref('main'), before)
+        """Then GitHub merges, as it does where the branch is protected. Whatever it refuses, Forge does not stand still."""
+        graph, n = self.hub.graph, 0
+        for kind, most in (('FORBIDDEN', 30), ('UNPROCESSABLE', 200)):
+            for work in (1, 2):
+                n += 1
+                first, before, at = self.publish(name=f'f{n}', work=n), self.hub.ref('main'), self.now
+                self.hub.graph = lambda query, v: dict(data=None, errors=[dict(type=kind, message='A rule says no')]) if 'updateRefs' in query and v['input']['refUpdates'][0]['name'] == 'refs/heads/main' else graph(query, v)
+                with self.assertLogs('forge', 'WARNING') as said:
+                    done = self.merge(first['head'], work=n)
+                self.assertEqual((done['ok'], done['on'], len(said.output)), (True, before, 1))
+                self.assertIn('A rule says no', said.output[0])
+                self.assertLess(self.now - at, most)
+                self.assertEqual(git(self.hub.repo, 'rev-parse', 'main^@').split(), [before, first['head']])
+
+    def test_a_merge_commit_that_github_does_not_take(self):
+        """As for a login that may not write workflows."""
+        first, before = self.publish(), self.hub.ref('main')
+        self.hub.fault = lambda method, path: 'refused' if method == 'POST' and path.endswith('/git/commits') else None
+        with self.assertLogs('forge', 'WARNING'):
+            done = self.merge(first['head'])
+        self.assertEqual((done['ok'], done['on']), (True, before))
 
     def test_the_branch_stays_until_github_shows_the_merge(self):
         self.hub.marks = False

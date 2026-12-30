@@ -7,6 +7,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
 import json
+import logging
 import re
 from urllib.parse import quote, urlencode
 
@@ -15,6 +16,7 @@ from .source import Bad, carries
 from .wire import No
 
 NOTHING = '0' * 40
+LOG = logging.getLogger('forge')
 UNSURE = 120          # seconds after a lost answer until "it is not there" may be believed
 CHECKS = 3600         # how long a merge waits for public checks that still run
 WORKSHOP = 'forge/workshop'
@@ -189,9 +191,13 @@ class Writing:
             raise Bad('GitHub says it does not fit with the main branch.')
         if pull.get('mergeable_state') == 'blocked' and self.checks(d['head'])[0] in (None, 'running'):
             self.wait_for(now, job, plan, 'checks', CHECKS, 30, 'GitHub does not allow it yet, also after an hour.')
-        if not self.api('GET', f'/branches/{quote(self.main)}')['protected']:
-            return self.move_main(now, job, d, plan, b, pull)
-        # Only GitHub may write there. It knows the head, not the main version: a rule there can ask for that.
+        if 'by_github' not in plan and not self.api('GET', f'/branches/{quote(self.main)}')['protected']:
+            why = self.move_main(now, job, d, plan, b, pull)
+            if not why:
+                return
+            LOG.warning('%s: pull request %s is merged by GitHub, which does not check the main version: %s', self.name, b['pull'], why)
+            plan = self.keep(job, plan, by_github=why)
+        # GitHub merges, and knows the head, not the main version: a rule there can ask for that.
         self.keep(job, plan, sent=now, lost=True)
         try:
             self.api('PUT', f'/pulls/{b["pull"]}/merge', dict(sha=d['head'], merge_method='merge'))
@@ -207,18 +213,18 @@ class Writing:
 
     def move_main(self, now, job, d, plan, b, pull):
         """Make the merge first, of exactly the two versions that were tested together. Then move the main branch to it, which GitHub does only if it still ends at `tip`.
-        It then sees by itself that the pull request is merged."""
-        if 'commit' not in plan:
-            self.source.need(self.main, d['head'], d['tip'])
-            result = replace(self.source.join(d['head'], d['tip'], self.hidden()), parents=(d['tip'], d['head']))
-            plan = self.keep(job, plan, commit=self.commit(d['tip'], result, f'Merge pull request #{b["pull"]} from {b["name"]}\n\n{self.say(pull["title"], 200)}'))
-        plan = self.keep(job, plan, sent=now, moving=True)
+        It then sees by itself that the pull request is merged. -> None, or why GitHub does not let Forge do it. Then nothing was changed."""
         try:
+            if 'commit' not in plan:
+                self.source.need(self.main, d['head'], d['tip'])
+                result = replace(self.source.join(d['head'], d['tip'], self.hidden()), parents=(d['tip'], d['head']))
+                plan = self.keep(job, plan, commit=self.commit(d['tip'], result, f'Merge pull request #{b["pull"]} from {b["name"]}\n\n{self.say(pull["title"], 200)}'))
+            plan = self.keep(job, plan, sent=now, moving=True)
             self.move(self.main, d['tip'], plan['commit'])
         except No as no:
-            if no.status == 403:
-                raise
-            self.wait_for(now, job, plan, 'refused', UNSURE, 15, f'GitHub did not move the main branch ({no.status}). {plain(no.words, 200)}')
+            if no.status != 403 and not self.persists(now, job, plan, 'refused', UNSURE):
+                raise Later(15) from None
+            return f'{no.status} {plain(no.words, 200)}'
         self.merged(now, job, d, b, None, plan['commit'])
 
     def holds(self, commit, older):

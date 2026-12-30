@@ -50,7 +50,9 @@ Every job is saved first, starts from the top each time, and looks before each s
 
 GitHub sees by itself that the pull request is merged, because its commit is now in the main branch. Until it says so, the branch stays.
 
-**A protected main branch** often takes changes only through the pull request. There GitHub merges, and it can be told only the head. The main version is read right before, and `on` in the answer says what it was; if that is not what was tested, the engine tests the main version before it releases anything. To close this gap too, switch on "Require branches to be up to date before merging" there.
+If GitHub does not let Forge make that commit or move the main branch, GitHub merges instead, so that nothing stands still. It does so at once after a 403, and otherwise when it still refuses after two minutes. Forge's log then has the reason (`is merged by GitHub`).
+
+**A protected main branch** often takes changes only through the pull request. There GitHub merges from the start. When GitHub merges, it can be told only the head. The main version is read right before, and `on` in the answer says what it was; if that is not what was tested, the engine tests the main version before it releases anything. To close this gap too, switch on "Require branches to be up to date before merging" there.
 
 After a limit or an outage nothing is asked until the time GitHub gave, or 30 seconds, then longer each time up to 15 minutes.
 
