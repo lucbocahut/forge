@@ -263,6 +263,9 @@ class FromMac(Answers):
             if self.path == '/hello':
                 says = books[0].proofs.read(str(self.body(HELLO).get('paper')))        # a paper counts once, so it is read once
                 return self.reply(200, {'key': next((key for b in books if (key := b.hello(says))), None)})
+            if self.path == '/needed' and self.server.unneeded:
+                says = books[0].proofs.read(str(self.body(HELLO).get('paper')))
+                return self.reply(200, {'not_needed': self.server.unneeded(says)})
             if self.path not in ('/next', '/alive', '/file'):
                 return self.reply(404)
             kind, _, key = self.headers.get('Authorization', '').partition(' ')
@@ -289,9 +292,9 @@ class FromMac(Answers):
 class Mac(ThreadingHTTPServer):
     daemon_threads, request_queue_size = True, 16
 
-    def __init__(self, books, port, answers=FromMac):
-        """`books`: the Phones, and the Workshops."""
-        self.books, self.room = books, threading.BoundedSemaphore(MANY)
+    def __init__(self, books, port, answers=FromMac, unneeded=None):
+        """`books`: the Phones, and the Workshops. `unneeded(paper)` -> why nobody needs a build that is about to begin, or None."""
+        self.books, self.unneeded, self.room = books, unneeded, threading.BoundedSemaphore(MANY)
         super().__init__(('127.0.0.1', port), answers)
 
     def server_bind(self):                                     # without asking the network for the name of 127.0.0.1, which can take half a minute
