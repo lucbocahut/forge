@@ -4,16 +4,18 @@
 """
 from fnmatch import fnmatch
 import json
+import re
 import sqlite3
 
 from forge.machines import power
-from .findings import changed, judge, keep
+from .findings import changed, judge, keep, looked_again
 
 BAD = (KeyError, TypeError, ValueError, IndexError, AttributeError, sqlite3.IntegrityError)
 FLOOD = 5
 TRIES = 4            # failures of the same kind in a row before something else is done
 MOST = 8             # failures of one job before the person is asked, and jobs added to one issue; the manager hears of each
 EXTRA = ('tryout', 'privacy', 'security', 'simulator')      # the checks that a manager may add
+NO_APP = re.compile(r'(\.github|docs|scripts)/.*|.*\.sh|[^/]*\.md|\.gitignore|LICENSE|Makefile')      # files that no screen can show
 UNKNOWN = 900        # nobody said when a model can be used again: try after so long
 FAILED = ('It failed: ', 'An answer could not be used: ', 'It could not go on: ')      # how a line about a failed session begins
 STOP = {'text': 'Stop this project', 'then': 'Nothing starts there until you switch it on.', 'do': 'stop'}
@@ -195,6 +197,8 @@ class Reports:
             found = [f'{words(x["where"], 1000)}: {words(x["problem"], 4000)} Happens when: {words(x["happens_when"], 4000)}' + (f' Breaks: {x["breaks"]}.' if x.get('breaks') else '') for x in result['findings']]
             need(result['passed'] is (not found), 'passed is true exactly when there are no findings')
             self.db.add('verdict', work=s['work'], head=s['head'], name=s['about'], passed=int(result['passed']), session=s['id'], finding='\n'.join(found)[:12000])
+            wrong = looked_again(self.db, s['id'], result.get('earlier', []), result['passed'])
+            need(not wrong, wrong)
             keep(self.db, s, [(x['where'], text) for x, text in zip(result['findings'], found)], self.t)
             if result.get('seen'):         # what the phone counted, apart from what the inspector says
                 self.db.add('event', project=s['project'], kind='seen', key=f'seen:{s["id"]}', work=s['work'], at=self.t, handled_at=self.t, data={'commit': s['head'], 'builds': result['seen'], 'says': [str(x)[:1000] for x in result['looked_at'][:30]]})
@@ -358,13 +362,15 @@ class Reports:
                 continue
             checks = json.loads(p['checks'])
             asked = [words(c, 40) for c in x.get('checks', []) if c not in checks]
-            checks += [c for c in asked if c in EXTRA]
+            checks += [c for c in asked if c in EXTRA and c != 'simulator']
             if odd := [c for c in asked if c not in EXTRA]:          # nobody could ever do it, and the work would wait for ever
                 self.note(f'There is no such check: {", ".join(odd)[:200]}. The work goes on without it.', p['id'])
             wish = db.value("SELECT a.id FROM agent a JOIN allowed l ON l.agent = a.id WHERE a.name = ? AND l.project = ? AND a.role = 'builder'", x.get('wish'), p['id'])
             made.append(db.add('work', project=p['id'], title=words(x['title'], 300), why=str(x.get('why', '')), urgent=int(x.get('urgent') is True), rank=int(x.get('rank', 0)),
                                checks=checks, needs=[words(n, 40) for n in x.get('needs', [])], wish=wish, wish_by=wish and 'manager', final=int(x.get('final') is True), permit=x.get('permit') if x.get('final') is True else None,
                                minutes_limit=min(240, float(x.get('minutes', 240))), made_at=self.t))
+            if 'simulator' in asked:
+                db.add('event', project=p['id'], kind='look', key=f'look:{made[-1]}', work=made[-1], at=self.t, handled_at=self.t)
             for n in numbers:
                 db.add('work_issue', work=made[-1], project=p['id'], number=n)
         for x, work in zip(result.get('works', []), made):
@@ -483,6 +489,7 @@ class Reports:
         elif w['merged'] is None and w['dropped'] is None:
             checks, rules = json.loads(w['checks']), json.loads(db.value('SELECT checks_when FROM project WHERE id = ?', e['project']))
             more = [name for name, files in rules.items() if name not in checks and any(fnmatch('/' + x, files_) or fnmatch(x, files_) for x in f['files'] for files_ in files)]
+            more += self.look_wanted(w, checks + more, f['files'])
             data = json.loads(e['data'])
             on = data['tip'] if e['kind'] == 'update' else next(iter(f.get('with', ())), w['built_on']) if data['with'] else data['base']
             db.write('UPDATE work SET head = ?, pull = ?, checks = ?, built_on = ? WHERE id = ?', f['head'], f['pull'], json.dumps(checks + more), on, w['id'])
@@ -491,6 +498,16 @@ class Reports:
                 if on == w['built_on']:    # with a newer main version in it, some of these files may be that one's
                     changed(db, w['id'], data['base'], f['files'])
         return 'taken'
+
+    def look_wanted(self, w, checks, files):
+        """The manager wished for the simulator. That becomes a check with the first commit that changes a file of the app: the files say so, not the plan."""
+        if 'simulator' in checks or not self.db.value('SELECT 1 FROM event WHERE project = ? AND key = ?', w['project'], f'look:{w["id"]}'):
+            return []
+        if files and all(map(NO_APP.fullmatch, files)):
+            if w['head'] is None:
+                self.note('Nobody looks at it in the simulator, because it changes no file of the app.', w['project'], w['id'])
+            return []
+        return ['simulator']
 
     def on_commented(self, f):
         return self.on_effect(f)

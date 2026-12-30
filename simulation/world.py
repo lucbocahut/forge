@@ -9,7 +9,7 @@ import json
 import random
 
 from forge.engine import Engine, Store
-from forge.engine.findings import open_
+from forge.engine.findings import before, open_
 from forge.engine.needed import unneeded
 from forge.engine.reports import awaits_simulator
 
@@ -622,6 +622,12 @@ class World:
     grows = 0.0
 
     def do_check(self, c):
+        out = self.checked(c)
+        if 'passed' in out:                # it looks at what it sent back before; one that is not repaired is among the findings again
+            out['earlier'] = [{'finding': f['finding'], 'repaired': out['passed']} for f in before(self.db, self.db.value('SELECT id FROM session WHERE fence = ?', c['fence']))]
+        return out
+
+    def checked(self, c):
         p, head = c['project'], self.heads.get(c['head'])
         if c['about'] != 'test':
             if self.spec(c).get('cannot') == c['about']:

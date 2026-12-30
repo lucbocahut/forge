@@ -70,9 +70,10 @@ class Model:
             if self.plan.get('waits') and self.once('waits'):
                 return ['draft'], {'outcome': 'waits', 'summary': 'The Mac is not free.', 'missing': [], 'why': None, 'result': None}
             return ['.2' if self.once('hasty') else self.plan.get('slow', '.2'), 'commit'], done({'title': 'Add it', 'changes': ['A new file.'], 'how_tested': 'By hand.'})
+        earlier = [{'finding': f['finding'], 'repaired': True} for f in facts['to_check']]
         if self.once('refuse'):
-            return [], done({'passed': False, 'findings': [{'where': 'new file', 'problem': 'It says too little.', 'happens_when': 'Always.', 'breaks': 'issue'}], 'advice': [], 'looked_at': ['all of it']})
-        return ['phone'] if LIVE and c['about'] == 'simulator' else [], done({'passed': True, 'findings': [], 'advice': [], 'looked_at': ['all of it']})
+            return [], done({'passed': False, 'findings': [{'where': 'new file', 'problem': 'It says too little.', 'happens_when': 'Always.', 'breaks': 'issue'}], 'earlier': earlier, 'advice': [], 'looked_at': ['all of it']})
+        return ['phone'] if LIVE and c['about'] == 'simulator' else [], done({'passed': True, 'findings': [], 'earlier': earlier, 'advice': [], 'looked_at': ['all of it']})
 
 
 class Images:

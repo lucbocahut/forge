@@ -239,7 +239,9 @@ class Stuck(unittest.TestCase):
         self.assertEqual((more['commit'], more['may_be_dropped'], more['owner_is_next']), (more['tries'][-1]['commit'], True, False))
         project = SimpleNamespace(repo='atlas', about='', test='')
         told = briefs.facts(w.db, {'task': 'manage', 'project': 'atlas', 'events': [event]}, project, lambda n: {'number': n, 'title': 't', 'author': 'a', 'trusted': True, 'open': True, 'body': '', 'comments': []}, None, None)['facts']
-        self.assertEqual(([i['number'] for i in told['issues']], told['events'][0]['more']), ([1], more))
+        got = told['events'][0]['more']
+        self.assertEqual(([i['number'] for i in told['issues']], {**got, 'findings': more['findings']}), ([1], {**more, 'earlier_findings': got['earlier_findings']}))
+        self.assertEqual((got['findings'], [f['commit'] for f in got['earlier_findings']]), (more['findings'][-1:], [f['commit'] for f in more['findings'][:-1]]))
         self.assertEqual([(m['tries'][0]['ended'], m['missing'][0]['name']) for _, m in events if m['cause'] == 'lacks something'], [('It could not go on: The commit in the assignment is not here. Missing: the older commit', 'the older commit')])
         self.assertEqual(list(reasons(w.db, 1).values()) + list(reasons(w.db, 2).values()), ['It could not go on: The commit in the assignment is not here. Missing: the older commit'])
         works = {r['id'] for r in w.db.all('SELECT id FROM work')}
@@ -696,6 +698,83 @@ class Judged(unittest.TestCase):
             self.assertEqual((shown()[0][:3], shown()[1]), ('20,', '19 so far, too few to judge'))
             r['words']['unclear'], r['checks'] = 2, 19
             self.assertEqual(shown(), ['19 so far, too few to judge', 'Of 20: 10 right, 5 more than asked, 3 wrong, 2 unclear. The next commit changed the named file for 9 of 14. The Mac built 1 that it said would not build'])
+
+    def rounds(self, second):
+        """Two rounds of the simulator's inspector, each with another finding. `second`: what it says of the first one in its second look, once for each try."""
+        db = Store()
+        furnish(db)
+        p = db.value("SELECT id FROM project WHERE name = 'pocket'")
+        db.add('work', project=p, title='Pay', why='Words.', checks=['test', 'code', 'mac', 'simulator'], minutes_limit=100, made_at=0, head='h1', built_on='m0')
+        engine, look = Engine(db), lambda n, head, **x: db.add('session', **{'agent': db.value("SELECT id FROM agent WHERE role = 'simulator'") or 1, 'about': 'simulator', 'fence': f's{n}', 'project': p, 'machine': 2, 'memory_mb': 64,
+            'started_at': n * 10, 'progress_at': n * 10, 'deadline': 9e9, 'reason': '', 'task': 'check', 'work': 1, 'head': head, 'tip': 't', **x})
+        found = lambda what: [{'where': f'Pay screen, {what}', 'problem': f'{what} is wrong.', 'happens_when': 'Always.', 'breaks': 'use'}]
+        say = lambda n, what, earlier: engine.report(n * 10 + 5, {'kind': 'done', 'fence': f's{n}', 'result': {'passed': not what, 'findings': found(what) if what else [], 'earlier': earlier, 'advice': [], 'looked_at': ['all']}})
+        look(1, 'h1')
+        say(1, 'plural', [])
+        db.write("UPDATE work SET head = 'h2'")
+        for n, earlier in enumerate(second, 2):
+            look(n, 'h2')
+            say(n, 'scrolling', [{'finding': db.value("SELECT min(id) FROM event WHERE kind = 'finding'"), 'repaired': r} for r in earlier])
+        return db, engine, look, say
+
+    def test_the_manager_and_the_builder_read_the_last_round_apart(self):
+        project, text = SimpleNamespace(repo='pocket', about='', test=''), lambda n: None
+        for repaired, word in ((True, 'yes'), (False, 'no')):
+            db, engine, *_ = self.rounds([[repaired]])
+            w = db.row('SELECT * FROM work')
+            state = engine.state({'work': 1, 'data': '{"cause": "finding"}'})
+            more = briefs.facts(db, {'task': 'manage', 'project': 'pocket', 'events': [{'kind': 'failed', 'number': None, 'work': 1, 'data': json.dumps(state)}]}, project, text, None, None)['facts']['events'][0]['more']
+            self.assertEqual(([f['finding'][:23] for f in more['findings']], [(f['commit'], f['finding'][:20], f['repaired']) for f in more['earlier_findings']]), (['Pay screen, scrolling: '], [('h1', 'Pay screen, plural: ', word)]))
+            build = briefs.facts(db, {'task': 'build', 'project': 'pocket', 'work': 1, 'head': 'h2', 'tip': 't', 'reason': '', 'findings': engine.findings(w)}, project, text, lambda s: '', None)
+            self.assertEqual(([f['commit'] for f in build['sent_back']], [(f['commit'], f['by'], f['repaired']) for f in build['earlier_findings']]), (['h2'], [('h1', 'simulator', word)]))
+            anew = briefs.facts(db, {'task': 'build', 'project': 'pocket', 'work': 1, 'head': None, 'tip': 't', 'reason': '', 'findings': engine.findings(w)}, project, text, lambda s: '', None)
+            self.assertEqual(([f['commit'] for f in anew['sent_back']], anew['earlier_findings']), (['h1', 'h2'], []))
+
+    def test_an_inspector_says_of_each_whether_it_is_repaired(self):
+        db, *_ = self.rounds([[], [True]])
+        self.assertEqual([r[0] for r in db.all('SELECT ending FROM session ORDER BY id')], ['done', 'failed', 'done'])
+        self.assertEqual([f.get('repaired') for f in self.found(SimpleNamespace(db=db))], [1, None])
+        db, engine, look, say = self.rounds([[True]])
+        old, new = [r[0] for r in db.all("SELECT id FROM event WHERE kind = 'finding' ORDER BY id")]
+        db.write("UPDATE work SET head = 'h3'")
+        look(3, 'h3')
+        brief = briefs.facts(db, {'task': 'check', 'about': 'simulator', 'project': 'pocket', 'work': 1, 'head': 'h3', 'tip': 't', 'reason': '', 'fence': 's3', 'overruled': [], 'findings': engine.findings({'id': 1})},
+                             SimpleNamespace(repo='pocket', about='', test=''), lambda n: None, lambda s: '', None)
+        self.assertEqual(([f['finding'] for f in brief['to_check']], [(f['commit'], f['repaired']) for f in brief['earlier_findings']]), ([new], [('h1', 'yes')]))       # each is asked once
+        say(3, None, [{'finding': new, 'repaired': False}])       # it cannot pass with one that is not repaired
+        self.assertEqual(db.value("SELECT ending FROM session WHERE fence = 's3'"), 'failed')
+        look(4, 'h3')
+        say(4, None, [{'finding': new, 'repaired': True}])
+        self.assertEqual(db.value("SELECT passed FROM verdict WHERE head = 'h3'"), 1)
+
+    def test_what_does_not_count_is_not_asked_again(self):
+        for word, asked in (('right', 1), ('unclear', 1), ('more than asked', 0), ('wrong', 0)):
+            db, _, look, _ = self.rounds([])
+            db.write("UPDATE event SET data = json_set(data, '$.word', ?) WHERE kind = 'finding'", word)
+            self.assertEqual(len(findings.before(db, look(2, 'h2'))), asked)
+        db, _, look, _ = self.rounds([])
+        db.add('event', project=db.value('SELECT project FROM work'), kind='overruled', key='overruled:1:h1:simulator:1', work=1, at=9, data={})
+        self.assertEqual(findings.before(db, look(2, 'h2')), [])
+
+    def test_the_simulator_is_not_held_for_scripts(self):
+        """Decided from the files of the commit. It becomes a check with the first commit that changes the app."""
+        app, none = ['scripts/ship.sh', 'core/src/lib.rs'], ['scripts/ship.sh', 'tools/a.sh', 'README.md']
+        for always, commits, wanted in ((False, [none], [False]), (False, [app], [True]), (False, [none, none, app], [False, False, True]), (False, [app, none], [True, True]), (True, [none], [True])):
+            db = Store()
+            furnish(db)
+            p = db.value("SELECT id FROM project WHERE name = 'pocket'")
+            if always:
+                db.write("UPDATE project SET checks = json_insert(checks, '$[#]', 'simulator') WHERE id = ?", p)
+            db.write("INSERT INTO issue VALUES (?, 1, 1, 1, 1, 'Issue', 'a')", p)
+            boss = db.row('SELECT * FROM agent WHERE manages = ?', p)
+            db.add('session', agent=boss['id'], about='', fence='m', project=p, machine=boss['machine'], memory_mb=64, started_at=0, progress_at=0, deadline=9e9, reason='', task='manage', tip='t')
+            Engine(db).report(1, {'kind': 'done', 'fence': 'm', 'result': {'works': [{'title': 'x', 'why': 'y', 'issues': [1], 'checks': ['simulator']}]}})
+            got = []
+            for n, files in enumerate(commits):
+                db.add('effect', key=f'publish:{n}', project=p, work=1, kind='publish', made_at=0, data={'session': 'x', 'base': 'b', 'with': []})
+                Engine(db).report(n, {'kind': 'published', 'key': f'publish:{n}', 'ok': True, 'work': 1, 'head': f'h{n}', 'pull': 1, 'files': files})
+                got.append('simulator' in json.loads(db.value('SELECT checks FROM work')))
+            self.assertEqual((got, db.value("SELECT count(*) FROM history WHERE did LIKE 'Nobody looks at it in the simulator%'")), (wanted, int(not wanted[0])))
 
     def test_what_the_mac_built_after_all(self):
         w, _ = self.play()

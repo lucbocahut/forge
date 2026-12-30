@@ -152,7 +152,7 @@ class Bridge(Case):
 
     def test_only_a_pass_needs_a_screen(self):
         hands, c = SimpleNamespace(forge=SimpleNamespace(bridge=None)), {'task': 'check', 'about': 'simulator', 'fence': 's1', 'project': REPO, 'head': HEAD}
-        answer = lambda passed: {'outcome': 'done', 'summary': 'x', 'missing': [], 'why': None, 'result': {'passed': passed, 'advice': [], 'looked_at': ['every screen'],
+        answer = lambda passed: {'outcome': 'done', 'summary': 'x', 'missing': [], 'why': None, 'result': {'passed': passed, 'earlier': [], 'advice': [], 'looked_at': ['every screen'],
                                  'findings': [] if passed else [{'where': 'a', 'problem': 'b', 'happens_when': 'c', 'breaks': 'use'}]}}
         with self.assertRaises(Equipment):
             Hands.form(hands, c, answer(True))

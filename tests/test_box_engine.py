@@ -59,7 +59,7 @@ class Together(unittest.TestCase):
         elif c['about'] == 'code':
             found = [FOUND] if 'code' in self.refuse else []
             self.refuse.discard('code')
-            result = {'passed': not found, 'findings': found, 'advice': [], 'looked_at': ['new.txt']}
+            result = {'passed': not found, 'findings': found, 'earlier': [], 'advice': [], 'looked_at': ['new.txt']}
         if c['task'] == 'build' or c['about'] == 'code':       # the same form the agents are held to
             forms.check('builder' if c['task'] == 'build' else 'inspector', json.dumps({'outcome': 'done', 'summary': 'x', 'missing': [], 'why': None, 'result': result}))
         if answer := self.answers.get(c['about'] or c['task'], self.answers.get(c['task'])):
