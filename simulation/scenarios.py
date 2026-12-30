@@ -1075,9 +1075,6 @@ def _(w):
     return lambda: say(the_manager_never_heard=count(w, "event WHERE kind = 'failed' AND json_extract(data, '$.cause') = 'machine'") != 1, never_waited=not w.stays_away, asked_something=asked(w, 'stuck'))
 
 
-def chaos(seed, crash=True, without=(), layout='one mac', workshop=None):
-
-
 @scenario('A failure shows that a part of the issue was never planned')
 def _(w):
     w.at(9 * H, lambda: w.issue('atlas', forgets='until it fails', parts=[{'size': 40, 'first': 'code', 'fail': 0}, {'size': 15, 'fail': 0}]))
@@ -1113,9 +1110,7 @@ def _(w):
     return lambda: say(never_asked=not asked(w, 'missing'), asked_late=before() != 9, asked_about_something_else=len(asked(w)) != len(asked(w, 'missing')))
 
 
-def chaos(seed, crash=True, without=(), layout='one mac'):
-
-
+def chaos(seed, crash=True, without=(), layout='one mac', workshop=None):
     """A random week of disasters. The engine itself dies at random writes, all week."""
     w = World(seed, without, layout=layout, workshop=seed % 2 == 1 if workshop is None else workshop)
     r = w.rnd
