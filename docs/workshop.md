@@ -49,6 +49,8 @@ Memory of the whole build account, as macOS counts it (`footprint`), each second
 - The job was cancelled during a test: after 9 seconds nothing was left.
 - A check began to wait during a test: the test ended normally, the builder got its answer, and then the job ended.
 
+**A real Claude builder** got a small job on 30 December 2026: two more buttons, a question before one of them, remember the number, look finished also in dark and with the largest text. With the Mac it took 9.8 minutes: 4 builds with a look, 13 taps and other looks, one run of all 10 tests, all green, handed in exactly as tested. A builder without the Mac did the same job in 65 seconds and at half the price, said honestly that nothing was compiled, and its 12 tests passed at the first try too. So a small and plain job does not need this. It pays where a first try is usually wrong.
+
 ## The job in a project
 
 On the main branch, in `mac.yml`, because only this file is let in by the Mac. `permissions` needs `id-token: write`.

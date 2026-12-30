@@ -191,7 +191,7 @@ class Workshops(Phones):
     def free(self, seat):
         """Neither a build nor a test runs, and none has an answer that nobody read."""
         if seat.running and seat.running['act'] != 'files':
-            raise Wrong(f'The {seat.running["act"]} still runs. {WAIT}')
+            raise Wrong(f'`{seat.running["act"]}` still runs. {WAIT}')
         if seat.result and 'send' not in seat.result:
             raise Wrong('What you asked for before is done. Read its answer first, with `wait`.')
 
@@ -219,7 +219,7 @@ class Workshops(Phones):
                 return {'again': True, 'text': f'The Mac stopped before it was done: {seat.why} This is no failure of your code. Ask again; your files are kept.'}
             left = end - time.monotonic()
             if left <= 0:
-                return {'running': True, 'text': f'The {seat.running["act"]} still runs. {WAIT}'}
+                return {'running': True, 'text': f'`{seat.running["act"]}` still runs. {WAIT}'}
             self.change.wait(left)
 
     def state(self, fence, value):
@@ -311,7 +311,8 @@ class Workshops(Phones):
         for d in record.done(work):
             if d['files'] == name:
                 last[d['act'], tuple(d['only'])] = d['passed']
-        return {'build': last.get(('build', ()), False), 'test': any(act == 'test' for act, _ in last) and all(ok for (act, _), ok in last.items() if act == 'test')}
+        tested = any(ok for (act, _), ok in last.items() if act == 'test')                        # each test run builds everything first
+        return {'build': tested or last.get(('build', ()), False), 'test': any(act == 'test' for act, _ in last) and all(ok for (act, _), ok in last.items() if act == 'test')}
 
     def close(self, shop, why):
         with self.change:

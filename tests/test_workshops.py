@@ -329,7 +329,7 @@ class Tool(Case):
         self.assertEqual(mac.has[number(big)], big)
         self.assertNotIn(number(b'x'), mac.has)                # Git ignores it
         os.remove(self.here / 'App/picture')
-        self.assertEqual(self.call('test', only=['Tests/A']), ('The test run passed after 2 s. Tests that ran: 3. Before you hand in, these files still need a green build.', False))
+        self.assertEqual(self.call('test', only=['Tests/A']), ('The test run passed after 2 s. Tests that ran: 3. Exactly these files can be handed in now, once they are committed.', False))
         self.assertNotIn('App/picture', self.shops.seats['s1'].files)
         self.assertEqual(self.shops.record.done(7)[1]['only'], ['Tests/A'])
         self.assertTrue(self.call('test', only=['; ls'])[1])
