@@ -37,7 +37,7 @@ RESULTS = {
 
 
 def schema(kind):
-    return form(outcome={'type': 'string', 'enum': ['done', 'blocked', 'failed']}, summary=TEXT,
+    return form(outcome={'type': 'string', 'enum': ['done', 'blocked', 'failed', *(['waits'] if kind == 'builder' else [])]}, summary=TEXT,
                 missing=many(form(kind={'type': 'string', 'enum': ['tool', 'service', 'access', 'answer']}, name=TEXT, why=TEXT)),
                 why=maybe(TEXT), result=maybe(RESULTS[kind]))
 

@@ -165,7 +165,7 @@ class Picture:
         machine = next((self.machine_name(m) for m in self.machines.values() if m['name'] == x.get('machine')), 'its machine')
         agent, model, thing = self.agents.get(x.get('agent'), {}).get('name', 'an agent'), called(x.get('model', '')), x.get('thing', '')
         if r['code'] == 'in use':
-            return 'Waits for a browser' if thing == 'browser' else f'Waits for {called(thing)}'
+            return 'Waits for ' + {'browser': 'a browser', 'workshop': 'the Mac'}.get(thing, called(thing))
         if r['code'] in ('no room', 'room kept'):
             return 'Waits for memory'
         return 'Waits: ' + {'machine off': f'{machine} is off', 'used up': f'{model} is used up' + (f' until {self.at(r["until"])}' if r['until'] and self.sure.get(x.get('model')) else ''),

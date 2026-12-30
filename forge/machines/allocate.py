@@ -107,7 +107,8 @@ def power(table, option, name):
     if has['level'] in ('very little', 'empty'):
         return blocked('power', 'very little power', f'the battery of {name} is nearly empty', [name], machine=name)
     if has['level'] == 'little' and heavy(option):
-        others = [b['id'] for b in table.live if heavy(b) and host(table.machines, b['machine']) == name]
+        others = [b['id'] for b in table.live if heavy(b) and host(table.machines, b['machine']) == name
+                  and not ('xcode' in option['needs'] and 'workshop' in b['needs'])]      # that builder may itself wait for this check
         if others:
             return blocked('power', 'little power', f'{name} has little power, so one heavy job at a time', others, machine=name)
     if 'xcode' in option['needs'] and has['theirs_until'] is not None and table.now < has['theirs_until']:

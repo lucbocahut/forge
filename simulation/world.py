@@ -31,7 +31,7 @@ class Crash(BaseException):
     """The engine's process dies here."""
 
 
-def furnish(db, day_minutes=None, layout='one mac'):
+def furnish(db, day_minutes=None, layout='one mac', workshop=False):
     """The crew, the machines and the projects, as an empty shop begins."""
     with db.together():
         db.set('mode', 'running')
@@ -39,6 +39,8 @@ def furnish(db, day_minutes=None, layout='one mac'):
             db.set('day_minutes', day_minutes)
         ids = {}
         for name, (size, fixed, inside, offers) in MACHINES[layout].items():
+            if workshop and name == 'linux':
+                offers = {**offers, 'workshop': 1}
             ids[name] = db.add('machine', name=name, size_mb=size * GB, fixed_mb=fixed * GB, inside=ids.get(inside), processors=8, offers=offers)
         for name in ('claude', 'codex'):
             db.add('model', name=name)
@@ -46,19 +48,20 @@ def furnish(db, day_minutes=None, layout='one mac'):
             p = db.add('project', name=name, rank=rank, state='on', ship=ship, scans=scans, checks=['test', 'code'] + ['mac'] * (name == MAC_PROJECT), checks_when={'security': ['**/auth*']}, tip=f'{name}@0', live=f'{name}@0')
             db.add('agent', name=f'Manager of {name}', role='manager', model='claude', machine=ids['linux'], memory_mb=2 * GB, manages=p)
         for name, role, model, machine, memory, can in CREW:
-            a = db.add('agent', name=name, role=role, model=model, machine=ids.get(machine), memory_mb=memory * GB, can=can, needs=NEEDS.get(name, []))
+            on_linux = workshop and name == 'Ember'            # it writes on Linux, and tries things on the Mac
+            a = db.add('agent', name=name, role=role, model=model, machine=ids['linux'] if on_linux else ids.get(machine), memory_mb=memory * GB, can=can, needs=['workshop'] if on_linux else NEEDS.get(name, []))
             for p in range(1, len(PROJECTS) + 1):
                 db.add('allowed', project=p, agent=a)
 
 
 class World:
-    def __init__(self, seed=0, without=(), day_minutes=None, path=':memory:', layout='one mac'):
+    def __init__(self, seed=0, without=(), day_minutes=None, path=':memory:', layout='one mac', workshop=False):
         self.layout = MACHINES[layout]
         self.home = 'mac' if layout == 'one mac' else 'linux'          # where the engine itself runs
         self.rnd, self.now, self.start_at = random.Random(seed), 0.0, 1_800_000_000.0
         self.without, self.path = without, path
         self.db = Store(path)
-        furnish(self.db, day_minutes, layout)
+        furnish(self.db, day_minutes, layout, workshop)
         if 'circle' in without:
             self.db.db.execute('DROP TRIGGER no_circle')     # this rule is a guard of the store
         self.engine = Engine(self.db, without)
@@ -80,6 +83,10 @@ class World:
         self.public_fails, self.install_fails, self.takes = 0.0, False, True
         self.vague = False                    # a model at its limit does not say until when
         self.builds, self.mac_free, self.mac_silent = {}, 0.0, 0.0     # what GitHub's runner on the Mac did with each commit; how often the Mac itself fails
+        self.workshop, self.desks, self.shop = workshop, {}, None      # a builder that tries things on the Mac: what is left of each of its jobs, and who has the Mac
+        self.line, self.behind, self.mac_minutes = [], [], (15, 20)    # builds that came meanwhile; minutes they waited for a workshop; how long a build takes, at least and by chance
+        self.blind = None                     # how often an iPhone builder without a workshop hands in what the Mac refuses. None: as often as other mistakes
+        self.stays_away = 0                   # how often a builder gave its place back
         self.wishes = 0                       # how often the manager names a builder after a failure
         self.begun, self.told, self.ways = {}, set(), ('go on',)       # sessions of builders for each work; works with new words; what a manager does with work that failed four times
         self.left_out = set()                 # checks that a manager left out, for each work
@@ -211,7 +218,7 @@ class World:
             moved = [f for f, c in m['live'].items() if not c['hangs']]
             for f in moved:
                 c = m['live'][f]
-                if c['task'] == 'build' and self.now < c['ends']:
+                if c['task'] == 'build' and self.now < c['ends'] and c['ends'] < 1e9:
                     self.saved[c['work']] = max(0, c['ends'] - self.now)
             self.tell(kind='machine', name=name, version=m['version'], boot=m['boot'], up=True, disk=m['disk'], running=list(m['live']), moved=moved)
         self.at(self.now + 5, self.beat, name)
@@ -228,7 +235,7 @@ class World:
                 self.tell(1, kind='machine', name=n, version=m['version'], up=False)
             self.at(self.now + minutes, m.update, {'up': True})
             if n == 'mac':
-                for b in (b for builds in self.builds.values() for b in builds if b['end'] > self.now):
+                for b in (b for builds in self.builds.values() for b in builds if self.now < b['end'] < 1e9):
                     b.update(end=self.now + minutes, result='machine')
                 self.mac_free = max(self.mac_free, self.now + minutes)
         if self.home == name:                 # the engine lives there, so nobody reports it
@@ -250,7 +257,7 @@ class World:
                 self.wrong('two agents on one job')
         if sum(self.memory[o['agent']] for o in m['live'].values()) + self.memory[c['agent']] > self.capacity(c['machine']):
             self.wrong('more memory than there is')
-        for what in NEEDS.get(c['agent'], []):
+        for what in NEEDS.get(c['agent'], []) if not self.workshop or c['agent'] != 'Ember' else ():
             if what not in self.layout[c['machine']][3] or sum(what in NEEDS.get(o['agent'], []) for o in m['live'].values()) >= self.layout[c['machine']][3][what]:
                 self.wrong(f'more {what} than there is')
         if c['limits']['memory_mb'] != self.memory[c['agent']] * GB:
@@ -258,7 +265,74 @@ class World:
         away = c['model'] and not self.models[c['model']]['ok']
         m['live'][fence] = {**c, 'hangs': False, 'ends': self.now + (.5 if away else self.time_for(c)), 'stopping': False}
         self.tell(kind='seen', fence=fence, version=m['version'])
+        if self.workshop and c['agent'] == 'Ember' and c['project'] == MAC_PROJECT and c['task'] == 'build' and not away:
+            if not c['continues'] or c['work'] not in self.desks:
+                length = m['live'][fence]['ends'] - self.now
+                self.desks[c['work']] = {'write': .6 * length, 'tries': 6}
+            m['live'][fence]['ends'] = 1e12
+            return self.at(self.now + 1, self.at_desk, fence, c['machine'], 0)
         self.at(m['live'][fence]['ends'], self.finish, fence, c['machine'])
+
+    def at_desk(self, fence, machine, waited):
+        """One minute of a builder with a workshop: it writes, then it needs the Mac: 3 minutes for the first build there, and each small change takes a minute to write and 20 seconds to try."""
+        c, mine = self.machines[machine]['live'].get(fence), self.shop if self.shop and self.shop['fence'] == fence else None
+        if not c or c['hangs'] or c['stopping'] or c['ends'] <= self.now:
+            return (mine or self.line and not self.shop) and self.close_shop()
+        desk, again = self.desks[c['work']], lambda n=0: self.at(self.now + 1, self.at_desk, fence, machine, n)
+        if desk['write'] > 0:
+            desk['write'] -= 1
+            return again()
+        if mine and not 0 < mine['first'] < 3 and self.engine.workshop(c['project'], 'open'):
+            self.close_shop()                  # after what it is doing now
+            mine = None
+        if mine:
+            if mine['first'] > 0:
+                mine['first'] -= 1
+            else:
+                desk['tries'] -= .75
+            if desk['tries'] <= 0:
+                self.close_shop()
+                c['ends'] = self.now
+                self.saved.pop(c['work'], None)
+                return self.finish(fence, machine)
+            return again()
+        if self.machines['mac']['up'] and not self.engine.workshop(c['project'], 'new') and self.lane():
+            self.shop = {'fence': fence, 'first': 3, 'since': self.now}
+            return again()
+        if self.line and not self.shop and (waited >= 10 or self.engine.workshop(c['project'], 'new')):
+            self.close_shop()                  # it does not come after all
+        if waited < 10:
+            return again(waited + 1)
+        self.stays_away += 1
+        c['ends'] = self.now
+        self.tell(kind='done', fence=fence, result={'waits': 'mac'})
+
+    def lane(self):
+        """Whether nothing is built on the Mac now. What did not begin yet goes behind the workshop."""
+        coming = sorted((b for builds in self.builds.values() for b in builds if self.now < b['end'] < 1e9), key=lambda b: b['begin'])
+        for b in coming:
+            if b['begin'] > self.now:
+                b.update(begin=1e12, end=1e12, put=self.now)
+                self.line.append(b)
+        self.mac_free = max((b['end'] for b in coming if b['end'] < 1e9), default=self.now)
+        return self.mac_free <= self.now
+
+    def close_shop(self):
+        if self.shop:
+            self.shop, self.mac_free = None, self.now
+        line, self.line = self.line, []
+        for b in line:
+            self.behind.append(self.now - b['put'])
+            self.enter(b)
+
+    def power(self, battery, charger_w=0):
+        self.tell(kind='power', machines=['mac', 'linux'] if self.layout['linux'][2] else ['mac'], battery=battery, charger_w=charger_w, used_w=40, speed=1, theirs=False)
+
+    def battery(self, start, points):
+        """The battery over time: [(minute after start, part)], told every two minutes and straight in between."""
+        for (a, x), (b, y) in zip(points, points[1:]):
+            for t in range(a, b, 2):
+                self.at(start + t, self.power, x + (y - x) * (t - a) / (b - a), 90 if y > x else 0)
 
     def capacity(self, name):
         size, fixed, _, _ = self.layout[name]
@@ -365,7 +439,7 @@ class World:
             return {'failed': 'It cannot be done with what is here.', 'cannot': True, 'missing': [{'kind': 'tool', 'name': spec['ability'], 'why': 'The job needs it.'}]}
         left = self.heads[c['head']].get('left', 0) if c['head'] else spec.get('rounds', 0)
         chance = spec.get('fail', .15) * (.5 if n else 1)
-        bugs = {'code'} if spec.get('impossible') or spec.get('hard_for') == c['model'] else {k for k in ('test', 'code', *(['mac'] if p == MAC_PROJECT else []), *spec.get('checks', ())) if self.rnd.random() < chance / 2}
+        bugs = {'code'} if spec.get('impossible') or spec.get('hard_for') == c['model'] else {k for k in ('test', 'code', *(['mac'] if p == MAC_PROJECT else []), *spec.get('checks', ())) if self.rnd.random() < (self.sight(c, n) if k == 'mac' and self.sight(c, n) is not None else chance / 2)}
         if spec.get('astray') and work not in self.told:       # it asks for something that the issue never said; only better words help
             bugs = {'code'}
         if spec.get('twice'):
@@ -384,6 +458,10 @@ class World:
         self.saved.pop(work, None)
         self.machines[c['machine']]['disk'] += self.grows
         return {'head': made, 'title': c['title'], 'changes': ['What changed.'], 'how_tested': 'With the tests.'}
+
+    def sight(self, c, n):
+        """How often the Mac refuses what this builder hands in. Whoever tried it there knows it nearly always."""
+        return .05 if self.workshop and c['agent'] == 'Ember' else self.blind and self.blind * (.5 if n else 1)
 
     def do_publish(self, c):
         """GitHub signs the commit, so it gets another number. A branch that is closed, merged or changed takes nothing."""
@@ -409,12 +487,18 @@ class World:
         """GitHub's runner on the Mac takes one build after another."""
         if p != MAC_PROJECT:
             return
-        begin = max(self.now + .5, self.mac_free)
-        self.mac_free = begin + 15 + 20 * self.rnd.random()
+        long = self.mac_minutes[0] + self.mac_minutes[1] * self.rnd.random()
         result = 'machine' if self.rnd.random() < self.mac_silent else 'failed' if 'mac' in self.heads[head]['bugs'] else 'passed'
-        self.builds.setdefault(head, []).append({'begin': begin, 'end': self.mac_free, 'result': result})
-        if result != 'passed':
-            self.tell(self.mac_free - self.now, kind='checks', project=p, work=work, head=head, state='failed', failed=['mac'])
+        b = {'begin': 1e12, 'end': 1e12, 'result': result, 'put': self.now, 'long': long, 'about': (p, work, head)}
+        self.builds.setdefault(head, []).append(b)
+        self.line.append(b) if self.shop or self.line else self.enter(b)
+
+    def enter(self, b):
+        b['begin'] = max(self.now + .5, self.mac_free)
+        self.mac_free = b['end'] = b['begin'] + b['long']
+        if b['result'] != 'passed':
+            p, work, head = b['about']
+            self.tell(b['end'] - self.now, kind='checks', project=p, work=work, head=head, state='failed', failed=['mac'])
 
     def obey_look(self, c):
         """What `forge/mac` reads on GitHub. It says nothing while a build waits or runs."""

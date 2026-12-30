@@ -135,6 +135,11 @@ class Reports:
         if f.get('away'):                  # the model refused: nobody's failure
             self.end(s, 'away')
             return 'taken'
+        if isinstance(f['result'], dict) and f['result'].get('waits') == 'mac' and s['task'] == 'build' and self.db.value("SELECT 1 FROM agent a, json_each(a.needs) n WHERE a.id = ? AND n.value = 'workshop'", s['agent']):
+            self.end(s, 'away')            # nobody's failure: its files are kept, and the same agent goes on
+            self.db.add('event', project=s['project'], kind='waits', key=f'waits:{s["id"]}', work=s['work'], at=self.t, handled_at=self.t)
+            self.note('It waits for the Mac. Its files are kept.', s['project'], s['work'])
+            return 'taken'
         if isinstance(f['result'], dict) and f['result'].get('failed'):
             why = str(f['result']['failed'])[:600]
             if f['result'].get('cannot') is True and s['task'] == 'check' and self.left_out_before(s):
@@ -205,6 +210,9 @@ class Reports:
         back = w and db.value('SELECT max(session) FROM verdict WHERE work = ? AND head = ? AND NOT passed', w['id'], w['head'])
         if w and w['stage'] == 'workshop' and not (back and self.rests(w)):
             return 'known'                 # somebody repairs it already
+        if w and w['stage'] == 'inspection':       # the Mac is done with this commit, so it is free for others
+            since = db.value("SELECT max(ended_at) FROM effect WHERE work = ? AND kind IN ('publish', 'update', 'again')", w['id'])
+            db.write("INSERT INTO event (project, kind, key, work, data, at, handled_at) VALUES (?, 'mac said', ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING", w['project'], f'mac said:{w["head"]}:{since}', w['id'], json.dumps({'head': w['head'], 'state': result['state']}), self.t, self.t)
         if back and w['stage'] == 'workshop' and result['state'] == 'passed':
             self.db.write('''INSERT INTO public VALUES (?, ?, 'passed', '{"mac": ""}', ?) ON CONFLICT DO UPDATE SET state = 'passed', failed = excluded.failed''', w['id'], w['head'], back)
             return 'taken'                 # it is only said to the manager: this commit was sent back for something else
