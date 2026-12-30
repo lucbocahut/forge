@@ -995,6 +995,9 @@ class World:
                     out.append(f'lost: {p} {n} was never planned')
                 elif set(stages) <= {'shipped', 'dropped'}:
                     why = db.value('SELECT dropped FROM work WHERE id = ?', i['works'][-1])
+                    if db.value('''SELECT 1 FROM question q JOIN question_work x ON x.question = q.id WHERE x.work = ?
+                            AND json_extract(q.options, '$[' || json_extract(q.data, '$.later') || '].do') = 'drop' ''', i['works'][-1]):
+                        why = 'you chose to'       # after it was made smaller: work that is over never changes
                     if 'shipped' in stages and not set(i['works']) & self.by_person or why != 'you chose to' and not i['declined']:
                         out.append(f'lost: {p} {n} {stages} {why}')
                 else:
