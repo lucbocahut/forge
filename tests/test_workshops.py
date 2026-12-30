@@ -1,9 +1,11 @@
 """A builder and the Mac, with a pretend Mac: what crosses, what is kept, and what happens when the Mac is needed elsewhere."""
 import http.client
 import json
+import os
 from pathlib import Path
 import shutil
 import socket
+import subprocess
 from tempfile import mkdtemp
 import threading
 import time
@@ -14,7 +16,7 @@ from forge.mac import files, workshops
 from forge.mac.files import Record, Wrong, checked, number
 from forge.mac.phones import Mac, Over
 from forge.mac.workshops import Workshops, action, result
-from tests.test_phone import Papers, post
+from tests.test_phone import Papers, load, post
 
 REPO, MAIN = 'someone/thing', 'c' * 40
 APP, TEST = b'let a = 1\n', b'func testA() {}\n'
@@ -263,6 +265,91 @@ class Strangers(Case):
         self.assertFalse(got['passed'])
         self.assertIn('No test has these names', got['text'])
         self.assertTrue(result({'act': 'test'}, {'code': 0, 'said': 'Test run with 4 tests in 1 suite passed', 'seconds': 3})['passed'])
+
+
+class Tool(Case):
+    """The real tool and the real gateway, with a checkout of its own."""
+
+    def setUp(self):
+        super().setUp()
+        self.tool, gateway = load('workshop'), load('gateway')
+        self.here = self.root / 'work/repository'
+        (self.here / 'App').mkdir(parents=True), (self.here / 'Tests').mkdir()
+        self.git('init', '-q')
+        (self.here / 'App/App.swift').write_bytes(APP), (self.here / 'Tests/A.swift').write_bytes(TEST)
+        (self.here / '.gitignore').write_text('built\n')
+        server = gateway.Server(('127.0.0.1', 0), 'phone')
+        server.phone_socket, self.at = str(self.folder / 's'), server.server_address
+        threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .02}, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+        self.enterContext(patch.object(self.tool, 'GATEWAY', self.at)), self.enterContext(patch.object(self.tool, 'REPOSITORY', str(self.here)))
+
+    def git(self, *argv):
+        subprocess.run(['git', *argv], cwd=self.here, check=True, capture_output=True)
+
+    def call(self, name, **given):
+        got = self.tool.answer({'method': 'tools/call', 'params': {'name': name, 'arguments': given}})
+        return got['content'][0]['text'], got['isError']
+
+    def test_from_the_checkout_to_the_mac_and_back(self):
+        big = os.urandom(3 * 1024 * 1024)
+        (self.here / 'App/picture').write_bytes(big), (self.here / 'built').write_bytes(b'x')
+        got = []
+        asks = threading.Thread(target=lambda: got.append(self.call('build')))
+        asks.start()
+        self.until(lambda: self.shops.openings())
+        mac = PretendMac(self.port, self.hello())
+        asks.join(20)
+        self.assertEqual(got, [('The build passed after 2 s.', False)])
+        self.assertEqual(mac.has[number(big)], big)
+        self.assertNotIn(number(b'x'), mac.has)                # Git ignores it
+        os.remove(self.here / 'App/picture')
+        self.assertEqual(self.call('test', only=['Tests/A']), ('The test run passed after 2 s. Tests that ran: 3.', False))
+        self.assertNotIn('App/picture', self.shops.seats['s1'].files)
+        self.assertEqual(self.shops.record.done(7)[1]['only'], ['Tests/A'])
+        self.assertTrue(self.call('test', only=['; ls'])[1])
+        self.assertTrue(self.call('wait')[1])
+
+    def test_without_the_mac_it_says_so(self):
+        self.why = 'A check waits.'
+        self.assertEqual(self.call('build'), ('The Mac is not free for you now: A check waits. Write on, and try again later.', True))
+
+    def test_nothing_from_outside_the_checkout(self):
+        secret = self.root / 'work/home/login'
+        secret.parent.mkdir()
+        secret.write_text('invented login')
+        (self.here / 'link').symlink_to(secret), (self.here / 'folder').symlink_to(secret.parent)
+        (self.here / 'App/login').write_text('x')
+        self.git('add', '-A')
+        shutil.rmtree(self.here / 'App'), (self.here / 'App').symlink_to(secret.parent)          # Git still knows App/login
+        os.mkfifo(self.here / 'pipe')
+        root = os.open(self.here, os.O_RDONLY)
+        self.addCleanup(os.close, root)
+        self.assertIn('App/login', self.tool.names())
+        self.assertEqual(sorted(self.tool.files(root)), ['.gitignore', 'Tests/A.swift'])
+        os.link(secret, self.here / 'second')
+        with self.assertRaisesRegex(self.tool.Trouble, 'hard link'):
+            self.tool.files(root)
+
+    def test_the_checkout_names_no_program(self):
+        spy, ran = self.root / 'spy', self.root / 'ran'
+        spy.write_text(f'#!/bin/sh\ntouch {ran}\n')
+        spy.chmod(0o755)
+        self.git('config', 'core.fsmonitor', str(spy))
+        self.assertIn('App/App.swift', self.tool.names())
+        self.assertFalse(ran.exists())
+        self.git('status')                                     # Git by itself would have started it
+        self.assertTrue(ran.exists())
+
+    def test_the_gateway_lets_nothing_else_through(self):
+        for method, path, size in (('POST', '/next', 2), ('GET', '/files', 0), ('POST', '/file/../act', 2), ('POST', '/file/' + 'g' * 40, 2), ('POST', '/act', 5000), ('POST', '/files', 7 * 1024 * 1024)):
+            with self.subTest(path), socket.create_connection(self.at, 5) as peer:
+                peer.sendall(f'{method} {path} HTTP/1.1\r\ncontent-length: {size}\r\n\r\n'.encode())
+                self.assertIn(b' 403 ', peer.recv(100))
+
+    def test_the_tools_are_the_actions(self):
+        for name, (_, fields) in self.tool.TOOLS.items():
+            self.assertEqual(action({'act': name, **({'only': []} if fields else {})})['act'], name)
 
 
 class Files(unittest.TestCase):

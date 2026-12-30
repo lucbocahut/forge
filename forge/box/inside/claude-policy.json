@@ -4,7 +4,8 @@
   "allowManagedPermissionRulesOnly": true,
   "allowManagedMcpServersOnly": true,
   "allowedMcpServers": [
-    {"serverCommand": ["/usr/local/bin/python3", "-I", "/opt/forge/phone.py"]}
+    {"serverCommand": ["/usr/local/bin/python3", "-I", "/opt/forge/phone.py"]},
+    {"serverCommand": ["/usr/local/bin/python3", "-I", "/opt/forge/workshop.py"]}
   ],
   "strictKnownMarketplaces": [],
   "disableClaudeAiConnectors": true,
@@ -15,6 +16,7 @@
     "allow": [
       "Bash",
       "mcp__phone",
+      "mcp__mac",
       "Read(//work/repository/**)",
       "Edit(//work/repository/**)"
     ],

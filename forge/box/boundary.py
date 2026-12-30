@@ -189,9 +189,9 @@ class Boundary:
             raise Refused('the image or the limits are not usable')
         if settings['network'] not in ('packages', 'none') or settings['code'] not in ('write', 'read', 'none'):
             raise Refused('unknown network or code access')
-        phone = settings.get('phone')                          # the folder with this session's door to an iPhone, see forge/mac/phones.py
+        phone = settings.get('phone') or settings.get('mac')   # the folder with this session's door to an iPhone (forge/mac/phones.py) or a Mac (workshops.py)
         if phone and (not program or ',' in str(phone)):
-            raise Refused('only a model program gets a phone')
+            raise Refused('only a model program gets a phone or a Mac')
         if ',' in str(folder) or (self.packages and ',' in str(self.packages)):
             raise Refused('a folder name with a comma')
         self.qualify()

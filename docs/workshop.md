@@ -1,6 +1,6 @@
 # A builder works with the Mac
 
-Issue 140. A builder for iPhone apps writes on Linux, where Swift for an iPhone cannot be built. With a workshop it can build and test on the Mac while it works. **Nothing uses this yet:** so far there is Forge's side, tested with a pretend Mac.
+Issue 140. A builder for iPhone apps writes on Linux, where Swift for an iPhone cannot be built. With a workshop it can build and test on the Mac while it works. **Nothing uses this yet:** so far there are the builder's tools and Forge's side, tested with a pretend Mac.
 
 ## How it goes
 
@@ -25,6 +25,8 @@ Code of a workshop is not on GitHub. So Forge keeps, in a folder only its own ac
 - Paths outside the checkout, links, anything of `.git` or `.github`, and two names that a Mac takes for one.
 - Any action but the named ones. Test names are letters, digits and `_`; no command ever comes from the builder.
 - A file that the Mac was not told about, or that nobody asked the builder for.
+
+The tool runs outside the sandbox of the agent's own commands, in a checkout that the agent can change. So it follows no link there, takes no file with a second name, and starts no program that the checkout's Git settings name.
 
 ## Where it runs
 
