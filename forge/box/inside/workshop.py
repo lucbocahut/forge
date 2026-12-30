@@ -12,13 +12,18 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import phone
+
 GATEWAY, REPOSITORY = ('forge-egress', 8083), '/work/repository'
 BIGGEST, PATIENCE = 20 * 1024 * 1024, 60
 TESTS = {'only': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Such as AppTests, AppTests/LoginTests or AppTests/LoginTests/testEmpty. An empty list runs all of them, which takes long.'}}
 TOOLS = {
     'build': ('Build the app and its tests on a Mac, with your files as they are now. Errors come back with file and line. The first build takes longest; after a small change it takes seconds.', {}),
     'test': ('Build, then run the tests you name in the iPhone simulator, with your files as they are now.', TESTS),
-    'wait': ('The answer to a build or a test that was still running.', {}),
+    'open': ('Build, then open the app in the iPhone simulator, with your files as they are now. Answers with a picture and the list of what is on the screen, and so do all tools below.', {}),
+    'wait': ('The answer to what was still running.', {}),
+    **{**phone.TOOLS, 'dark': ('Switch the open app to dark mode. `open` brings light mode back, which takes about a minute.', {})},
 }
 
 
@@ -113,13 +118,14 @@ def send():
 
 
 def do(name, given):
+    """-> what the builder sees, and whether something is wrong. Only a build needs the files: what is open stays as it was built."""
     try:
-        if name != 'wait' and (text := send()):
-            return text, True
+        if name in ('build', 'test', 'open') and (text := send()):
+            return phone.shown({'text': text}), True
         got = ask('/act', json.dumps({**given, 'act': name}))
-        return got['text'], not got.get('passed') and not got.get('running')
+        return phone.shown(got), not any(got.get(k) for k in ('passed', 'running', 'picture'))
     except Trouble as why:
-        return str(why), True
+        return phone.shown({'text': str(why)}), True
 
 
 def answer(message):
@@ -133,8 +139,8 @@ def answer(message):
         return {'tools': [{'name': n, 'description': d, 'inputSchema': {'type': 'object', 'properties': f, 'required': list(f), 'additionalProperties': False},
                            'annotations': {'readOnlyHint': True, 'destructiveHint': False, 'openWorldHint': False}} for n, (d, f) in TOOLS.items()]}
     if what == 'tools/call' and given.get('name') in TOOLS:
-        text, wrong = do(given['name'], given.get('arguments') or {})
-        return {'content': [{'type': 'text', 'text': text}], 'isError': wrong}
+        content, wrong = do(given['name'], given.get('arguments') or {})
+        return {'content': content, 'isError': wrong}
     return None
 
 

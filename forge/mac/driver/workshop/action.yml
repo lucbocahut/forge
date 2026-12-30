@@ -10,6 +10,9 @@ inputs:
   device:
     description: The kind of iPhone to test on
     default: iPhone 17
+  app:
+    description: The name of the built app, such as MyApp.app. Only needed when the scheme makes several
+    default: ""
   prepare:
     description: A command to run before the first build, such as one that makes a library
     default: ""
@@ -31,6 +34,7 @@ runs:
         FORGE_PROJECT: ${{ inputs.project }}
         FORGE_SCHEME: ${{ inputs.scheme }}
         FORGE_DEVICE: ${{ inputs.device }}
+        FORGE_APP: ${{ inputs.app }}
         FORGE_PREPARE: ${{ inputs.prepare }}
         FORGE_SOURCES: ${{ inputs.sources }}
         FORGE_EACH: ${{ inputs.each }}

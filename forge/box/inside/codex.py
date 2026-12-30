@@ -13,8 +13,8 @@ The tools of `phone` are in `exec`: `tools.mcp__phone__look({})`, `tap({x, y})`,
 const r = await tools.mcp__phone__look({}); for (const c of r.content) c.type === "image" ? image(c) : text(c.text)'''
 MAC = '''
 
-The tools of `mac` are in `exec`: `tools.mcp__mac__build({})`, `tools.mcp__mac__test({only: ["AppTests/LoginTests"]})` and `tools.mcp__mac__wait({})`. You see the answer only when you pass it on:
-const r = await tools.mcp__mac__build({}); for (const c of r.content) text(c.text)'''
+The tools of `mac` are in `exec`: `tools.mcp__mac__build({})`, `test({only: ["AppTests/LoginTests"]})`, `open({})`, `wait({})`, and for the open app `look({})`, `tap({x, y})`, `hold({x, y})`, `swipe({x, y, tox, toy})`, `type({text})`, `erase({})`, `back({})`, `restart({})`, `dark({})`, `large_text({on})`, all with the same beginning. You see the answer only when you pass it on:
+const r = await tools.mcp__mac__build({}); for (const c of r.content) c.type === "image" ? image(c) : text(c.text)'''
 TOOLS = {'phone': (PHONE, '/opt/forge/phone.py'), 'mac': (MAC, '/opt/forge/workshop.py')}       # the policy allows exactly these
 
 

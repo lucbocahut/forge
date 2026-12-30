@@ -3,6 +3,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import socket
 import subprocess
@@ -12,11 +13,11 @@ import time
 import unittest
 from unittest.mock import patch
 
-from forge.mac import files, workshops
+from forge.mac import actions, files, workshops
 from forge.mac.files import Record, Wrong, checked, number
 from forge.mac.phones import Mac, Over
 from forge.mac.workshops import Workshops, action, result
-from tests.test_phone import Papers, load, post
+from tests.test_phone import JPEG, Papers, load, post, seen
 
 REPO, MAIN = 'someone/thing', 'c' * 40
 APP, TEST = b'let a = 1\n', b'func testA() {}\n'
@@ -24,6 +25,28 @@ APP, TEST = b'let a = 1\n', b'func testA() {}\n'
 
 def state(**more):
     return {p: [number(raw), False] for p, raw in {'App/App.swift': APP, 'Tests/A.swift': TEST, **more}.items()}
+
+
+DRIVER = '''import json, os, time, urllib.request as u
+file, port = os.environ['TEST_RUNNER_FORGE_KEY_FILE'], os.environ['TEST_RUNNER_FORGE_PORT']
+key, said, dark = open(file).read(), {'n': 0}, False
+os.remove(file)
+assert os.environ['TEST_RUNNER_FORGE_APP'] == 'com.example.App' and 'GITHUB_TOKEN' not in os.environ
+while True:
+    try:
+        with u.urlopen(u.Request(f'http://127.0.0.1:{port}/next', json.dumps(said).encode(), {'Authorization': 'Bearer ' + key})) as answer:
+            todo = json.loads(answer.read() or b'null')
+    except OSError:
+        break
+    said = {'n': 0}
+    if todo:
+        if todo['act'] == 'dark':
+            dark = True
+            open(file + '.wish', 'w').write('dark')
+            while os.path.exists(file + '.wish'): time.sleep(.05)
+        said = {'n': todo['n'], 'picture': 'PICTURE', 'width': 644, 'height': 1400, 'front': True, 'dark': dark, 'large_text': False, 'problem': None,
+                'things': [{'kind': 'button', 'name': json.dumps(todo), 'x': 1, 'y': 2, 'w': 3, 'h': 4}]}
+'''
 
 
 class PretendMac(threading.Thread):
@@ -60,8 +83,8 @@ class PretendMac(threading.Thread):
                 for one in wants - set(self.has):
                     self.has[one] = self.fetch(one)
                 self.did.append(todo['act'])
-                code, text = self.say(todo, {n: self.has[n] for n in wants})
-                said = {'n': todo['n'], 'code': code, 'said': text, 'seconds': 2}
+                got = self.say(todo, {n: self.has[n] for n in wants})
+                said = {'n': todo['n'], 'seen': got} if isinstance(got, dict) else {'n': todo['n'], 'code': got[0], 'said': got[1], 'seconds': 2}
 
 
 class Case(unittest.TestCase):
@@ -312,6 +335,14 @@ class Tool(Case):
         self.assertTrue(self.call('test', only=['; ls'])[1])
         self.assertTrue(self.call('wait')[1])
 
+    def test_a_picture_comes_back_and_only_a_build_needs_the_files(self):
+        self.open(say=lambda todo, _: seen(todo['n']) if todo['act'] != 'open' else (0, ''))
+        with patch.object(self.tool, 'send', lambda: self.fail('it sent the files')):
+            got = self.tool.answer({'method': 'tools/call', 'params': {'name': 'tap', 'arguments': {'x': 1, 'y': 2}}})
+            self.assertEqual(([c['type'] for c in got['content']], got['content'][1]['data'], got['isError']), (['text', 'image'], JPEG, False))
+            for bad in ({'x': 1}, {'x': 1, 'y': '; ls'}, {'x': 1, 'y': 2, 'simulator': 'other'}):
+                self.assertTrue(self.call('tap', **bad)[1])
+
     def test_without_the_mac_it_says_so(self):
         self.why = 'A check waits.'
         self.assertEqual(self.call('build'), ('The Mac is not free for you now: A check waits. Write on, and try again later.', True))
@@ -350,8 +381,10 @@ class Tool(Case):
                 self.assertIn(b' 403 ', peer.recv(100))
 
     def test_the_tools_are_the_actions(self):
+        some = {'only': [], 'x': 1, 'y': 1, 'tox': 1, 'toy': 1, 'text': 'a', 'on': True}
         for name, (_, fields) in self.tool.TOOLS.items():
-            self.assertEqual(action({'act': name, **({'only': []} if fields else {})})['act'], name)
+            self.assertEqual(action({'act': name, **{f: some[f] for f in fields}})['act'], name)
+        self.assertEqual(set(self.tool.TOOLS), {'build', 'test', 'open', 'wait', *actions.ACTIONS})
 
 
 class Files(unittest.TestCase):
@@ -402,12 +435,23 @@ class OnTheMac(Case):
         (self.place / 'link').symlink_to('App')
         for argv in (('init', '-q'), ('add', '-A')):
             subprocess.run(['git', *argv], cwd=self.place, check=True, capture_output=True)
-        self.program('xcodebuild', '''case "$*" in *test-without*) printf "Test Case '%s' passed (0.1 seconds).\\n" a b;; esac
+        self.program('xcodebuild', '''case "$*" in *Phone.xcodeproj*test-without*) exec python3 "$(dirname "$0")/driver.py";; *Phone.xcodeproj*) exit 0;; *test-without*) printf "Test Case '%s' passed (0.1 seconds).\\n" a b;; esac
 [ -z "$FORGE_KEY$ACTIONS_ID_TOKEN_REQUEST_TOKEN$GITHUB_TOKEN" ] || echo "App/App.swift:9: error: it saw a key"
 if grep -q SLOW App/App.swift; then sleep 60 & echo $! > ../child; wait; fi
-if grep -q wrong App/App.swift; then echo "$PWD/App/App.swift:1:5: error: that is wrong"; exit 65; fi''')
-        self.program('xcrun', '[ "$2" != create ] || echo 6B6CE405-0DD8-486C-B571-684C95DAE414')
-        self.program('ps', f'cat {self.root}/others 2>/dev/null || true')
+if grep -q wrong App/App.swift; then echo "$PWD/App/App.swift:1:5: error: that is wrong"; exit 65; fi
+app=../temp/forge-derived/Build/Products/Debug-iphonesimulator; mkdir -p $app/App.app $app/AppUITests-Runner.app; cp ../Info.plist $app/App.app''')
+        # One file for each simulator that is on. A second one, or one that is dark from before, is written down as wrong.
+        self.program('xcrun', '''cd "$(dirname "$0")"
+case "$2" in
+create) n=$(cat made 2>/dev/null || echo 0); echo $((n + 1)) > made; echo "6B6CE405-0DD8-486C-B571-684C95DAE41$n";;
+bootstatus) ls on-* 2>/dev/null >> twice; [ ! -e dark-$3 ] || echo dark >> twice; touch on-$3;;
+ui) touch dark-$3;;
+shutdown) rm on-$3;;
+esac''')
+        self.program('ps', f'cat {self.root}/others 2>/dev/null; for one in {self.root}/on-*; do [ ! -e "$one" ] || echo "{os.getuid()} launchd_sim"; done')
+        (self.root / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'com.example.App'}))
+        (self.root / 'driver.py').write_text(DRIVER.replace('PICTURE', JPEG))
+        self.enterContext(patch.object(self.work, 'LEAVING', .5))
         for name in ('XCODEBUILD', 'XCRUN', 'PS'):
             self.enterContext(patch.object(self.work, name, [str(self.root / name.lower())]))
         self.enterContext(patch.object(self.work.look, 'paper', lambda: f'build {MAIN} 1')), self.enterContext(patch.object(self.work, 'BEAT', .2))
@@ -471,13 +515,70 @@ if grep -q wrong App/App.swift; then echo "$PWD/App/App.swift:1:5: error: that i
                                       'each', 'xcodebuild build-for-testing', 'bootstatus', 'xcodebuild -only-testing:AppTests/A test-without-building',
                                       'prepared', 'each', 'xcodebuild build-for-testing', 'shutdown', 'delete'])
 
+    def used(self):
+        """Which simulators are on. That there were never two is looked at here, too."""
+        self.assertFalse((self.root / 'twice').exists() and (self.root / 'twice').read_text())
+        return sorted(f.name[-1] for f in self.root.glob('on-*'))
+
+    def test_the_builder_looks_at_its_app(self):
+        def builder():
+            act = lambda what, **more: self.shops.act('s1', {'act': what, **more})
+            self.bring(state())
+            self.assertIn('not opened it', act('look')['text'])
+            got = act('open')
+            self.assertTrue(got['passed'])
+            self.assertEqual(got['picture'], JPEG)
+            self.assertIn('Dark mode is off', got['text'])
+            got = act('type', text='$(touch x); "Hej"')
+            self.assertIn('$(touch x); ', got['text'])
+            self.assertIn('Dark mode is on', act('dark')['text'])
+            self.until(lambda: (self.root / 'dark-6B6CE405-0DD8-486C-B571-684C95DAE410').exists())
+            self.assertEqual(self.used(), ['0'])
+            got = act('test', only=['AppTests/A'])             # never in the dark one, and not next to the open app
+            self.assertTrue(got['passed'])
+            self.assertEqual(self.used(), ['1'])
+            self.assertIn('A test ran since', act('tap', x=1, y=2)['text'])
+            self.assertIn('Dark mode is off', act('open')['text'])
+            self.assertEqual(self.used(), ['1'])
+        self.with_a_builder(builder)
+        self.assertEqual((self.used(), self.shops.record.counts(7)), ([], {'builds': 2, 'tests': 1}))
+        self.assertFalse(list(self.temp.glob('forge-screen.key*')))
+        self.assertEqual(self.log.read_text().count('-scheme Phone') - 2, 1)                       # opened twice, built once
+
+    def test_the_simulator_is_off_when_nobody_uses_it(self):
+        def builder():
+            self.bring(state())
+            for ask in ({'act': 'open'}, {'act': 'test', 'only': []}):
+                got = self.shops.act('s1', ask)
+                self.assertEqual((got['passed'], 'picture' in got), (True, ask['act'] == 'open'), got)
+                self.assertEqual(self.used(), ['0'])
+                self.until(lambda: not self.used())
+                self.assertTrue(self.shops.act('s1', {'act': 'build'})['passed'])
+                self.assertEqual(self.used(), [])              # a build needs none
+            self.assertIn('turned off', self.shops.act('s1', {'act': 'look'})['text'])
+        with patch.object(self.work, 'UNUSED', 1):
+            self.with_a_builder(builder)
+        self.assertEqual(self.ran().count('shutdown'), 2)
+
+    def test_an_app_that_cannot_be_opened_is_still_built(self):
+        def builder():
+            self.bring(state())
+            (self.root / 'Info.plist').write_text('no list')
+            got = self.shops.act('s1', {'act': 'open'})
+            self.assertTrue(got['passed'])
+            self.assertIn('Info.plist cannot be read', got['text'])
+        self.with_a_builder(builder)
+        self.assertEqual(self.used(), [])
+
     def test_somebody_else_has_the_simulator(self):
         def builder():
             self.bring(state())
             (self.root / 'others').write_text(f'{os.getuid() + 1} launchd_sim\n')
             self.assertTrue(self.shops.act('s1', {'act': 'build'})['passed'])
             self.assertIn('Somebody else', self.shops.act('s1', {'act': 'test', 'only': []})['text'])
-            (self.root / 'others').write_text(f'{os.getuid()} launchd_sim\n{os.getuid() + 1} launchd\n')
+            (self.root / 'others').write_text(f'{os.getuid()} launchd_sim\n')                       # also one of its own account, such as Pixel's
+            self.assertIn('Somebody else', self.shops.act('s1', {'act': 'open'})['text'])
+            (self.root / 'others').write_text(f'{os.getuid()} xcodebuild\n{os.getuid() + 1} launchd\n')
             self.assertTrue(self.shops.act('s1', {'act': 'test', 'only': []})['passed'])
         self.with_a_builder(builder)
         self.assertEqual(self.shops.record.counts(7), {'builds': 1, 'tests': 1})
@@ -510,6 +611,11 @@ if grep -q wrong App/App.swift; then echo "$PWD/App/App.swift:1:5: error: that i
         self.assertEqual(list(outside.iterdir()), [])
         with self.assertRaises(self.work.Trouble):
             checkout.become({'a': [number(APP), False]}, lambda one: b'something else')
+
+    @unittest.skipUnless(Path('/usr/bin/xcrun').exists(), 'needs a Mac')
+    def test_the_macs_own_python_can_read_it(self):
+        done = subprocess.run(['/usr/bin/python3', '-I', str(Path(self.work.__file__))], env={'PATH': '/usr/bin:/bin', 'GITHUB_WORKSPACE': str(self.place)}, capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.stdout, done.stderr), ('The workflow does not say what to build.\n', ''))
 
     def test_nobody_waits(self):
         with self.assertRaisesRegex(self.work.look.Enough, 'does not want'):
