@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 from tempfile import mkdtemp
+from threading import Timer
 import time
 from types import SimpleNamespace
 import unittest
@@ -16,6 +17,7 @@ from unittest.mock import patch
 from forge.box.boundary import Boundary
 from forge.box.docker import Docker
 from forge.engine import Engine, Store
+from forge.mac.check import WORKFLOW
 from forge.mac.files import number
 from forge.service.service import Hands
 from forge.service.workshop import Shop
@@ -138,6 +140,33 @@ class OnAMac(Case):
                          [[], ['The app ends when it starts, 1.'], ['The app ends when it starts, 1.', 'The app ends when it starts, 2.']])
         self.assertEqual(self.db.value("SELECT count(*) FROM effect WHERE kind = 'again'"), 1)
         self.assertEqual({runner for _, runner in asked}, {17})
+
+
+    def test_a_build_that_github_shows_late_is_asked_for_once(self):
+        """The real check, against a GitHub that lists a build only some seconds after it was asked for. Until then it shows the failed one."""
+        orders = []                                            # when a build was asked for
+
+        def opened(head):
+            orders.append(time.time())
+            n, stopped = len(orders), len(orders) == 1
+
+            def show():
+                at, end = self.hub.time(), 'cancelled' if stopped else 'success'
+                self.hub.jobs[n, 1] = [dict(id=n, name='mac', run_id=n, run_attempt=1, head_sha=head, status='completed', conclusion=end, runner_id=17, labels=['forge-mac'], created_at=at, started_at=at,
+                                            steps=[dict(name='Build and test', conclusion=None if stopped else 'success')])]
+                self.hub.builds.append(dict(id=n, run_number=n, run_attempt=1, head_sha=head, path=WORKFLOW, event='pull_request', status='completed', conclusion=end, run_started_at=at,
+                                            html_url='https://example.com', repository=dict(full_name=REPO), head_repository=dict(full_name=REPO)))
+            late = Timer(0 if stopped else 10, show)
+            late.start()
+            self.addCleanup(late.cancel)
+        self.hub.opened = opened
+        self.enterContext(patch('forge.service.service.READ', 1))
+        self.start()
+        self.hub.issue('Owner', 'Say done', '', ['ready'])
+        self.until(self.merged, 90)
+        self.assertEqual([round(x - orders[0]) for x in orders[2:]], [], 'it was asked for more than once')
+        self.assertEqual([tuple(r) for r in self.db.all("SELECT kind, state FROM effect WHERE kind = 'again'")], [('again', 'done')])
+        self.assertEqual([s for s in self.sessions() if s[0] == 'build'], [('build', '', 'done')])
 
 
 class OnAPhone(Case):
