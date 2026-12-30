@@ -464,6 +464,22 @@ class Place(unittest.TestCase):
         self.assertEqual(self.mac(10), [1, 2])                 # so that the reason is shown
 
 
+class Progress(unittest.TestCase):
+    def test_a_question_asked_too_early_goes_away_and_the_job_goes_on(self):
+        w = World(0, without=('progress',))
+        w.at(9 * H, lambda: w.issue('atlas', 20, impossible=True, patience=7, pieces=[{'size': 8, 'fail': 0}, {'size': 50, 'fail': 0, 'first': 'code'}]))
+        w.answer = lambda q: None                              # the person is asleep
+        while not w.db.row("SELECT 1 FROM question WHERE kind = 'stuck' AND ended_at IS NULL"):
+            self.assertLess(w.now, 2 * DAY)
+            w.run(w.now + 1)
+        builds = lambda: w.db.value("SELECT count(*) FROM session WHERE task = 'build'")
+        before = builds()
+        w.engine.without = frozenset()
+        w.run(w.now + 4 * H)
+        self.assertEqual([tuple(q) for q in w.db.all("SELECT kind, how FROM question")], [('stuck', 'withdrawn')])
+        self.assertEqual((builds() - before, len(w.merged)), (1, 2))
+
+
 class Overruled(unittest.TestCase):
     def test_only_the_inspector_hears_of_it_and_no_other_verdict_can_go(self):
         w, bad = play(number['An inspector asks for what the issue does not ask for'])

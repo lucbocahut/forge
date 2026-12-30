@@ -714,7 +714,7 @@ class World:
             out['overrule'].append({'work': w['id'], 'check': picky, 'why': 'The issue does not ask for it.'})
             return
         early = len(data['tries']) + len(data['findings']) < 6 and self.rnd.random() < .97
-        way = self.ways[0] if len(self.ways) == 1 else 'go on' if early else self.rnd.choice(self.ways)
+        way = ('go on' if self.db.value("SELECT count(*) FROM event WHERE kind = 'failed' AND work = ?", w['id']) < spec['patience'] else 'split') if spec.get('patience') else self.ways[0] if len(self.ways) == 1 else 'go on' if early else self.rnd.choice(self.ways)
         if way == 'go on' or not data['may_be_dropped'] or spec['number'] in planned:
             words = bool(spec.get('astray') or data['cause'] == 'lacks something')          # a clear finding needs no new words
             wish = self.rnd.choice([r[0] for r in self.db.all("SELECT name FROM agent WHERE role = 'builder' ORDER BY id")]) if self.wishes and self.rnd.random() < self.wishes else None
@@ -728,9 +728,9 @@ class World:
             i['declined'] = True
             return
         i['splits'] += 1
-        for _ in (0, 1):
+        for piece in spec.get('pieces') or ({**spec, 'size': max(5, spec['size'] / 2), 'impossible': spec.get('impossible') and i['splits'] < spec.get('splits', 1)},) * 2:
             title = f'A piece of {w["title"].split(" #")[0]} #{len(self.specs) + 1}'
-            self.specs[title] = {**spec, 'size': max(5, spec['size'] / 2), 'impossible': spec.get('impossible') and i['splits'] < spec.get('splits', 1), 'needs': [], 'after': None}
+            self.specs[title] = {**piece, 'number': spec['number'], 'needs': [], 'after': None}
             out['works'].append({'title': title, 'issues': [spec['number']], 'checks': list(spec.get('checks', ())), 'needs': [], 'urgent': spec.get('urgent', False), 'after': None})
 
     # ---- GitHub
