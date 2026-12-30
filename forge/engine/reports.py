@@ -226,7 +226,8 @@ class Reports:
             return 'known'                 # somebody repairs it already
         if w and w['stage'] == 'inspection':       # the Mac is done with this commit, so it is free for others
             since = db.value("SELECT max(ended_at) FROM effect WHERE work = ? AND kind IN ('publish', 'update', 'again')", w['id'])
-            db.write("INSERT INTO event (project, kind, key, work, data, at, handled_at) VALUES (?, 'mac said', ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING", w['project'], f'mac said:{w["head"]}:{since}', w['id'], json.dumps({'head': w['head'], 'state': result['state']}), self.t, self.t)
+            db.write("INSERT INTO event (project, kind, key, work, data, at, handled_at) VALUES (?, 'mac said', ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING", w['project'], f'mac said:{w["head"]}:{since}', w['id'], json.dumps({'head': w['head'], 'state': result['state'], 'since': since}), self.t, self.t)
+            db.write('UPDATE event SET handled_at = ? WHERE project = ? AND key = ? AND session IS NULL AND handled_at IS NULL', self.t, w['project'], f'machine:silent:{w["id"]}:{since}')      # nobody read yet that it was silent
         if back and w['stage'] == 'workshop' and result['state'] == 'passed':
             self.db.write('''INSERT INTO public VALUES (?, ?, 'passed', '{"mac": ""}', ?) ON CONFLICT DO UPDATE SET state = 'passed', failed = excluded.failed''', w['id'], w['head'], back)
             return 'taken'                 # it is only said to the manager: this commit was sent back for something else
@@ -391,8 +392,9 @@ class Reports:
         said = {n for x in result.get('works', []) for n in x['issues']} | {x['number'] for x in result.get('ask', [])} | set(result.get('nothing', []))
         for e in db.all('''SELECT e.number FROM event e JOIN issue i ON i.project = e.project AND i.number = e.number WHERE e.session = ? AND i.open AND i.trusted''', s['id']):
             need(e['number'] in said, 'it says nothing about one of the issues')
-        for e in db.all("SELECT e.id AS event, w.* FROM event e JOIN work w ON w.id = e.work WHERE e.session = ? AND e.kind = 'machine' AND w.head = json_extract(e.data, '$.head') AND w.merged IS NULL AND w.dropped IS NULL", s['id']):
-            self.build_again(e, f'again:event:{e["event"]}')       # it did not drop the work, so the same commit is built once more
+        for e in db.all("SELECT e.id AS event, e.key, w.* FROM event e JOIN work w ON w.id = e.work WHERE e.session = ? AND e.kind = 'machine' AND w.head = json_extract(e.data, '$.head') AND w.merged IS NULL AND w.dropped IS NULL", s['id']):
+            if not e['key'].startswith('machine:silent:') or not db.value('SELECT 1 FROM event WHERE project = ? AND key = ?', e['project'], f'mac said:{e["head"]}:{e["key"].split(":")[3]}'):
+                self.build_again(e, f'again:event:{e["event"]}')       # it did not drop the work, so the same commit is built once more
         db.write('UPDATE event SET handled_at = ? WHERE session = ? AND handled_at IS NULL', self.t, s['id'])
 
     def pieces(self, p, number):
@@ -631,6 +633,14 @@ class Reports:
             if q['how'] == 'default' and q['kind'] == 'manager' and self.matters(q):     # a moment too late: the manager still hears it
                 option = None if text is not None else json.loads(q['options'])[f['choice']]['text']
                 self.wake(q['project'], 'late answer', f'late:{q["id"]}', number=json.loads(q['data'])['number'], data={'question': q['id'], 'said': text, 'text': option})
+                return 'taken'
+            if q['how'] == 'default' and q['kind'] in ('stuck', 'nobody', 'mac') and f.get('choice') in range(len(json.loads(q['options']))) and self.rule('back'):
+                if json.loads(q['data']).keys() & {'later', 'fine'}:
+                    return 'known'
+                if f['choice'] != q['choice']:
+                    self.take_back(q, f['choice'])
+                else:                      # the person saw it and leaves it so
+                    self.db.write('UPDATE question SET data = json_set(data, ?, 1) WHERE id = ?', '$.fine', q['id'])
                 return 'taken'
             return 'known' if q['how'] in ('answered', 'text') else 'gone'
         if text is None:

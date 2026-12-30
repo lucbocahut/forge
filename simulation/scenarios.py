@@ -208,6 +208,52 @@ def _(w):
                        manager_not_first=count(w, "event e JOIN question q ON q.kind = 'stuck' WHERE e.kind = 'failed' AND e.handled_at < q.asked_at") < 7)
 
 
+def held(w):
+    """How many minutes each question about a job that failed too often was open."""
+    return [(q['ended_at'] - q['asked_at']) / 60 for q in asked(w, 'stuck') if q['ended_at']]
+
+
+@scenario('A job is stuck at night', 2)
+def _(w):
+    w.at(21 * H, lambda: w.issue('atlas', 30, impossible=True))
+    morning = []
+    w.at(DAY + 8 * H, lambda: morning.extend(q['how'] for q in asked(w, 'stuck')))
+    return lambda: say(never_asked=not morning, waited_for_the_morning=set(morning) != {'default'}, not_an_hour=[m for m in held(w) if not 59 <= m <= 67],
+                       neither_merged_nor_dropped=[r[0] for r in w.db.all('SELECT title FROM work WHERE merged IS NULL AND dropped IS NULL')], closed_without_a_merge=not w.merged and not w.issues['atlas'][1]['open'])
+
+
+@scenario('The main branch cannot be repaired, and nobody answers', 5)
+def _(w):
+    w.person = False
+    w.at(9 * H, lambda: w.push('atlas', broken=True))
+    w.no_repair = True
+
+    def possible():
+        w.no_repair = False
+        for spec in w.specs.values():
+            spec['impossible'] = False
+    w.at(3 * DAY, possible)
+    return lambda: say(never_asked=len(held(w)) < 3, first_two=[round(m) for m in held(w)[:2] if m > 67], without_end=[round(m) for m in held(w)[2:] if m < 1439])
+
+
+@scenario('The person wants the other thing after all', 3)
+def _(w):
+    w.person = False
+    w.at(9 * H, lambda: w.issue('atlas', 30, impossible=True, splits=99))
+    said, before = [], []
+
+    def later():
+        q = w.db.row("SELECT * FROM question WHERE kind = 'stuck' AND how = 'default'")
+        if not q or w.clock() - q['ended_at'] < 40 * 60:          # the smaller jobs are under way
+            return w.at(w.now + 1, later)
+        before.append(count(w, 'work WHERE merged IS NULL AND dropped IS NULL'))
+        said.append(q['id'])
+        w.tell(kind='answer', question=q['id'], choice=1)          # drop it
+    w.at(9 * H, later)
+    return lambda: say(nothing_to_take_back=not said or not before[0], not_noted=said and w.db.value("SELECT json_extract(data, '$.later') FROM question WHERE id = ?", said[0]) != 1,
+                       went_on=count(w, "work WHERE merged IS NULL AND dropped IS NULL"), asked_again=len(asked(w, 'stuck')) != 1, issue_closed=not w.issues['atlas'][1]['open'])
+
+
 @scenario('A job that stays impossible when made smaller', 8)
 def _(w):
     w.at(9 * H, lambda: w.issue('atlas', 30, impossible=True, splits=99))
@@ -328,7 +374,7 @@ def _(w):
     w.at(9 * H, lambda: w.issue('atlas', 30, impossible=True, splits=99))
     first = lambda: asked(w, 'stuck')[0]['asked_at']
     return lambda: say(never_asked=not asked(w, 'stuck'), asked_too_early=len(w.issues['atlas'][1]['works']) < 3, too_many_pieces=count(w, 'work WHERE made_at <= ?', first()) > 9 or len(w.issues['atlas'][1]['works']) > 25,
-                       asked_for_each_piece=len(asked(w, 'stuck')) > 2)
+                       asked_for_each_piece=len(asked(w, 'stuck')) * 4 > len(w.issues['atlas'][1]['works']))
 
 
 @scenario('A part is merged, and the other fails once', 3)
@@ -551,6 +597,20 @@ def watch_first(w):
         w.mac_silent = 0
     else:
         w.at(w.now + .1, watch_first, w)
+
+
+@scenario('The answers of one project cannot be read, those of another can')
+def _(w):
+    w.also_iphone('atlas')
+    w.unread.add('atlas')
+    w.at(8 * H, lambda: w.issue('atlas', 20, fail=0))
+    for k in range(24):
+        w.at(8 * H + 25 * k, lambda: w.issue('pocket', 10, fail=0, files=()))
+    silent = lambda: w.db.all("SELECT e.at, (SELECT max(ended_at) FROM effect WHERE work = e.work AND kind IN ('publish', 'update', 'again') AND ended_at <= e.at) AS since FROM event e WHERE e.kind = 'machine' ORDER BY e.id")
+    hours = lambda: [(e['at'] - e['since']) / 3600 for e in silent()]
+    w.at(30 * H, w.unread.clear)
+    return lambda: say(never_told=not silent(), told_twice_of_one=len({e['since'] for e in silent()}) != len(silent()), waited_too_long=[h for h in hours() if h > 5.7] or hours()[:1] > [3.5],
+                       place_only_to_find_out=count(w, "session s JOIN project p ON p.id = s.project WHERE s.on_mac AND p.name = 'atlas' AND s.started_at < ?", w.start_at + 30 * H * 60), healthy_stands_still=len(w.merged) < 20, false_alarm=count(w, "event e JOIN project p ON p.id = e.project WHERE e.kind = 'machine' AND p.name = 'pocket'"))
 
 
 @scenario('The Mac fails for a day', 4)

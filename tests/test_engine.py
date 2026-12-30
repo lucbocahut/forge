@@ -461,9 +461,110 @@ class Place(unittest.TestCase):
             one.db.close(), other.db.close()
 
     def test_a_silent_mac_is_noticed(self):
-        self.assertEqual((self.mac(159 * 60), self.mac(161 * 60)), ([], [1, 2]))
+        self.assertEqual((self.mac(161 * 60), self.mac(159 * 60, ('overdue',)), self.mac(161 * 60, ('overdue',))), ([], [], [1, 2]))
         self.db.write("UPDATE machine SET up = 0 WHERE name = 'mac'")
         self.assertEqual(self.mac(10), [1, 2])                 # so that the reason is shown
+        self.db.write("UPDATE machine SET up = 1 WHERE name = 'mac'")
+        self.db.set('time', self.t)
+        for minute in range(0, 336, 5):                         # the manager hears of both, and the place on the Mac stays free
+            self.db.write('UPDATE machine SET heard_at = ?', self.t + minute * 60)
+            Engine(self.db).step(self.t + minute * 60)
+        self.assertEqual([r[0] for r in self.db.all("SELECT work FROM event WHERE kind = 'machine' ORDER BY work")], [1, 2])
+        self.assertFalse(self.db.all('SELECT 1 FROM session WHERE on_mac'))
+
+
+class Overdue(unittest.TestCase):
+    """Each commit has its own time to be answered by the Mac."""
+
+    def setUp(self):
+        self.db = db = Store()
+        furnish(db)
+        self.t, self.last = 100000.0, 0
+        db.set('time', self.t), db.set('clock', self.t), db.set('mode', 'running')
+        self.p = db.value("SELECT id FROM project WHERE name = 'pocket'")
+        self.other = db.value("SELECT id FROM project WHERE name = 'atlas'")
+        db.write('UPDATE project SET checks = ? WHERE id IN (?, ?)', '["mac"]', self.p, self.other)
+        for n, p in ((1, self.p), (2, self.other)):
+            db.add('work', project=p, title=f'job {n}', why='Words.', checks=['mac'], minutes_limit=100, made_at=0, head=f'h{n}', built_on=db.value('SELECT tip FROM project WHERE id = ?', p))
+            self.asked(n, 0)
+
+    def asked(self, work, at, key='publish'):
+        project = self.db.value('SELECT project FROM work WHERE id = ?', work)
+        e = self.db.add('effect', key=f'{key}:{work}:{at}', project=project, work=work, kind=key, data={'head': f'h{work}', 'tip': '', 'with': [], 'base': ''}, made_at=self.t + at * 60)
+        self.db.write("UPDATE effect SET state = 'done', ended_at = ? WHERE id = ?", self.t + at * 60, e)
+
+    def until(self, minutes, anew=True):
+        """Steps every five minutes, by an engine that starts anew each time. The machines are heard all the time."""
+        while self.last < minutes:
+            self.last += 5
+            self.db.write('UPDATE machine SET heard_at = ?', self.t + self.last * 60)
+            Engine(self.db).step(self.t + self.last * 60)
+
+    def said(self, head, at, state='passed'):
+        Engine(self.db).report(self.t + at * 60, {'kind': 'done', 'fence': f'mac:x:{head}', 'result': {'head': head, 'state': state, 'why': 'Words.', 'again': False}})
+
+    def told(self):
+        return [(e['work'], round((e['at'] - self.t) / 60)) for e in self.db.all("SELECT work, at FROM event WHERE kind = 'machine' ORDER BY id")]
+
+    def test_answers_about_later_commits_change_nothing(self):
+        for at in (50, 100, 150):
+            self.until(at)
+            self.asked(2, at - 1, 'again')
+            self.said('h2', at)
+        self.until(155)
+        self.assertEqual(self.told(), [])
+        self.until(200)
+        self.assertIn(self.told(), ([(1, 160)], [(1, 165)], [(1, 170)]))
+        self.assertFalse(self.db.all("SELECT 1 FROM session WHERE on_mac AND work = 1"))
+
+    def test_a_commit_that_came_before_moves_it(self):
+        self.asked(1, 10, 'again')
+        self.until(100)
+        self.said('h2', 100)
+        self.until(415)
+        self.assertEqual([x for x in self.told() if x[0] == 1], [])
+        self.until(435)                                        # nothing at all from the Mac since then: twice as long
+        self.assertIn([x for x in self.told() if x[0] == 1], ([(1, 420)], [(1, 425)], [(1, 430)]))        # it is looked at every eight minutes
+
+    def test_a_long_line_is_no_silence(self):
+        """Earlier commits are answered one after the other; only when a later one is does somebody hear of it."""
+        for n in range(3, 9):
+            self.db.add('work', project=self.other, title=f'job {n}', why='Words.', checks=['mac'], minutes_limit=100, made_at=0, head=f'h{n}', built_on='x')
+            self.asked(n, 0 if n < 8 else 20)
+        self.asked(1, 10, 'again')
+        for n in range(3, 8):
+            self.until(100 * (n - 2))
+            self.said(f'h{n}', 100 * (n - 2))
+        self.assertNotIn(1, [w for w, _ in self.told()])
+        self.said('h8', 505)
+        self.until(530)
+        self.assertNotIn(1, [w for w, _ in self.told()])
+        self.until(550)
+        self.assertIn(1, [w for w, _ in self.told()])
+
+    def test_time_without_listening_does_not_count(self):
+        self.until(100)
+        self.db.write("UPDATE project SET state = 'off'")
+        self.until(300)
+        self.db.write("UPDATE project SET state = 'on'")
+        self.until(600)
+        self.assertEqual(self.told(), [])
+        self.until(640)
+        self.assertEqual({w for w, _ in self.told()}, {1, 2})
+
+    def test_an_answer_after_all(self):
+        self.until(335)
+        self.assertEqual({w for w, _ in self.told()}, {1, 2})
+        self.db.write('UPDATE event SET session = NULL, handled_at = NULL')
+        self.said('h1', 336)
+        self.assertEqual([r[0] for r in self.db.all("SELECT work FROM event WHERE kind = 'machine' AND handled_at IS NULL")], [2])
+
+    def test_a_late_answer_about_a_replaced_commit(self):
+        self.until(335)
+        self.db.write("UPDATE work SET head = 'h1b' WHERE id = 1")
+        self.said('h1', 336)
+        self.assertFalse(self.db.all("SELECT 1 FROM event WHERE kind = 'mac said'"))
+        self.assertEqual(self.db.value('SELECT head FROM work WHERE id = 1'), 'h1b')
 
 
 class Receipt(unittest.TestCase):
@@ -500,7 +601,7 @@ class Receipt(unittest.TestCase):
 
     def test_the_tip_first_and_the_receipt_first(self):
         self.tip()
-        self.assertEqual(self.wanted(1.5), [])
+        self.assertEqual(self.wanted(1.5), ['h2'])             # another job needs its tests on the new version in any case
         self.receipt()
         self.assertEqual(self.wanted(3), ['h2'])
 
@@ -523,8 +624,8 @@ class Receipt(unittest.TestCase):
     def test_no_receipt_at_all(self):
         self.tip()
         self.tip('m2', 3, after=100)                           # that it moves again gives nobody a new time to wait
-        self.assertEqual(self.wanted(115), [])
-        self.assertIn('', self.wanted(125))
+        self.assertEqual(self.wanted(115), ['h2'])
+        self.assertEqual(self.wanted(125), ['', 'h1', 'h2'])
 
     def test_other_projects_do_not_wait(self):
         self.tip()
@@ -645,6 +746,67 @@ class Needed(unittest.TestCase):
         i = next(i for i, (name, *_) in enumerate(ALL) if name == 'The Mac is asked for commits that the main branch has moved past')
         self.assertEqual(play(i)[1], [])
         self.assertIn('the next to merge waited behind them', play(i, asks=False)[1])
+
+
+class Advice(unittest.TestCase):
+    """When nobody answers: what can be undone is done after an hour, twice for one issue. Each time an engine that has just started."""
+
+    def setUp(self):
+        self.db = db = Store()
+        furnish(db)
+        self.p = db.value("SELECT id FROM project WHERE name = 'atlas'")
+        self.t = 100000.0
+        db.set('mode', 'running')
+
+    def job(self, n):
+        w = self.db.add('work', project=self.p, title=f'job {n}', why='Words.', checks=['test', 'code'], minutes_limit=100, made_at=0, repairs='main')
+        return self.db.row('SELECT * FROM work WHERE id = ?', w)
+
+    def asks(self, w, after=0):
+        """How long the question stays, in minutes, and what it says."""
+        self.db.set('time', self.t + after)
+        engine = Engine(self.db)
+        engine.stuck(w, [{'id': 'x', 'cause': 'finding'}])
+        q = self.db.row('SELECT * FROM question ORDER BY id DESC LIMIT 1')
+        return round((q['default_at'] - q['asked_at']) / 60), q
+
+    def follow(self, q):
+        self.db.set('time', q['default_at'])
+        Engine(self.db).settle(q, 'default', q['advice'])
+
+    def test_twice_and_then_a_day(self):
+        w = self.job(1)
+        for k, minutes in enumerate((60, 60, 1440, 1440)):
+            got, q = self.asks(w, k * 200000)
+            self.assertEqual(got, minutes)
+            self.assertIn('After an hour' if minutes == 60 else 'After a day', q['quiet'])
+            self.follow(q)
+
+    def test_a_merge_begins_anew(self):
+        w = self.job(1)
+        for k in range(2):
+            self.follow(self.asks(w, k * 200000)[1])
+        self.db.db.execute('DROP TRIGGER merge_checked')       # that it passed its checks does not matter here
+        self.db.add('effect', key='merge:1:0', project=self.p, work=w['id'], kind='merge', data={}, state='done', made_at=self.t, ended_at=self.t + 390000)
+        self.assertEqual(self.asks(w, 400000)[0], 60)
+
+    def test_what_was_taken_back_does_not_count(self):
+        w = self.job(1)
+        for k in range(2):
+            self.follow(self.asks(w, k * 200000)[1])
+        engine = Engine(self.db)
+        self.assertEqual(engine.report(self.t + 300000, {'kind': 'answer', 'question': 1, 'choice': 1}), 'taken')
+        self.assertEqual(engine.report(self.t + 300001, {'kind': 'answer', 'question': 1, 'choice': 0}), 'known')
+        self.assertEqual(self.asks(w, 400000)[0], 60)
+
+    def test_the_setting(self):
+        self.db.set('advice_minutes', 25)
+        minutes, q = self.asks(self.job(1))
+        self.assertEqual((minutes, 'After 25 minutes' in q['quiet']), (25, True))
+
+    def test_what_is_final_never_answers_itself(self):
+        q = Engine(self.db).ask('x', 'manager', self.p, 'Delete it?', '', [{'text': 'Yes', 'allows': True}, {'text': 'No'}], 1, 'It waits.', final=True, after=60)
+        self.assertIsNone(self.db.value('SELECT default_at FROM question WHERE id = ?', q))
 
 
 class Progress(unittest.TestCase):

@@ -18,6 +18,8 @@ CLEAN, FULL = .85, allocate.FULL
 MINUTES = {'manage': 15, 'scan': 20, 'check': 60, 'ready': 30, 'mac': 160}       # mac: an hour of waiting and 100 minutes of building
 PATIENCE = 3600      # so long a failure waits for the manager, then the job goes on by itself
 RECEIPT = 120        # so long the tests of a new main version wait for the receipt of a merge
+PASSED = 1800        # an answer about a commit may come so much later than that of the next one in line
+DEAF = 900           # after so long without listening, a commit's time to be answered begins anew
 PLACE = 1800         # so long a builder waits behind Mac checks, then it has the Mac for the next TURN seconds
 TURN = 1200
 LONG = 2 * 3600      # a builder waits so long for the Mac: the manager hears of it
@@ -49,8 +51,9 @@ RULES = {
     'clean': 'a disk fills up: remove the copies of finished work',
     'mac': 'a build fails because of the Mac: once more, then the manager, then the person; never the builder',
     'beside': 'what the Mac says is read while the other checks run, and a failure sends the work back at once',
+    'overdue': 'a commit the Mac says nothing about is reported when its own time is over and later ones were answered, without the place on the Mac',
     'heard': 'the place on the Mac goes to a commit the Mac has answered about, not to one that GitHub still builds',
-    'receipt': 'the main branch moved while a merge was under way: no tests of it begin before it is known whether that merge did it',
+    'receipt': 'the main branch moved while a merge was under way: no tests of it and of the merged work begin before it is known whether that merge did it',
     'cannot': 'an inspector that cannot do its check is not asked again and again: the manager hears why',
     'overrule': 'a finding that the manager overrules is taken back: the same commit is inspected again, and no builder is sent',
     'line': 'the main branch moved: only the next to merge is brought up to date and built again',
@@ -62,6 +65,9 @@ RULES = {
     'leftover': 'the pull request of dropped work is closed, unless somebody else added to it',
     'whole': 'before an issue is closed the manager says whether everything it asks for is there',
     'close': 'signs of a break-in: close and stop first, then call the person',
+    'soon': 'the advice about a job that failed too often can be undone, so it is followed after an hour and not after a day',
+    'twice': 'after two such decisions about one issue without a merge the next one waits for a day',
+    'back': 'what was decided without the person can still be taken back',
     'default': 'a day without an answer: the advice is followed, if it can be undone',
     'withdraw': 'a question that no longer matters disappears',
     'one cause': 'one cause, one question',
@@ -74,6 +80,11 @@ RULES = {
 REPLACED = '''SELECT o.id FROM work_issue x JOIN work_issue y ON y.project = x.project AND y.number = x.number JOIN work o ON o.id = y.work WHERE x.work = ?1 AND o.id <> ?1 AND o.dropped IS NOT NULL'''
 ENDED = {'lost': 'its container was gone', 'quiet': 'it made no progress for ten minutes', 'late': 'it ran out of time'}
 SMALLER = {'text': 'Make it smaller', 'then': 'The manager cuts it into smaller jobs.', 'do': 'split'}
+
+
+def long(seconds):
+    minutes = round(seconds / 60)
+    return 'a day' if minutes >= 1440 else 'an hour' if 55 <= minutes <= 65 else f'{minutes} minutes' if minutes < 120 else f'{round(minutes / 60)} hours'
 
 
 class Engine(Reports):
@@ -118,6 +129,7 @@ class Engine(Reports):
                 self.releases()
                 self.merges()
                 self.updates()
+                self.unheard()
                 self.share()
                 self.outside()
                 self.start()
@@ -221,23 +233,53 @@ class Engine(Reports):
         return self.asked[1][work]
 
     def building(self, w):
-        """GitHub builds in its own order, so a commit takes the place on the Mac only when its answer is there: then for a moment, and its inspector follows at once.
-        When the Mac has said nothing about any commit for as long as a build may last, the turn is given all the same, so that somebody hears of it."""
+        """GitHub builds in its own order, so a commit takes the place on the Mac only when its answer is there: then for a moment, and its inspector follows at once."""
         if not (self.rule('heard') and self.rule('beside')) or not any(self.machines[i]['up'] for a in self.crew(w['project'], 'mac') for i in self.places[a['id']]):
             return False
         since = self.asked_at(w['id'])
         if since is None or self.db.value('SELECT 1 FROM event WHERE project = ? AND key = ?', w['project'], f'mac said:{w["head"]}:{since}'):
             return False
+        if self.rule('overdue'):
+            return True                    # `unheard` tells somebody when it takes too long
         lately = self.t - MINUTES['mac'] * 60
         return since > lately or bool(self.db.value("SELECT 1 FROM event WHERE kind = 'mac said' AND at > ? LIMIT 1", lately))
 
     def unsure(self, p):
-        """The main branch moved after Forge asked for a merge and before it heard what became of it. Most often it was that merge, and then everything is tested already."""
-        e = self.db.row("SELECT id, data FROM effect WHERE project = ? AND kind = 'merge' AND state = 'open'", p['id']) if self.rule('receipt') else None
+        """The work whose merge is under way, when the main branch has moved and nobody knows yet whether that merge did it. Most often it did, and then main and this work are tested already.
+        Others go on: they need tests on the new version in any case."""
+        e = self.db.row("SELECT id, work, data FROM effect WHERE project = ? AND kind = 'merge' AND state = 'open'", p['id']) if self.rule('receipt') else None
         if not e or json.loads(e['data'])['tip'] == p['tip']:
-            return False
+            return None
         effect, at = json.loads(self.db.setting(f'moved:{p["id"]}', '[0, 0]'))
-        return effect == e['id'] and self.t - at < RECEIPT
+        return e['work'] if effect == e['id'] and self.t - at < RECEIPT else None
+
+    def unheard(self):
+        """Each commit has its own time to be answered: as long as a build may last. After that it was passed over if a commit that came later has its answer for half an hour;
+        until then it may still stand in line behind others, also behind commits that were replaced, about which nobody asks. If the Mac says nothing at all for twice as long, there is no line.
+        Time in which nobody could listen does not count: Forge or the project was off, or the Mac was."""
+        for p in self.projects() if self.rule('overdue') else ():
+            if 'mac' not in p['checks']:
+                continue
+            start, last = json.loads(self.db.setting(f'listens:{p["id"]}', '[0, 0]'))
+            if 0 <= self.t - last < DEAF / 2:
+                continue                   # every eight minutes is enough
+            works = [w for w in self.works(p, 'inspection') if not w['held'] and 'mac' in json.loads(w['checks']) and not self.builds_again(w) and self.building(w)]
+            if not works:
+                continue
+            if self.t - last > DEAF:
+                start = self.t
+            self.db.set(f'listens:{p["id"]}', json.dumps([start, self.t]))
+            for w in works:
+                since, limit, silent = self.asked_at(w['id']), self.t - MINUTES['mac'] * 60, self.t - 2 * MINUTES['mac'] * 60
+                key = f'silent:{w["id"]}:{since}'
+                if max(since, start) > limit or self.db.value('SELECT 1 FROM event WHERE project = ? AND key = ?', p['id'], f'machine:{key}') \
+                        or not self.db.value("SELECT 1 FROM event WHERE kind = 'mac said' AND at BETWEEN ? AND ? AND json_extract(data, '$.since') > ? LIMIT 1", since, self.t - PASSED, since) \
+                        and (max(since, start) > silent or self.db.value("SELECT 1 FROM event WHERE kind = 'mac said' AND at > ? LIMIT 1", silent)) \
+                        or self.db.value("SELECT 1 FROM verdict WHERE work = ? AND head = ? AND name = 'mac'", w['id'], w['head']):
+                    continue
+                other = self.db.value("SELECT max(at) FROM event WHERE kind = 'mac said'")
+                more = 'It has said nothing about any commit in that time.' if other is None or other < since else f'It answered about another commit {(self.t - other) / 60:.0f} minutes ago, so perhaps only this project cannot be read.'
+                self.mac_trouble({'id': key, 'project': p['id'], 'work': w['id'], 'head': w['head']}, f'No answer from the Mac about this commit for {(self.t - since) / 60:.0f} minutes. {more}')
 
     def slowed(self, p, w):
         """These tests failed because the computer was held back, and it still is: they wait."""
@@ -494,7 +536,14 @@ class Engine(Reports):
             names = self.db.value("SELECT group_concat(json_extract(m.value, '$.name'), '; ') FROM json_each((SELECT data FROM event WHERE project = ? AND key = ?), '$.missing') m", w['project'], f'failed:{w["id"]}:{failed[-1]["id"]}')
             text, why = f'"{w["title"]}" cannot go on: its builders lack something.', (f'Missing: {names}. ' if names else '') + why
         numbers = self.numbers(w)          # one question for all pieces of an issue
-        self.ask(f'stuck:{w["project"]}:{numbers[0]}' if numbers else f'stuck:{w["id"]}', 'stuck', w['project'], text, why, options, advice, quiet, works=[w['id']])
+        self.ask(f'stuck:{w["project"]}:{numbers[0]}' if numbers else f'stuck:{w["id"]}', 'stuck', w['project'], text, why, options, advice, quiet, works=[w['id']],
+                 after=self.db.setting('advice_minutes', 60) * 60 if self.rule('soon') and (self.followed(w) < 2 or not self.rule('twice')) else DAY)
+
+    def followed(self, w):
+        """How often the advice was followed for this work or its issues since something of them was merged. What the person took back does not count."""
+        return self.db.value('''WITH near AS (SELECT ?1 AS work UNION SELECT o.work FROM work_issue i JOIN work_issue o ON o.project = i.project AND o.number = i.number WHERE i.work = ?1)
+            SELECT count(DISTINCT q.id) FROM question q JOIN question_work x ON x.question = q.id WHERE q.kind = 'stuck' AND q.how = 'default' AND json_extract(q.data, '$.later') IS NULL AND x.work IN near
+                AND q.ended_at > coalesce((SELECT max(ended_at) FROM effect WHERE kind = 'merge' AND state = 'done' AND work IN near), -1)''', w['id'])
 
     def answered(self, w):
         """How often the person already decided about a job for the same issues."""
@@ -534,14 +583,15 @@ class Engine(Reports):
 
     # ---- questions for the person
 
-    def ask(self, cause, kind, project, text, why, options, advice, quiet, works=(), rings=False, final=False, waits=False, data=None):
-        """One cause, one question. `waits`: no answer is assumed."""
+    def ask(self, cause, kind, project, text, why, options, advice, quiet, works=(), rings=False, final=False, waits=False, data=None, after=DAY):
+        """One cause, one question. `waits`: no answer is assumed. `after`: so many seconds until the advice is followed."""
         if not self.rule('one cause') and works:
             cause = f'{cause}:{works[0]}'
         q = self.db.value('SELECT id FROM question WHERE cause = ? AND ended_at IS NULL', cause)
         if q is None:
+            quiet = quiet.replace('After a day', f'After {long(after)}')
             q = self.db.add('question', project=project, kind=kind, cause=cause, text=text, why=why, options=options, advice=advice, quiet=quiet, rings=int(rings),
-                            final=int(final), default_at=None if waits or final or not self.rule('default') else self.t + DAY, data=data or {}, asked_at=self.t)
+                            final=int(final), default_at=None if waits or final or not self.rule('default') else self.t + after, data=data or {}, asked_at=self.t)
         for w in works:
             self.db.write('INSERT OR IGNORE INTO question_work VALUES (?, ?)', q, w)
         return q
@@ -563,6 +613,8 @@ class Engine(Reports):
             works = db.all('SELECT w.* FROM question_work x JOIN work w ON w.id = x.work WHERE x.question = ? AND w.merged IS NULL AND w.dropped IS NULL', q['id'])
             if q['kind'] == 'stuck':
                 works = [w for w in works if self.asks(w, self.failures(w))]       # an earlier version asked sooner
+            if q['kind'] == 'mac':             # the answer came after all
+                works = [w for w in works if not db.value("SELECT 1 FROM event WHERE work = ? AND kind = 'mac said' AND at > ? AND json_extract(data, '$.head') = ?", w['id'], q['asked_at'], w['head'])]
             return any((q['kind'] not in ('stuck', 'mac') or w['strange'] is None) if q['kind'] != 'nobody' else any(name == data['name'] for _, name, _ in self.lacks(w)) for w in works)
         if q['kind'] == 'github':
             return db.value('SELECT synced_at FROM project WHERE id = ?', data['project']) <= q['asked_at']
@@ -586,15 +638,33 @@ class Engine(Reports):
     def settle(self, q, how, choice):
         db, option = self.db, json.loads(q['options'])[choice]
         db.write('UPDATE question SET ended_at = ?, how = ?, choice = ? WHERE id = ?', self.t, how, choice, q['id'])
-        self.note(f'{"No answer for a day, so I followed the advice" if how == "default" else "You answered"}: {q["text"]} {option["text"]}.', q['project'])
+        self.note(f'{f"No answer for {long(self.t - q["asked_at"])}, so I followed the advice" if how == "default" else "You answered"}: {q["text"]} {option["text"]}.', q['project'])
         works = db.all('SELECT w.* FROM question_work x JOIN work w ON w.id = x.work WHERE x.question = ? AND w.merged IS NULL AND w.dropped IS NULL', q['id'])
-        data, do = json.loads(q['data']), option.get('do')
+        self.follow(q, option, how, choice, works)
+
+    def take_back(self, q, choice):
+        """The person sees what was decided without them and wants the other thing. What was merged meanwhile stays."""
+        db, option = self.db, json.loads(q['options'])[choice]
+        db.write('UPDATE question SET data = json_set(data, ?, ?) WHERE id = ?', '$.later', choice, q['id'])       # a question ends once, so what it was stays
+        self.note(f'You took it back: {q["text"]} {option["text"]}.', q['project'])
+        for e in db.all("SELECT * FROM event WHERE project = ? AND handled_at IS NULL AND (key LIKE 'split:' || ? || ':%' OR key LIKE 'again:' || ? || ':%')", q['project'], q['id'], q['id']):
+            s = e['session'] and db.row('SELECT * FROM session WHERE id = ? AND ended_at IS NULL', e['session'])
+            if s:
+                self.end(s, 'dropped')         # it plans what nobody wants any more
+            db.write('UPDATE event SET handled_at = ? WHERE id = ?', self.t, e['id'])
+        works = db.all('SELECT w.* FROM question_work x JOIN work w ON w.id = x.work WHERE x.question = ? AND w.merged IS NULL', q['id'])
+        numbers = {(w['project'], n) for w in works for n in self.numbers(w)}
+        new = [w for w in db.all('SELECT * FROM work WHERE made_at >= ? AND merged IS NULL AND dropped IS NULL', q['ended_at']) if numbers & {(w['project'], n) for n in self.numbers(w)}]
+        self.follow(q, option, 'answered', choice, works + [w for w in new if w['id'] not in {x['id'] for x in works}])
+
+    def follow(self, q, option, how, choice, works):
+        db, data, do = self.db, json.loads(q['data']), option.get('do')
         if q['kind'] == 'manager':
             self.wake(q['project'], 'answer', f'answer:{q["id"]}', number=data['number'], data={'question': q['id'], 'how': how, 'choice': choice, 'text': option['text']})
         elif do in ('split', 'again', 'drop'):
             for w in works:
                 why = {'split': 'it is made smaller', 'again': 'it starts again', 'drop': 'you chose to'}[do]
-                if not self.drop(w, why):              # a merge is on its way: as soon as that is answered
+                if not w['dropped'] and not self.drop(w, why):              # a merge is on its way: as soon as that is answered
                     db.write('UPDATE work SET stop = ? WHERE id = ?', why, w['id'])
                 for n in self.numbers(w) if do != 'drop' else ():
                     self.wake(q['project'], do, f'{do}:{q["id"]}:{w["id"]}:{n}', number=n, data={'was': w['title'], 'others': [r[0] for r in db.all('''SELECT o.title FROM work o JOIN work_issue x ON x.work = o.id
@@ -896,7 +966,7 @@ class Engine(Reports):
                 left = self.left(p, w)
                 if not left or not set(left) - {'mac', 'simulator'} and w['built_on'] != p['tip'] and 'mac' in json.loads(w['checks']):
                     continue                       # `updates` brings it up to date when it is next
-                if left[0] == 'mac' and (self.builds_again(w) or self.building(w)) or left[0] == 'test' and (unsure or self.slowed(p, w)):
+                if left[0] == 'mac' and (self.builds_again(w) or self.building(w)) or left[0] == 'test' and (unsure == w['id'] or self.slowed(p, w)):
                     if left[0] == 'mac':
                         self.soon.append(self.crew(p['id'], 'mac'))      # its place is needed at any moment
                     continue
