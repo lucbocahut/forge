@@ -331,6 +331,28 @@ def _(w):
                        asked_for_each_piece=len(asked(w, 'stuck')) > 2)
 
 
+@scenario('A part is merged, and the other fails once', 3)
+def _(w):
+    w.at(9 * H, lambda: w.issue('atlas', 20, impossible=True, patience=7, pieces=[{'size': 8, 'fail': 0}, {'size': 50, 'fail': 0, 'first': 'code'}]))
+    return lambda: say(asked_too_early=asked(w), not_cut=len(w.issues['atlas'][1]['works']) != 3, not_merged=len(w.merged) != 2)
+
+
+@scenario('Tiny pieces are merged, and the hard one never works', 8)
+def _(w):
+    hard = {'size': 12, 'impossible': True, 'patience': 3}
+    hard['pieces'] = [{'size': 5, 'fail': 0}, hard]
+    w.at(9 * H, lambda: w.issue('atlas', **hard))
+    first = lambda: asked(w, 'stuck')[0]['asked_at']
+    return lambda: say(never_asked=not asked(w, 'stuck'), asked_too_early=count(w, "event WHERE kind = 'failed' AND at <= ?", first()) < 8, asked_too_late=count(w, "event WHERE kind = 'failed' AND at <= ?", first()) > 16, nothing_merged=not w.merged)
+
+
+@scenario('A part is merged while the same job fails again and again', 3)
+def _(w):
+    w.at(9 * H, lambda: w.issue('atlas', parts=[{'size': 20, 'impossible': True, 'patience': 99}, {'size': 150, 'fail': 0}]))
+    first = lambda: asked(w, 'stuck')[0]['asked_at']
+    return lambda: say(never_asked=not asked(w, 'stuck'), too_late=count(w, "event WHERE kind = 'failed' AND at <= ?", first()) > 8, not_merged_before=not count(w, "effect WHERE kind = 'merge' AND state = 'done' AND ended_at < ?", first()))
+
+
 @scenario('A job only one model can do')
 def _(w):
     for k, m in enumerate(('claude', 'codex')):
