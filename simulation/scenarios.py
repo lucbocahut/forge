@@ -2,6 +2,8 @@
 
 Every scenario must also end with nothing stuck, nothing lost and no broken promise; see World.verdict.
 """
+import json
+
 from .world import DAY, H, PROJECTS, World
 
 ALL = []
@@ -240,6 +242,38 @@ def _(w):
     w.at(10 * H, update)
     begins = lambda work: w.db.value("SELECT head FROM session WHERE work = ? AND task = 'build' AND id > (SELECT fresh_from FROM work WHERE id = ?) ORDER BY id LIMIT 1", work, work)
     return lambda: say(not_both=len(before) != 2, still_there=count(w, "question WHERE how IS NOT 'withdrawn'"), not_shipped=len(w.merged) != 2, commit_lost=[x for x, head in before.items() if begins(x) != head or not head])
+
+
+def told(w):
+    """What the manager read about each stuck job, when its session began, and how many minutes after the fourth failure that was."""
+    return [(json.loads(e['data']), (w.db.value('SELECT started_at FROM session WHERE fence = ?', c['fence']) - w.db.value('SELECT at FROM event WHERE id = ?', e['id'])) / 60)
+            for c in w.seen.values() for e in c['events'] if e['kind'] == 'tries']
+
+
+@scenario('The Mac answers after the fourth failure')
+def _(w):
+    w.at(8 * H, lambda: w.issue('pocket', 20, fail=0, rounds=5, mac_finds=[4]))
+    right = lambda more: more['mac_build'] == 'failed' and [f['commit'] for f in more['findings'] if f['check'] == 'mac'] == [more['commit']]
+    return lambda: say(not_once=len(told(w)) != 1, decided_without_the_mac=not all(right(more) for more, _ in told(w)), asked_something=asked(w), not_shipped=len(w.merged) != 1)
+
+
+@scenario('An inspector claims what the Mac denies')
+def _(w):
+    w.at(8 * H, lambda: w.issue('pocket', 20, fail=0, rounds=5))
+    return lambda: say(not_once=len(told(w)) != 1, not_told=[more['mac_build'] for more, _ in told(w)] != ['passed'], asked_something=asked(w), not_shipped=len(w.merged) != 1)
+
+
+@scenario('A job is stuck and the Mac is away')
+def _(w):
+    w.at(8 * H, lambda: w.issue('pocket', 20, fail=0, rounds=5))
+
+    def look():
+        if built(w) == 4:
+            w.mac_free = w.now + 8 * H                         # it takes no build for so long
+        else:
+            w.at(w.now + 1, look)
+    w.at(8 * H, look)
+    return lambda: say(not_once=len(told(w)) != 1, waited_for_ever=any(minutes > 70 for _, minutes in told(w)), claimed_to_know=[more['mac_build'] for more, _ in told(w)] != ['not known'], not_shipped=len(w.merged) != 1)
 
 
 @scenario('A builder is blocked whatever the manager says', 8)

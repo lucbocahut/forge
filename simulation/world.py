@@ -366,7 +366,7 @@ class World:
         if spec.get('twice'):
             bugs = {'code'} if n < 2 else set()
         if spec.get('rounds'):                                 # each commit repairs one thing, if it goes on from the last
-            bugs = {'code'} if left > 1 else set()
+            bugs = ({'code'} if left > 1 else set()) | ({'mac'} if n + 1 in spec.get('mac_finds', ()) else set())
         if spec.get('first') and not n:
             bugs = {spec['first']} if isinstance(spec['first'], str) else set(spec['first'])
         breaks = spec.get('breaks', False)
