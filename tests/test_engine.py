@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 from forge.engine import RULES, Engine, Store
 from forge.engine.reports import awaits_simulator, reasons
@@ -498,6 +499,21 @@ class Overruled(unittest.TestCase):
         w, bad = play(number['An inspector says the same again although it was overruled'])
         told = [json.loads(e['data']) for c in w.seen.values() for e in c['events'] if e['kind'] == 'failed']
         self.assertEqual((bad, [t['may_be_overruled'] for t in told]), ([], [['code'], ['code'], [], []]))
+
+
+class Advice(unittest.TestCase):
+    def test_it_is_shown_and_repaired_by_nobody(self):
+        """The same job with and without advice from its inspector: the same turns, and only the person sees a difference."""
+        plain, _ = play(number['An inspector asks for what the issue does not ask for'])
+        check = World.do_check
+        with mock.patch.object(World, 'do_check', lambda w, c: (lambda out: {**out, 'advice': [{'where': 'Empty list', 'text': 'A picture would be nice.'}]} if 'passed' in out else out)(check(w, c))):
+            w, bad = play(number['An inspector asks for what the issue does not ask for'])
+        turns = lambda w: [tuple(s) for s in w.db.all('SELECT task, about, ending FROM session ORDER BY id')]
+        self.assertEqual((bad, turns(w)), ([], turns(plain)))
+        self.assertFalse([e for c in w.seen.values() for e in c['events'] if e['kind'] == 'advice' or 'picture' in e['data']])
+        shown = lambda w: ' | '.join(Picture(w.db).past(w.db.row('SELECT * FROM work WHERE id = 1')))
+        self.assertIn('Rune passed it. Only advice, nobody repairs it: Empty list: A picture would be nice.', shown(w))
+        self.assertNotIn('advice', shown(plain))
 
 
 class Simulator(unittest.TestCase):

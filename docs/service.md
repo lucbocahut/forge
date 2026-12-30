@@ -58,6 +58,7 @@ They listen on 127.0.0.1 only. To reach them from a phone, put something private
 people = ["your-github-name"]     # only their issues and comments count
 start = "ready"                   # "ready": only issues with that label; "people": all of theirs
 about = "A web shop for bicycle parts."
+standard = "Every page works without a mouse."   # may be left out. Every agent hears it, and a breach blocks
 test = "npm test"
 needs = ["web"]                   # what its tests need: web, database, browser
 memory = 4                        # GB for its tests
