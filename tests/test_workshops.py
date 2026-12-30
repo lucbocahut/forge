@@ -455,7 +455,7 @@ if grep -q wrong App/App.swift; then echo "$PWD/App/App.swift:1:5: error: that i
             self.assertFalse((self.place / 'old.swift').exists())                                  # the builder has it no more
             self.assertTrue((self.place / 'link').is_symlink())
             (self.place / 'Tests/A.swift').write_text('a build changed this')
-            self.bring(state(**{'core/a.rs': core, 'new/deep/copy.swift': APP}))                   # its content is in Forge's record or here
+            self.bring(state(**{'core/a.rs': core, 'new/deep/copy.swift': APP}), TEST)             # Forge has APP already; the changed test is sent again
             got = self.shops.act('s1', {'act': 'test', 'only': ['AppTests/A']})
             self.assertEqual((got['passed'], got['tests']), (True, 2), got)
             self.assertEqual([(self.place / f).read_bytes() for f in ('App/App.swift', 'Tests/A.swift', 'new/deep/copy.swift')], [APP, TEST, APP])
@@ -472,10 +472,10 @@ if grep -q wrong App/App.swift; then echo "$PWD/App/App.swift:1:5: error: that i
     def test_somebody_else_has_the_simulator(self):
         def builder():
             self.bring(state())
-            (self.root / 'others').write_text('501 launchd_sim\n')
+            (self.root / 'others').write_text(f'{os.getuid() + 1} launchd_sim\n')
             self.assertTrue(self.shops.act('s1', {'act': 'build'})['passed'])
             self.assertIn('Somebody else', self.shops.act('s1', {'act': 'test', 'only': []})['text'])
-            (self.root / 'others').write_text(f'{os.getuid()} launchd_sim\n501 launchd\n')
+            (self.root / 'others').write_text(f'{os.getuid()} launchd_sim\n{os.getuid() + 1} launchd\n')
             self.assertTrue(self.shops.act('s1', {'act': 'test', 'only': []})['passed'])
         self.with_a_builder(builder)
         self.assertEqual(self.shops.record.counts(7), {'builds': 1, 'tests': 1})
