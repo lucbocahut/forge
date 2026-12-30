@@ -137,9 +137,9 @@ def earlier(project, runs, run):
     return None
 
 
-def only(run, jobs):
+def only(run, jobs, name=JOB):
     """The one Mac job of this attempt. Two of them is as good as none."""
-    found = [j for j in jobs if j['name'] == JOB and j['run_id'] == run['id'] and j['run_attempt'] == run['run_attempt'] and j['head_sha'] == run['head_sha']]
+    found = [j for j in jobs if j['name'] == name and j['run_id'] == run['id'] and j['run_attempt'] == run['run_attempt'] and j['head_sha'] == run['head_sha']]
     return found[0] if len(found) == 1 else None
 
 

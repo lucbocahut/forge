@@ -62,12 +62,14 @@ class Model:
                     ask.append({'number': i['number'], 'text': 'Which colour?', 'why': 'It is a matter of taste.', 'advice': 0, 'final': False,
                                 'options': [{'text': x, 'then': '', 'allows': False} for x in ('Blue', 'Green')]})
                 elif i['open'] and not any(i['number'] in w['issues'] for w in facts['work']):
-                    works.append({'title': i['title'], 'why': i['text'], 'issues': [i['number']], 'checks': [c for c in facts['checks'] if c in i['title']], 'needs': [], 'wish': 'juno', 'urgent': False, 'after': None, 'final': False, 'permit': None})
+                    works.append({'title': i['title'], 'why': i['text'], 'issues': [i['number']], 'checks': [c for c in facts['checks'] if c in i['title']], 'needs': [], 'wish': self.plan.get('wish', 'juno'), 'urgent': False, 'after': None, 'final': False, 'permit': None})
             named = {n for w in works for n in w['issues']} | {a['number'] for a in ask}
             failed = sorted({e['work'] for e in facts['events'] if e['kind'] == 'failed'})
-            return [], done({'works': works, 'ask': ask, 'drop': [], 'go_on': [{'work': w, 'why': '', 'wish': None, 'needs': [], 'lacks': None} for w in failed], 'because': [{'work': w, 'text': 'It was too short.'} for w in failed], 'leave_out': [], 'nothing': sorted({e['issue'] for e in facts['events'] if e['issue']} - named)})
+            return [], done({'works': works, 'ask': ask, 'drop': [], 'go_on': [{'work': w, 'why': '', 'wish': self.plan.get('wish'), 'needs': [], 'lacks': None} for w in failed], 'because': [{'work': w, 'text': 'It was too short.'} for w in failed], 'leave_out': [], 'nothing': sorted({e['issue'] for e in facts['events'] if e['issue']} - named)})
         if c['task'] == 'build':
-            return ['.2', 'commit'], done({'title': 'Add it', 'changes': ['A new file.'], 'how_tested': 'By hand.'})
+            if self.plan.get('waits') and self.once('waits'):
+                return ['draft'], {'outcome': 'waits', 'summary': 'The Mac is not free.', 'missing': [], 'why': None, 'result': None}
+            return ['.2' if self.once('hasty') else self.plan.get('slow', '.2'), 'commit'], done({'title': 'Add it', 'changes': ['A new file.'], 'how_tested': 'By hand.'})
         if self.once('refuse'):
             return [], done({'passed': False, 'findings': [{'where': 'new file', 'problem': 'It says too little.', 'happens_when': 'Always.'}], 'looked_at': ['all of it']})
         return ['phone'] if LIVE and c['about'] == 'simulator' else [], done({'passed': True, 'findings': [], 'looked_at': ['all of it']})

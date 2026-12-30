@@ -7,7 +7,9 @@ its last result, and the next action asks for a new workshop. That is nobody's f
 from dataclasses import dataclass, field
 import hashlib
 import logging
+from pathlib import Path
 import re
+import shutil
 import time
 
 from . import actions, log
@@ -23,6 +25,7 @@ NAMES, SAID = 50, 2 * 1024 * 1024
 FILES = 6 * 1024 * 1024            # the longest list of files
 TEST = re.compile(r'[A-Za-z_]\w{0,99}(?:/[A-Za-z_]\w{0,199}(?:/[A-Za-z_]\w{0,199}(?:\(\))?)?)?', re.A)      # Target/Class/test
 RAN, SWIFT = re.compile(r"^Test [Cc]ase '([^'\n]+)' (?:passed|failed)", re.M), re.compile(r'Test run with (\d+) tests?\b')
+READY = 'Exactly these files can be handed in now, once they are committed.'
 WAIT = 'Write on meanwhile, and ask again with `wait`.'
 
 
@@ -95,17 +98,24 @@ class Seat:
 
 class Workshops(Phones):
     """`wanted(says)` -> (repo, commit, number of the build) when GitHub's paper is that of a workshop, or None.
-    `may(repo)` -> None, or in one sentence why no workshop may be open there now: a check waits, or the battery is low."""
+    `may(repo, what)` -> None, or in one sentence why no workshop may be there now: a check waits, or the battery is low. `what`: 'new', or 'open' for
+    one that is there already. `call(repo)`: a builder waits for a new one.
 
-    def __init__(self, folder, record, proofs, wanted, may=lambda repo: None, clock=time.monotonic):
+    A builder's session goes on when Forge starts again, and its gateway holds the folder of its door. So the folders stay until `leave`."""
+
+    def __init__(self, folder, record, proofs, wanted, may=lambda repo, what: None, call=lambda repo: None, clock=time.monotonic):
+        Path(folder).mkdir(mode=0o700, parents=True, exist_ok=True)
         super().__init__(folder, proofs, wanted, clock)
-        self.record, self.may, self.seats = record if isinstance(record, Record) else Record(record), may, {}
+        self.record, self.may, self.call, self.seats = record if isinstance(record, Record) else Record(record), may, call, {}
+
+    def clear(self):
+        pass
 
     # ---- the Mac's side
 
     def hello(self, says):
         found = self.wanted(says)
-        if not found or self.may(found[0]):
+        if not found or self.may(found[0], 'new'):
             return None
         repo, head, run = found
         with self.change:
@@ -139,6 +149,11 @@ class Workshops(Phones):
         else:
             got = result(asked, said)
             self.record.did(seat.work, {'act': 'test' if asked['act'] == 'test' else 'build', 'only': asked.get('only', []), 'at': int(time.time()), **{k: got[k] for k in ('passed', 'tests', 'seconds')}}, shop.files)
+            if got['passed']:
+                there = self.green(seat.work, shop.files)
+                lacks = [name for name in ('build', 'test') if not there[name]]
+                first, _, rest = got['text'].partition('\n')
+                got['text'] = f'{first} {READY if not lacks else f"Before you hand in, these files still need a green {lacks[0]}."}' + (rest and '\n' + rest)
             seat.result = got
         seat.running = None
         return seat.result
@@ -176,7 +191,7 @@ class Workshops(Phones):
     def free(self, seat):
         """Neither a build nor a test runs, and none has an answer that nobody read."""
         if seat.running and seat.running['act'] != 'files':
-            raise Wrong(f'The {seat.running["act"]} still runs. {WAIT}')
+            raise Wrong(f'`{seat.running["act"]}` still runs. {WAIT}')
         if seat.result and 'send' not in seat.result:
             raise Wrong('What you asked for before is done. Read its answer first, with `wait`.')
 
@@ -204,7 +219,7 @@ class Workshops(Phones):
                 return {'again': True, 'text': f'The Mac stopped before it was done: {seat.why} This is no failure of your code. Ask again; your files are kept.'}
             left = end - time.monotonic()
             if left <= 0:
-                return {'running': True, 'text': f'The {seat.running["act"]} still runs. {WAIT}'}
+                return {'running': True, 'text': f'`{seat.running["act"]}` still runs. {WAIT}'}
             self.change.wait(left)
 
     def state(self, fence, value):
@@ -213,10 +228,13 @@ class Workshops(Phones):
         with self.change:
             seat = self.seat(fence)
             self.free(seat)
-        why = self.may(seat.repo)
+        why = self.may(seat.repo, 'open' if self.shop(seat) else 'new')
         with self.change:
-            if not why and not self.shop(seat):
-                seat.wants = True
+            call = not why and not self.shop(seat)
+            seat.wants = seat.wants or call
+        if call:
+            self.call(seat.repo)
+        with self.change:
             end = time.monotonic() + ANSWER
             while not why and not ((shop := self.shop(seat)) and shop.there) and (left := end - time.monotonic()) > 0:
                 self.change.wait(left)
@@ -265,6 +283,17 @@ class Workshops(Phones):
         super().leave(fences)
         with self.change:
             self.seats = {f: s for f, s in self.seats.items() if f in fences}
+            for folder in set(self.folder.iterdir()) - {d.folder for d in self.doors.values()}:
+                shutil.rmtree(folder, ignore_errors=True)
+
+    def shut(self):
+        """Forge stops, and the builders do not."""
+        with self.change:
+            for p in self.all:
+                self.close(p, 'Forge started again.')
+            doors, self.doors = self.doors, {}
+        for door in doors.values():
+            door.shut(keep=True)
 
     # ---- for whoever opens and ends them
 
@@ -272,7 +301,7 @@ class Workshops(Phones):
         """Projects where a builder waits and no workshop is there or coming: start one."""
         with self.change:
             repos = {s.repo for s in self.seats.values() if s.wants and not any(p.repo == s.repo and not p.over for p in self.all)}
-        return sorted(r for r in repos if not self.may(r))
+        return sorted(r for r in repos if not self.may(r, 'new'))
 
     def green(self, work, files):
         """Did exactly these files build, and did a test of them pass? For the hand-in."""
@@ -282,7 +311,8 @@ class Workshops(Phones):
         for d in record.done(work):
             if d['files'] == name:
                 last[d['act'], tuple(d['only'])] = d['passed']
-        return {'build': last.get(('build', ()), False), 'test': any(act == 'test' for act, _ in last) and all(ok for (act, _), ok in last.items() if act == 'test')}
+        tested = any(ok for (act, _), ok in last.items() if act == 'test')                        # each test run builds everything first
+        return {'build': tested or last.get(('build', ()), False), 'test': any(act == 'test' for act, _ in last) and all(ok for (act, _), ok in last.items() if act == 'test')}
 
     def close(self, shop, why):
         with self.change:
@@ -292,7 +322,7 @@ class Workshops(Phones):
 
     def make_way(self, repo):
         """A check waits, or the battery is low: the workshop ends as soon as it does nothing."""
-        why = self.may(repo)
+        why = self.may(repo, 'open')
         if why:
             with self.change:
                 for shop in [p for p in self.all if p.repo == repo and not p.over]:

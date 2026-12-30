@@ -15,9 +15,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from forge.engine import Store
 from forge.mac import actions, proof
 from forge.mac.phones import Mac, Over, Phones
-from forge.service import simulator
+from forge.service import simulator, workshop
 
 INSIDE = Path(__file__).parents[1] / 'forge/box/inside'
 REPO, HEAD, OTHER = 'someone/thing', 'a' * 40, 'b' * 40
@@ -397,14 +398,16 @@ class Paper(unittest.TestCase):
 class Build(unittest.TestCase):
     """GitHub's paper names a build; what that build is, GitHub is asked again."""
 
-    def wanted(self, paper={}, run={}, job={}, waits=True):
+    def wanted(self, paper={}, run={}, job={}, waits=True, shops=False):
         run = {'id': 7, 'run_number': 5, 'run_attempt': 2, 'head_sha': HEAD, 'path': '.github/workflows/mac.yml', 'event': 'pull_request', 'head_repository': {'full_name': REPO}, **run}
         job = {'name': 'mac', 'run_id': 7, 'run_attempt': 2, 'head_sha': HEAD, 'status': 'in_progress', 'runner_id': 17, **job}
-        forge = SimpleNamespace(root=self.root, settings=SimpleNamespace(projects={REPO: SimpleNamespace(repo=REPO, mac=17)}), logins=SimpleNamespace(github=lambda repo: lambda fresh: 't'), hub_more={})
+        forge = SimpleNamespace(root=self.root, settings=SimpleNamespace(projects={REPO: SimpleNamespace(repo=REPO, mac=17, workshop=9)}), logins=SimpleNamespace(github=lambda repo: lambda fresh: 't'), hub_more={})
         with patch('forge.service.simulator.Wire.ask', lambda wire, method, path, data=None: {'jobs': [job]} if '/jobs' in path else run):
             bridge = simulator.Bridge(forge, None)
             bridge.waits = lambda repo, head: waits
-            return bridge.wanted({'repository': REPO, 'run_id': '7', 'run_attempt': '2', 'event_name': 'pull_request', 'workflow_ref': REPO + '/.github/workflows/mac.yml@refs/pull/3/merge', **paper})
+            shop = workshop.Shop(forge, None)
+            says = {'repository': REPO, 'run_id': '7', 'run_attempt': '2', 'event_name': 'pull_request', 'workflow_ref': REPO + '/.github/workflows/mac.yml@refs/pull/3/merge', **paper}
+            return shop.wanted(says) if shops else bridge.wanted(says)
 
     def test_only_the_running_build_on_the_right_mac(self):
         self.root = Path(mkdtemp())
@@ -416,6 +419,28 @@ class Build(unittest.TestCase):
                     dict(job={'status': 'completed'}), dict(job={'runner_id': 18}), dict(job={'head_sha': OTHER}), dict(job={'name': 'other'})):
             with self.subTest(bad), self.assertRaises(proof.Wrong):
                 self.wanted(**bad)
+
+    def test_what_github_refuses_is_not_asked_all_the_time(self):
+        self.root = Path(mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        shop = workshop.Shop(SimpleNamespace(root=self.root, path=':memory:', hubs={}), Store)
+        self.assertIn('does not build this project', shop.may(REPO, 'new'))                        # the engine's answer
+        shop.opened(REPO, {'ok': False, 'why': 'It is closed for good.'})
+        self.assertIn('closed for good', shop.may(REPO, 'new'))
+        self.assertIn('does not build this project', shop.may('someone/other', 'new'))
+
+    def test_a_workshop_is_only_the_one_pull_request_with_its_own_job(self):
+        self.root = Path(mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        there = {'workflow_ref': REPO + '/.github/workflows/mac.yml@refs/pull/9/merge'}
+        self.assertIsNone(self.wanted(shops=True))              # a check is no workshop
+        self.assertIsNone(self.wanted(paper=there))             # and a workshop no phone
+        good = dict(paper=there, run={'head_branch': 'forge/workshop'}, job={'name': 'workshop'}, shops=True)
+        self.assertEqual(self.wanted(**good), (REPO, HEAD, (5, 2)))
+        self.assertIsNone(self.wanted(**{**good, 'run': {'head_branch': 'other'}}))
+        for bad in (dict(job={'name': 'mac'}), dict(job={'name': 'workshop', 'runner_id': 18}), dict(job={'name': 'workshop', 'status': 'completed'}), dict(run={'head_repository': {'full_name': 'other/thing'}})):
+            with self.subTest(bad), self.assertRaises(proof.Wrong):
+                self.wanted(**{**good, **bad})
 
 
 if __name__ == '__main__':

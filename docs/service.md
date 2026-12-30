@@ -16,7 +16,7 @@
 
 Every part tells the engine's store by itself and reads there what to do. Nothing is handed from one to the other, so the program may die anywhere: agents go on in their containers, and after a new start each part goes on from its own files. Everybody wakes on events and looks around every 10 seconds.
 
-The Mac check (`forge/mac`) is connected: with `mac` set, each commit of that project is also built by GitHub on that Mac. An inspector can use the app of that build in its simulator, see [the iPhone tester](phone.md); no agent builds on a Mac. Nobody scans logs yet either.
+The Mac check (`forge/mac`) is connected: with `mac` set, each commit of that project is also built by GitHub on that Mac. An inspector can use the app of that build in its simulator, see [the iPhone tester](phone.md), and a builder can build, test and look at its app there while it works, see [the workshop](workshop.md). Nobody scans logs yet either.
 
 ## Installing
 
@@ -67,6 +67,7 @@ install = "npm ci"
 checks = ["code"]                 # besides the tests: code, tryout, privacy, security, simulator
 agents = []                       # empty: all of them
 mac = 17                          # only for an iPhone app: GitHub's number of the runner on your Mac, see mac.md
+workshop = 12                     # lets a builder use that Mac while it works: the number of a pull request, see workshop.md
 ship = "script"                   # or "merge": it is done when it is merged
 release = "/etc/forge-release/shop"
 live = "/etc/forge-release/shop-live"

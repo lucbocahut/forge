@@ -55,7 +55,7 @@ class Source:
         return None if done.returncode else hashlib.sha256(done.stdout).hexdigest()
 
     def accept(self, project, bundle, head, base, secrets):
-        """Checks the work in a copy apart. An agent's word is never taken for it. Who publishes it checks again."""
+        """Checks the work in a copy apart -> its files. An agent's word is never taken for it. Who publishes it checks again."""
         if head == base:
             raise Unusable('it changed nothing')
         if not OID.fullmatch(head or '') or not Path(bundle).exists() or not 0 < Path(bundle).stat().st_size <= MAX_BUNDLE:
@@ -69,6 +69,18 @@ class Source:
             if self.git(folder, 'merge-base', '--is-ancestor', base, head, check=False).returncode:
                 raise Unusable('its work does not stand on the commit it started from')
             self.search(folder, head, base, secrets)
+            return self.files(folder, head)
+
+    def files(self, folder, head):
+        """Every ordinary file of a commit -> {path: [Git's number, can it be run]}, as a builder's tool names them for the Mac."""
+        out = {}
+        for line in filter(None, self.git(folder, 'ls-tree', '-r', '-z', head).split(b'\0')):
+            about, name = line.split(b'\t', 1)
+            mode, _, one = about.decode().split()
+            path = name.decode(errors='replace')
+            if mode in ('100644', '100755') and path.split('/')[0].casefold() != '.github':
+                out[path] = [one, mode == '100755']
+        return out
 
     def search(self, folder, head, base, secrets):
         """No login may be in any new commit, file or file name."""

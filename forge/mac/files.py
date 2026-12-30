@@ -131,6 +131,9 @@ class Record:
         did = [d['act'] for d in self.done(work)]
         return {'builds': did.count('build'), 'tests': did.count('test')}
 
+    def works(self):
+        return sorted(int(f.name) for f in self.folder.iterdir() if f.name.isdecimal())
+
     def keep(self, works):
         """Only these are still open. Everything else was merged or dropped."""
         works = {str(int(w)) for w in works}

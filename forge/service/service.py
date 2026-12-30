@@ -34,8 +34,9 @@ from . import briefs
 from .logins import Lost
 from .proofs import Proofs, ground
 from .sandbox import HOURS
-from .settings import MAC, furnish, on_a_phone
+from .settings import MAC, furnish, on_a_phone, on_the_mac
 from .simulator import Bridge
+from .workshop import Shop
 
 LOG = logging.getLogger('forge')
 LOOK = 10                      # seconds: everybody looks around at least this often
@@ -132,16 +133,24 @@ class Hands(Part):
         super().open()
         f = self.forge
         self.runner = Runner(f.root / 'runner', f.settings.machine, f.place, f.source, self.prepare, f.logins.login,
-                             form=briefs.form, offers=lambda: f.images.offers, **f.more)
+                             form=briefs.form, offers=self.offers, proven=lambda c, files: f.shop and f.shop.proven(c, files), **f.more)
         f.runner = self.runner
         Watcher(f, self).start()
 
     def turn(self):
         self.runner.step(self.commands(), self.hear)
+        here = [s for s in self.runner.all() if not s.has('gone')]
         if self.forge.bridge:
-            self.forge.bridge.phones.leave({s.fence for s in self.runner.all() if not s.has('gone')})
+            self.forge.bridge.phones.leave({s.fence for s in here})
+        if self.forge.shop:
+            self.forge.shop.stay(here)
         self.first.set()
         return LOOK
+
+    def offers(self):
+        """What the images can do, and the one place for a builder on the Mac."""
+        found = self.forge.images.offers
+        return found if found is None or not self.forge.shop else {**found, 'workshop': 1}
 
     def hear(self, fact):
         """An agent whose key was refused says nothing yet about the sign-in: that is found out by renewing it."""
@@ -165,6 +174,8 @@ class Hands(Part):
         given = briefs.assignment(self.db, c, agent, project, image, f.hubs[c['project']].text, self.said, lambda: self.failed_release(c['project']), f.images.of(f.tester(project)))
         if phone:
             given['settings']['phone'] = str(phone)
+        if c['task'] == 'build' and f.shop and on_the_mac(f.settings, agent):
+            given['settings']['mac'] = str(f.shop.take(c))
         return given
 
     def failed_release(self, repo):
@@ -231,6 +242,8 @@ class Hub(Part):
         if self.forge.bridge and now >= self.sought + READ:
             self.sought = now
             self.forge.bridge.seek(self, now)
+        if self.forge.shop and self.project.workshop:
+            self.forge.shop.seek(self, now)
         with self.guard:
             wanted = set(self.wanted)
         if wanted and self.github.fetch(now, *wanted) is None:
@@ -238,7 +251,9 @@ class Hub(Part):
                 self.wanted -= wanted
             self.forge.hands.poke()
         for id, fact in self.github.facts():
-            if fact['kind'] != 'tidied':                       # a branch was cleaned up: nothing for the engine to decide
+            if fact.get('key', '').startswith('workshop:'):
+                self.forge.shop and self.forge.shop.opened(self.name, fact)
+            elif fact['kind'] != 'tidied':                     # a branch was cleaned up: nothing for the engine to decide
                 self.tell(fact)
             self.github.taken(id)
         soon = min(self.read_at if p['state'] == 'on' else now + LOOK, again or now + LOOK)
@@ -431,17 +446,28 @@ class Power(Part):
 
 
 class Phones(Part):
-    """Lets the simulators of the Mac in, and ends those that are late, silent or not wanted any more."""
+    """Lets the simulators and workshops of the Mac in, and ends those that are late, silent or not wanted any more."""
 
     def open(self):
-        self.forge.bridge.open()
+        super().open()
+        f = self.forge
+        self.books = [*([f.shop.shops] if f.shop else []), *([f.bridge.phones] if f.bridge else [])]
+        f.door = Door(self.books, f.settings.phones)
+        threading.Thread(target=f.door.serve_forever, daemon=True).start()
 
     def turn(self):
-        self.forge.bridge.phones.tidy(self.forge.bridge.waits)
+        if self.forge.bridge:
+            self.forge.bridge.phones.tidy(self.forge.bridge.waits)
+        if self.forge.shop:
+            self.forge.shop.tidy(self.db)
         return LOOK
 
     def close(self):
-        self.forge.bridge.close()
+        if self.forge.door:
+            self.forge.door.shutdown(), self.forge.door.server_close()
+            for book in self.books:
+                book.shut()
+        super().close()
 
 
 class Renewing(Part):
@@ -509,7 +535,9 @@ class Forge:
         if settings.power:
             self.parts.append(Power(self, 'power'))
         self.bridge = Bridge(self, Store) if any(on_a_phone(settings, a) for a in settings.crew.values()) else None
-        if self.bridge:
+        self.shop = Shop(self, Store) if any(on_the_mac(settings, a) for a in settings.crew.values()) else None
+        self.door = None
+        if self.bridge or self.shop:
             self.parts.append(Phones(self, 'phones'))
         self.renewing = {name: Renewing(self, keeper) for name, keeper in logins.keepers.items()}
         self.parts += self.renewing.values()

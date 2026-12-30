@@ -9,16 +9,22 @@ import subprocess
 import sys
 from tempfile import mkdtemp
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from forge.box.boundary import Boundary
 from forge.box.docker import Docker
 from forge.engine import Engine, Store
+from forge.mac.files import number
+from forge.service.service import Hands
+from forge.service.workshop import Shop
+from forge.web.picture import Picture
 from tests.box.pretend import Pretend
 from tests.box.world import git
 from tests.fake_github import GitHub
 from tests.test_phone import Driver, Papers, post
+from tests.test_workshops import PretendMac
 from tests.service import world
 from tests.service.world import LIVE, REPO, make, write_settings
 
@@ -161,7 +167,7 @@ class OnAPhone(Case):
         self.until(lambda: builds[0] == 2, 300)
         self.assertEqual([s for s in self.sessions() if s[1] == 'mac'], [('check', 'mac', 'done')])
         self.assertFalse(self.told('check') and any('iPhone' in t['instructions'] for t in self.told('check')))
-        port, head = bridge.server.server_address[1], seen[-1]
+        port, head = self.forge.door.server_address[1], seen[-1]
         self.assertIsNone(post(port, '/hello', {'paper': f'build {"c" * 40} 2'})[1]['key'])
         drivers.append(Driver(port, post(port, '/hello', {'paper': f'build {head} 2'})[1]['key']))
         self.until(self.merged, 300)
@@ -170,6 +176,124 @@ class OnAPhone(Case):
         self.assertTrue(any('You have an iPhone' in t['instructions'] for t in self.told('check')))
         self.until(lambda: drivers[0].ended in (410, 403))
         self.until(lambda: not list((self.root / 'forge/data/phones').iterdir()))
+
+
+class Turn(unittest.TestCase):
+    """After long behind checks the builder has its turn. What GitHub has queued goes first all the same: only the order of asking is Forge's."""
+
+    def test_it_is_asked_for_at_once_when_the_turn_begins_and_refused_when_it_came_too_late(self):
+        folder, why, wants = Path(mkdtemp()), [None], []
+        self.addCleanup(shutil.rmtree, folder, True)
+        hub = SimpleNamespace(project=SimpleNamespace(repo=REPO, workshop=9), github=SimpleNamespace(want=lambda now, c: wants.append(now)), poke=lambda: None)
+        shop = Shop(SimpleNamespace(root=folder, hubs={REPO: hub}), None)
+        shop.shops.may, shop.shops.wanted, shop.shops.proofs = (lambda repo, what: why[0]), (lambda says: (REPO, says['head'], (says['run'], 1))), Papers()
+        self.addCleanup(shop.shops.shut)
+        shop.take({'fence': 'f1', 'project': REPO, 'work': 1})
+        shop.shops.seats['f1'].wants = True
+        paper = lambda run: shop.shops.hello({'head': 'c' * 40, 'run': run})
+        shop.seek(hub, 1000), shop.seek(hub, 1060)
+        self.assertEqual(wants, [1000])                         # once, and again only after ten minutes
+        why[0] = 'The Mac is needed for a check.'
+        shop.seek(hub, 1090)
+        self.assertIsNone(paper(1))                            # its job came, but a check waits: it ends, and the Mac is free
+        why[0] = None                                          # the turn begins
+        shop.seek(hub, 1120), shop.seek(hub, 1125)
+        self.assertEqual(wants, [1000, 1120])
+        self.assertTrue(paper(2))
+        self.assertEqual(shop.shops.openings(), [])
+
+    def test_what_the_machine_says_of_itself_keeps_the_place(self):
+        hands = SimpleNamespace(forge=SimpleNamespace(images=SimpleNamespace(offers={'rust': None}), shop=object()))
+        self.assertEqual(Hands.offers(hands), {'rust': None, 'workshop': 1})
+        hands.forge.shop = None
+        self.assertEqual(Hands.offers(hands), {'rust': None})
+
+
+class OnTheMacWhileItWorks(Case):
+    """Issue 140. The builder's own program cannot reach its door without real containers, so this test asks in its place."""
+
+    def setUp(self):
+        super().setUp()
+        (self.root / 'forge/agents/ember.toml').write_text('name = "ember"\nkind = "builder"\nmodel = "claude"\nneeds = ["xcode"]\nmemory = 1\n')
+        self.enterContext(patch('forge.service.settings.files.number', lambda where, name, value, low, high: value))
+        self.enterContext(patch('forge.service.service.READ', .3)), self.enterContext(patch('forge.service.service.LOOK', .3))
+        self.enterContext(patch('forge.service.service.mac.look', lambda project, now, head, base, since, runner: {'head': head, 'state': 'passed'}))
+        git(self.hub.repo, 'update-ref', 'refs/heads/forge/workshop', self.hub.ref('main'))
+        self.pull = self.hub.post_pull(dict(head='forge/workshop', title='Workshop', body=''))['number']
+        path = self.root / 'forge/forge.toml'
+        path.write_text(path.read_text() + f'mac = 17\nworkshop = {self.pull}\n[phone]\nport = 0\n')
+        self.plan.update(wish='ember')
+
+    def ready(self):
+        """The papers of the pretend Mac, for the shop that runs now."""
+        shops = self.until(lambda: self.forge.shop and self.forge.door and self.forge.shop.shops)
+        shops.proofs, shops.wanted = Papers(), lambda says: (REPO, says['head'], (says['run'], 1))
+        return shops
+
+    def seat(self, shops, but=()):
+        return self.until(lambda: next((s for s in list(shops.seats.values()) if s.fence not in but), None), 120)
+
+    def ask(self, do):
+        """As the tool: again while the Mac is made ready."""
+        end = time.monotonic() + 60
+        while (got := do()).get('away') or got.get('running'):
+            self.assertLess(time.monotonic(), end, got)
+        return got
+
+    def opened(self):
+        return [x[0] for x in self.hub.log if x[1:] == ('forge/workshop',) and x[0] in ('closed', 'open')]
+
+    def test_only_what_is_green_is_handed_in(self):
+        """First it hands in without asking the Mac: that is a failure, and the manager hears why. Then Forge starts again in the middle, and the builder's place is still there."""
+        self.plan.update(slow='14', trouble={'hasty': 1})
+        self.enterContext(patch('forge.mac.workshops.ANSWER', 1)), self.enterContext(patch('forge.mac.phones.HOLD', 1))
+        self.start()
+        self.hub.issue('Owner', 'Say done', '', ['ready'])
+        shops = self.ready()
+        first = self.seat(shops)
+        self.until(lambda: any(e['kind'] == 'failed' for t in self.told('manage') for e in t['facts']['facts']['events']), 120)
+        self.assertIn('without a green build and a green test', json.dumps(self.told('manage')) + json.dumps([dict(e) for e in self.db.all('SELECT * FROM event')]))
+        self.assertEqual(self.db.value('SELECT count(*) FROM work WHERE head IS NOT NULL'), 0)         # it never becomes a commit on GitHub
+        self.assertEqual(self.opened(), [])                     # nobody asked for the Mac
+        second = self.seat(shops, {first.fence})
+        folder = shops.doors[second.fence].folder
+        before = folder.stat().st_ino
+        self.forge.stop()
+        self.assertTrue(folder.is_dir())
+        self.start_again()
+        shops = self.ready()
+        self.until(lambda: second.fence in shops.seats)
+        self.assertEqual((folder.stat().st_ino, (folder / 's').is_socket()), (before, True))       # its gateway holds this very folder
+        tests, words, new = b'exit 0\n', b'hello\n', f'{second.fence}\n'.encode()
+        state = {'test.sh': [number(tests), False], 'readme.md': [number(words), False], f'new-{second.work}.txt': [number(new), False]}
+        end = time.monotonic() + 30
+        shops.state(second.fence, state)
+        self.until(lambda: self.opened() == ['closed', 'open'])
+        PretendMac(self.forge.door.server_address[1], post(self.forge.door.server_address[1], '/hello', {'paper': f'build {"c" * 40} 1'})[1]['key'], has=(tests, words))
+        self.assertEqual(self.ask(lambda: shops.state(second.fence, state)), {'send': [number(new)]})
+        shops.put(second.fence, number(new), new)
+        for asked in ({'act': 'build'}, {'act': 'test', 'only': ['AppTests']}):
+            got = shops.act(second.fence, asked)
+            self.assertTrue(got['passed'], got)
+        self.assertIn('can be handed in', got['text'])
+        self.assertLess(time.monotonic(), end)
+        self.until(lambda: self.db.setting(f'tried:{second.work}') == '{"builds": 1, "tests": 1}')
+        self.until(self.merged, 120)
+        self.assertEqual([s for s in self.sessions() if s[0] == 'build'], [('build', '', 'failed'), ('build', '', 'done')])
+        self.until(lambda: not list((self.root / 'forge/data/tried').iterdir()) and not list((self.root / 'forge/data/workshops').iterdir()))
+        self.assertEqual(self.db.setting(f'tried:{second.work}'), '{"builds": 1, "tests": 1}')         # the numbers stay for the screens
+        self.assertEqual(Picture.tried(SimpleNamespace(db=self.db), {'id': second.work}), ', 1 build, 1 test run on the Mac')
+
+    def test_a_builder_that_waits_keeps_its_files_and_goes_on(self):
+        self.plan.update(waits=True, trouble={'waits': 1})
+        self.enterContext(patch('forge.service.workshop.Shop.proven', lambda *_: None))
+        self.start()
+        self.hub.issue('Owner', 'Say done', '', ['ready'])
+        self.until(self.merged, 120)
+        self.assertEqual([s for s in self.sessions() if s[0] == 'build'], [('build', '', 'away'), ('build', '', 'done')])
+        self.assertFalse(any(e['kind'] == 'failed' for t in self.told('manage') for e in t['facts']['facts']['events']))
+        self.assertEqual(git(self.hub.repo, 'show', 'main:draft.txt'), 'half done')
+        self.assertTrue(all('the tools of `mac`' in t['instructions'] and 'cannot be built here' not in t['instructions'] for t in self.told('build')))
 
 
 RELEASE = """#!/bin/sh

@@ -1,18 +1,40 @@
 """Brings an iPhone inspector and the simulator with its commit together. The bridge itself is `forge/mac/phones.py`."""
 import json
 import logging
+import re
 import threading
 import time
 
 from forge.box.runner import NotYet
 from forge.github.wire import Away, Wire
 from forge.mac import check
-from forge.mac.phones import Mac, Phones
+from forge.mac.phones import Phones
 from forge.mac.proof import Proofs, Wrong
 
 LOG = logging.getLogger('forge')
 BUILDS = 4                     # of one commit. After these the inspector starts without a phone and says so
 NO_STEP = f'The Mac build of this project has no step "{check.LOOK}", or it ended before Forge could use it.'
+
+
+def named(forge, paper):
+    """The project and the number of the pull request in GitHub's paper."""
+    project = next((p for p in forge.settings.projects.values() if p.repo.lower() == str(paper['repository']).lower()), None)
+    pull = project and re.fullmatch(re.escape(f'{project.repo}/{check.WORKFLOW}@refs/pull/') + r'(\d+)/merge', str(paper.get('workflow_ref', '')), re.I | re.A)
+    if not pull or not project.mac or paper.get('event_name') != 'pull_request':
+        raise Wrong('not a Mac build of a project here')
+    return project, int(pull[1])
+
+
+def running(forge, project, paper, name=check.JOB):
+    """GitHub itself says which commit that is and on which Mac its job `name` runs now -> (the run, its place among all)."""
+    number, attempt = int(paper['run_id']), int(paper['run_attempt'])
+    wire = Wire(forge.logins.github(project.repo), forge.hub_more.get('address', 'https://api.github.com'))
+    run = wire.ask('GET', f'/repos/{project.repo}/actions/runs/{number}')
+    job = check.only(run, wire.ask('GET', f'/repos/{project.repo}/actions/runs/{number}/attempts/{attempt}/jobs?per_page=100')['jobs'], name)
+    if run['run_attempt'] != attempt or run['path'] != check.WORKFLOW or run['event'] != 'pull_request' or run['head_repository']['full_name'].lower() != project.repo.lower() \
+            or not job or job['status'] != 'in_progress' or job['runner_id'] != project.mac:
+        raise Wrong('not a build that runs on its Mac now')
+    return run, (run['run_number'], attempt)
 
 
 class Bridge:
@@ -21,16 +43,6 @@ class Bridge:
     def __init__(self, forge, store):
         self.forge, self.store, self.asked, self.never, self.guard = forge, store, {}, {}, threading.Lock()
         self.phones = Phones(forge.root / 'phones', Proofs(), self.wanted)
-        self.server = None
-
-    def open(self):
-        self.server = Mac([self.phones], self.forge.settings.phones)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-
-    def close(self):
-        if self.server:
-            self.server.shutdown(), self.server.server_close()
-        self.phones.shut()
 
     def waits(self, repo, head):
         """The simulator check of exactly this commit is still to be done."""
@@ -43,18 +55,11 @@ class Bridge:
             db.db.close()
 
     def wanted(self, paper):
-        """GitHub's paper names a build. GitHub itself then says which commit that is and on which Mac it runs."""
-        project = next((p for p in self.forge.settings.projects.values() if p.repo.lower() == str(paper['repository']).lower()), None)
-        number, attempt = int(paper['run_id']), int(paper['run_attempt'])
-        if not project or not project.mac or paper.get('event_name') != 'pull_request' or not str(paper.get('workflow_ref', '')).lower().startswith(f'{project.repo}/{check.WORKFLOW}@refs/pull/'.lower()):
-            raise Wrong('not a Mac build of a project here')
-        wire = Wire(self.forge.logins.github(project.repo), self.forge.hub_more.get('address', 'https://api.github.com'))
-        run = wire.ask('GET', f'/repos/{project.repo}/actions/runs/{number}')
-        job = check.only(run, wire.ask('GET', f'/repos/{project.repo}/actions/runs/{number}/attempts/{attempt}/jobs?per_page=100')['jobs'])
-        if run['run_attempt'] != attempt or run['path'] != check.WORKFLOW or run['event'] != 'pull_request' or run['head_repository']['full_name'].lower() != project.repo.lower() \
-                or not job or job['status'] != 'in_progress' or job['runner_id'] != project.mac:
-            raise Wrong('not a build that runs on its Mac now')
-        return (project.repo, run['head_sha'], (run['run_number'], attempt)) if self.waits(project.repo, run['head_sha']) else None
+        project, pull = named(self.forge, paper)
+        if pull == project.workshop:
+            return None
+        run, place = running(self.forge, project, paper)
+        return (project.repo, run['head_sha'], place) if self.waits(project.repo, run['head_sha']) else None
 
     # ---- for the runner's thread
 
