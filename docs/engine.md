@@ -19,7 +19,11 @@ One session for each machine and lock file installs the packages of the main ver
 
 A failure of the machine builds the same commit once more (`again`), then goes to the manager twice, then to the person. It never counts against the work.
 
-While other checks run on a commit, the engine looks at its Mac build too, with a `fence` that begins with `mac:` and no session. Only a failure counts then: the work goes back at once, the check that runs on that commit ends, and the finding stands in `public` as `{"mac": words}`. Everything else is asked again when it is the Mac's turn.
+While other checks run on a commit, the engine looks at its Mac build too, with a `fence` that begins with `mac:` and no session. Only a failure counts then: the work goes back at once, the check that runs on that commit ends, and the finding stands in `public` as `{"mac": words}`. Everything else is asked again when it is the Mac's turn. The engine also looks when another check already sent the commit back and nobody repairs it yet: then the next builder gets both findings, and it stays one failed try.
+
+**A job that does not get on.** A builder whose `result` has `missing` was blocked: that is no failed try. The event `blocked` tells the manager what it lacks. After four failed tries, or when builders of a job lacked something four times, the event `tries` gives it the job with `tries` (how each ended), `findings` and the last `commit`. For both it answers `go_on` {work, why, wish, needs} or `drop`, with smaller pieces in `works` if it likes. After `tries`, `go_on` also gives four new tries. The person gets the question only when the job, or what replaced it, is stuck again.
+
+The next builder begins at the last commit. Only a commit that failed its tests is put aside, when somebody else takes over after the second failure.
 
 **A check that nobody can do.** An inspector whose `result` has `cannot` found nothing; it could not do the check. One other agent may try, then the event `cannot` tells the manager why. With `leave_out` the manager can leave out a check that a manager added. The verdict then has `passed` and not `counts`, with the reason. The checks a project always wants, also those for certain files, stay.
 

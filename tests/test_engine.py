@@ -5,10 +5,14 @@ import os
 from pathlib import Path
 import sqlite3
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 from forge.engine import RULES, Engine, Store
+from forge.engine.reports import reasons
 from forge.github.project import Project
+from forge.service import briefs
+from forge.web.picture import Picture
 from simulation import run
 from simulation.scenarios import ALL, chaos, play
 from simulation.world import DAY, H, World, furnish
@@ -220,6 +224,25 @@ class Waiting(unittest.TestCase):
         self.assertEqual(self.ending(12, 0)[1]['ending'], 'away')
         s, now = self.ending(45, 30)                             # it waited, and then its image could not be made
         self.assertEqual((now['ending'], now['ended_at']), ('away', 41 * 60))
+
+
+class Stuck(unittest.TestCase):
+    def test_the_manager_reads_how_each_try_ended_and_what_was_found(self):
+        w, bad = play(number['An evening with a blocked job and one that comes closer each time'])
+        self.assertEqual(bad, [])
+        [event] = w.db.all("SELECT * FROM event WHERE kind = 'tries'")
+        more = json.loads(event['data'])
+        self.assertEqual([t['ended'] for t in more['tries']], ['it handed in a commit'] * 4)
+        self.assertEqual([(f['commit'], f['check'], 'missing' in f['finding']) for f in more['findings']], [(t['commit'], 'code', True) for t in more['tries']])
+        self.assertEqual((more['commit'], more['may_be_dropped']), (more['tries'][-1]['commit'], True))
+        project = SimpleNamespace(repo='atlas', about='', test='')
+        told = briefs.facts(w.db, {'task': 'manage', 'project': 'atlas', 'events': [event]}, project, lambda n: {'number': n, 'title': 't', 'author': 'a', 'trusted': True, 'open': True, 'body': '', 'comments': []}, None, None)['facts']
+        self.assertEqual(([i['number'] for i in told['issues']], told['events'][0]['more']), ([1], more))
+        lines = [json.loads(e['data']) for e in w.db.all("SELECT data FROM event WHERE kind = 'blocked'")]
+        self.assertEqual([(e['why'], e['missing'][0]['name']) for e in lines], [('The commit in the assignment is not here.', 'the older commit')])
+        self.assertEqual(list(reasons(w.db, 1).values()) + list(reasons(w.db, 2).values()), ['It could not go on: The commit in the assignment is not here. Missing: the older commit'])
+        works = {r['id'] for r in w.db.all('SELECT id FROM work')}
+        self.assertIn('stopped: It could not go on: The commit in the assignment is not here.', ' '.join(x for n in works for x in Picture(w.db).past({'id': n})))
 
 
 class GitHub(unittest.TestCase):

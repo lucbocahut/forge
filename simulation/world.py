@@ -80,6 +80,7 @@ class World:
         self.public_fails, self.install_fails, self.takes = 0.0, False, True
         self.vague = False                    # a model at its limit does not say until when
         self.builds, self.mac_free, self.mac_silent = {}, 0.0, 0.0     # what GitHub's runner on the Mac did with each commit; how often the Mac itself fails
+        self.begun, self.told, self.ways = {}, set(), ('go on',)       # sessions of builders for each work; works with new words; what a manager does with work that failed four times
         self.left_out = set()                 # checks that a manager left out, for each work
         self.kept, self.packages = {}, []                             # results on the machines; packages made: (machine, project, lock)
         self.passed = set()                   # (head, tip) for tests, (head, name) for inspectors
@@ -356,17 +357,23 @@ class World:
     def do_build(self, c):
         spec, p, work = self.spec(c), c['project'], c['work']
         n = sum(1 for h in self.results.values() if h['work'] == work)
+        self.begun[work] = self.begun.get(work, 0) + 1
+        if spec.get('blind') and (spec['blind'] == 'always' or self.begun[work] != 3 and work not in self.told):       # its words name a commit that nobody can see; the third manages it all the same
+            return {'failed': 'The commit in the assignment is not here.', 'cannot': True, 'missing': [{'kind': 'access', 'name': 'the older commit', 'why': 'There is only the main branch.'}]}
+        left = self.heads[c['head']].get('left', 0) if c['head'] else spec.get('rounds', 0)
         chance = spec.get('fail', .15) * (.5 if n else 1)
         bugs = {'code'} if spec.get('impossible') or spec.get('hard_for') == c['model'] else {k for k in ('test', 'code', *(['mac'] if p == MAC_PROJECT else []), *spec.get('checks', ())) if self.rnd.random() < chance / 2}
         if spec.get('twice'):
             bugs = {'code'} if n < 2 else set()
+        if spec.get('rounds'):                                 # each commit repairs one thing, if it goes on from the last
+            bugs = {'code'} if left > 1 else set()
         if spec.get('first') and not n:
-            bugs = {spec['first']}
+            bugs = {spec['first']} if isinstance(spec['first'], str) else set(spec['first'])
         breaks = spec.get('breaks', False)
         if spec.get('repairs') == 'release' and self.repair_fails > 0:
             breaks = True
         made = f'r{len(self.results) + 1}'
-        self.results[made] = {'work': work, 'project': p, 'base': next(i for i, x in enumerate(self.main[p]) if x['tip'] == c['tip']), 'bugs': bugs, 'area': spec.get('area'), 'breaks': breaks,
+        self.results[made] = {'work': work, 'project': p, 'base': next(i for i, x in enumerate(self.main[p]) if x['tip'] == c['tip']), 'bugs': bugs, 'left': max(0, left - 1), 'area': spec.get('area'), 'breaks': breaks,
                               'repairs': spec.get('repairs'), 'needs': {'code', *(['mac'] if p == MAC_PROJECT else []), *spec.get('checks', ()), *(['security'] if spec.get('files') else [])}, 'number': spec.get('number'), 'files': spec.get('files', ['a.py']), 'lock': made if spec.get('packages') else None}
         self.kept[c['fence']] = made
         self.saved.pop(work, None)
@@ -491,7 +498,10 @@ class World:
 
     def do_manage(self, c):
         """A manager that reads its events. It knows the issue, not what other sessions knew."""
-        out, p = {'works': [], 'ask': [], 'drop': [], 'leave_out': [], 'nothing': []}, c['project']
+        out, p = {'works': [], 'ask': [], 'drop': [], 'go_on': [], 'leave_out': [], 'nothing': []}, c['project']
+        planned = {e['number'] for e in c['events'] if e['kind'] == 'issue'}
+        for w, data in {e['work']: json.loads(e['data']) for e in c['events'] if e['kind'] in ('blocked', 'tries')}.items():
+            self.advise(out, p, self.db.row('SELECT * FROM work WHERE id = ?', w), data['may_be_dropped'], planned)
         for e in c['events']:
             i, data = self.issues[p].get(e['number']), json.loads(e['data'])
             if e['kind'] == 'cannot' and data['may_be_left_out']:
@@ -535,6 +545,26 @@ class World:
                 out['works'].append({'title': title, 'issues': [e['number']], 'checks': list(x.get('checks', ())), 'needs': list(x.get('needs', ())), 'urgent': x.get('urgent', False),
                                      'after': None if after is None else first + after, **({'final': True, 'permit': permit} if permit and k == len(parts) - 1 else {})})
         return out
+
+    def advise(self, out, p, w, may_drop, planned):
+        """Work was blocked or failed four times: go on with new words, make it smaller, or drop it."""
+        if w['merged'] or w['dropped']:
+            return
+        way, spec = self.ways[0] if len(self.ways) == 1 else self.rnd.choice(self.ways), self.specs.get(w['title'])
+        if way == 'go on' or not may_drop or spec['number'] in planned:
+            out['go_on'].append({'work': w['id'], 'why': 'Everything that matters, in words.', 'wish': None, 'needs': json.loads(w['needs'])})
+            self.told.add(w['id'])
+            return
+        out['drop'].append(w['id'])
+        i = self.issues[p][spec['number']]
+        if way == 'drop':
+            i['declined'] = True
+            return
+        i['splits'] += 1
+        for _ in (0, 1):
+            title = f'A piece of {w["title"].split(" #")[0]} #{len(self.specs) + 1}'
+            self.specs[title] = {**spec, 'size': max(5, spec['size'] / 2), 'impossible': spec.get('impossible') and i['splits'] < spec.get('splits', 1), 'needs': [], 'after': None}
+            out['works'].append({'title': title, 'issues': [spec['number']], 'checks': list(spec.get('checks', ())), 'needs': [], 'urgent': spec.get('urgent', False), 'after': None})
 
     # ---- GitHub
 

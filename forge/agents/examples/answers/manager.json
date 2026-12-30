@@ -59,6 +59,14 @@
    }
   ],
   "drop": [],
+  "go_on": [
+   {
+    "work": 6,
+    "why": "Done when a recipe without a picture is exported too. Repair both findings of the inspector.",
+    "wish": null,
+    "needs": []
+   }
+  ],
   "leave_out": [],
   "nothing": [
    5
