@@ -68,26 +68,44 @@ def run(argv, seconds, each=None, **more):
             signal.signal(s, what)
 
 
-def darken(simulator, file, env):
+def driver(simulator, built):
+    """What xcodebuild needs to hear about the driver."""
+    return ['-quiet', '-project', str(Path(__file__).resolve().parent / 'Phone.xcodeproj'), '-scheme', 'Phone', '-destination', f'platform=iOS Simulator,id={simulator}', '-derivedDataPath', str(built)]
+
+
+def started(app, port, key, file):
+    """What the driver needs to know. Its key is in a file, which it removes."""
+    Path(file).unlink(missing_ok=True)
+    with os.fdopen(os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), 'w') as stream:
+        stream.write(key)
+    bundle = plistlib.loads((Path(app) / 'Info.plist').read_bytes())['CFBundleIdentifier']
+    return {'TEST_RUNNER_FORGE_APP': str(bundle), 'TEST_RUNNER_FORGE_PORT': str(port), 'TEST_RUNNER_FORGE_KEY_FILE': str(file)}
+
+
+def forget(file):
+    for left in (Path(file), Path(f'{file}.wish')):
+        left.unlink(missing_ok=True)
+
+
+def darken(simulator, file, env, xcrun=('/usr/bin/xcrun',)):
     """The driver can wish for a dark screen: one word, nothing else. It sees for itself whether it came."""
     wish = Path(f'{file}.wish')
     if wish.exists():
         wish.unlink()
         try:
-            subprocess.run(['/usr/bin/xcrun', 'simctl', 'ui', simulator, 'appearance', 'dark'], env=env, timeout=15, capture_output=True)
+            subprocess.run([*xcrun, 'simctl', 'ui', simulator, 'appearance', 'dark'], env=env, timeout=15, capture_output=True)
         except subprocess.TimeoutExpired:
             pass
 
 
 def main():
-    here, place = Path(__file__).resolve().parent, Path(os.environ['RUNNER_TEMP'])
+    place = Path(os.environ['RUNNER_TEMP'])
     port, simulator, app = os.environ['FORGE_PORT'], os.environ['FORGE_SIMULATOR'], Path(os.environ['FORGE_APP'])
     if not re.fullmatch(r'\d{4,5}', port) or not re.fullmatch('[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}', simulator) or app.suffix != '.app' or not app.is_dir():
         raise Enough('The app or the simulator is not there.')
-    bundle = plistlib.loads((app / 'Info.plist').read_bytes())['CFBundleIdentifier']
     key = hello(port, paper())
     file, built = place / 'forge-phone.key', place / 'forge-phone'
-    base = ['/usr/bin/xcodebuild', '-quiet', '-project', str(here / 'Phone.xcodeproj'), '-scheme', 'Phone', '-destination', f'platform=iOS Simulator,id={simulator}', '-derivedDataPath', str(built)]
+    base = ['/usr/bin/xcodebuild', *driver(simulator, built)]
     clean = {k: v for k, v in os.environ.items() if not k.startswith('ACTIONS_')}
     try:
         if run([*base, '-jobs', '4', 'build-for-testing'], 280, env=clean):
@@ -95,16 +113,13 @@ def main():
         for argv in (['bootstatus', simulator, '-b'], ['install', simulator, str(app)]):
             if run(['/usr/bin/xcrun', 'simctl', *argv], 240, env=clean):
                 raise Enough('The app could not be put on the simulator.')
-        file.unlink(missing_ok=True)
-        with os.fdopen(os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), 'w') as stream:
-            stream.write(key)
+        about = started(app, port, key, file)
         print('Forge may use the app now.', flush=True)
         run([*base, '-parallel-testing-enabled', 'NO', 'test-without-building'], LONGEST, lambda: darken(simulator, file, clean),
-            env={**clean, 'TEST_RUNNER_FORGE_APP': bundle, 'TEST_RUNNER_FORGE_PORT': port, 'TEST_RUNNER_FORGE_KEY_FILE': str(file)})
+            env={**clean, **about})
         print('Forge is done.')
     finally:
-        for left in (file, Path(f'{file}.wish')):
-            left.unlink(missing_ok=True)
+        forget(file)
 
 
 if __name__ == '__main__':

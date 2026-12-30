@@ -36,10 +36,14 @@ def act(name, given):
         return [{'type': 'text', 'text': 'The iPhone cannot be reached.'}], True
     finally:
         peer.close()
+    return shown(got), 'picture' not in got
+
+
+def shown(got):
     out = [{'type': 'text', 'text': got['text']}]
     if 'picture' in got:
         out.append({'type': 'image', 'data': got['picture'], 'mimeType': 'image/jpeg'})
-    return out, 'picture' not in got
+    return out
 
 
 def answer(message):

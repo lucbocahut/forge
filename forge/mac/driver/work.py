@@ -12,17 +12,20 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 from urllib.error import HTTPError
 from urllib.request import Request
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[3])]
 import look
+from forge.mac.phones import Mac, Over, Phones
 
 XCODEBUILD, XCRUN, PS = ['/usr/bin/xcodebuild'], ['/usr/bin/xcrun'], ['/bin/ps', '-axo', 'uid=,ucomm=']
 LONGEST = 85 * 60
 SLOWEST, START = 28 * 60, 4 * 60
 UNUSED = 2 * 60                    # seconds until the simulator is turned off
+LEAVING = 15                       # seconds that the one before may take to end
 SILENT, BEAT = 60, 10
 SAID = 2 * 1024 * 1024 - 1000
 UDID = re.compile('[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}')
@@ -34,7 +37,11 @@ class Trouble(Exception):
 
 
 class Busy(Exception):
-    """Somebody else uses the Mac's one simulator."""
+    """The Mac's one simulator is in use."""
+
+
+class Closed(Exception):
+    """The app is not open. One sentence why."""
 
 
 def number(raw):
@@ -162,11 +169,86 @@ class Checkout:
             return code, said.read().decode(errors='replace')
 
 
+class Screen(Phones):
+    """The app, open in the simulator, with the same driver as Pixel's (Phone.swift). It asks this job for its next action, as it would
+    ask Forge. So there is one connection to Forge, and Forge looks at whatever comes back."""
+
+    def __init__(self, checkout):
+        super().__init__(checkout.temp / 'forge-screen', None, lambda _: ('', '', 0))
+        self.checkout, self.file, self.built, self.child, self.phone = checkout, checkout.temp / 'forge-screen.key', None, None, None
+        self.server, self.dark, self.why = Mac([self], 0), False, 'You have not opened it since the last test.'
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def read(self, phone, said):
+        return said
+
+    def open(self, simulator, app, each):
+        self.shut('')
+        base = look.driver(simulator, self.checkout.temp / 'forge-phone')
+        if not self.built and self.checkout.run([*XCODEBUILD, *base, '-jobs', '4', 'build-for-testing'], 280, each)[0] != 0:
+            raise Closed('The program that uses it could not be built.')
+        self.built = True
+        if self.checkout.run([*XCRUN, 'simctl', 'install', simulator, str(app)], 240, each)[0] != 0:
+            raise Closed('It could not be put on the simulator.')
+        key = self.hello(None)
+        self.phone = self.all[-1]
+        self.phone.fence = 'here'
+        try:
+            about = look.started(app, self.server.server_port, key, self.file)
+        except Exception:                                      # the Info.plist is the builder's
+            look.forget(self.file)
+            self.close(self.phone, 'over')
+            raise Closed('Its Info.plist cannot be read.') from None
+        self.child = subprocess.Popen([*XCODEBUILD, *base, '-parallel-testing-enabled', 'NO', 'test-without-building'], start_new_session=True, env={**self.checkout.env, **about},
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        threading.Thread(target=self.watch, args=(self.child, simulator), daemon=True).start()
+        end = time.monotonic() + START
+        while not self.phone.there:
+            if self.child.poll() is not None or time.monotonic() > end:
+                self.shut('It did not start.')
+                raise Closed(self.why)
+            each()
+            time.sleep(.1)
+
+    def watch(self, child, simulator):
+        while child.poll() is None:
+            look.darken(simulator, self.file, self.checkout.env, XCRUN)
+            time.sleep(.2)
+
+    def do(self, todo):
+        if not self.child:
+            raise Closed(self.why)
+        self.dark = self.dark or todo['act'] == 'dark'
+        try:
+            return self.act('here', {k: v for k, v in todo.items() if k != 'n'})
+        except Over:
+            self.shut('It was open for a long time, or its simulator stopped.')
+            raise Closed(self.why) from None
+
+    def shut(self, why):
+        """The driver ends by itself when it is told so. If not, it is ended."""
+        self.why = why or self.why
+        if self.child:
+            self.close(self.phone, 'over')
+            try:
+                self.child.wait(10)
+            except subprocess.TimeoutExpired:
+                pass
+            try:
+                os.killpg(self.child.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            self.child.wait()
+            self.child, self.all = None, []
+            look.forget(self.file)
+
+
 class Simulator:
-    """One of its own. It is there from the first build, starts at the first test, and is off when nobody needs it."""
+    """One of its own. It is there from the first build, starts at the first test or look, and is off when nobody needs it."""
 
     def __init__(self, device, checkout):
         self.device, self.checkout, self.udid, self.on, self.used = device, checkout, None, False, 0
+        self.screen = Screen(checkout)
 
     def simctl(self, *argv, seconds=60):
         return subprocess.run([*XCRUN, 'simctl', *argv], env=self.checkout.env, capture_output=True, text=True, timeout=seconds)
@@ -180,30 +262,51 @@ class Simulator:
         return self.udid
 
     def start(self, each):
+        if self.screen.dark:                                   # a simulator that was dark once does not come back to light: the next one is new
+            self.stop('')
         if not self.on:
-            others = subprocess.run(PS, capture_output=True, text=True, timeout=30).stdout.split('\n')
-            if any(line.split()[1:] in (['launchd_sim'], ['xcodebuild']) and line.split()[0] != str(os.getuid()) for line in others):
-                raise Busy
+            end = time.monotonic() + LEAVING
+            while self.taken():                                # the last one takes a moment to end
+                if time.monotonic() > end:
+                    raise Busy
+                each()
+                time.sleep(.5)
             self.on = True
             if self.checkout.run([*XCRUN, 'simctl', 'bootstatus', self.there(), '-b'], START, each)[0]:
                 raise Trouble('Unable to boot the simulator')
         self.used = time.monotonic()
 
+    def taken(self):
+        """Whether any simulator is on, whoever has it, or somebody else builds."""
+        lines = [line.split() for line in subprocess.run(PS, capture_output=True, text=True, timeout=30).stdout.splitlines()]
+        return any(line[1:] == ['launchd_sim'] or line[1:] == ['xcodebuild'] and line[0] != str(os.getuid()) for line in lines)
+
     def rest(self):
         if self.on and time.monotonic() - self.used > UNUSED:
-            self.stop()
+            self.stop('Nobody used it for two minutes, so the simulator was turned off.')
 
-    def stop(self):
+    def stop(self, why):
         if self.on:
-            self.on = False
-            self.simctl('shutdown', self.udid)
+            try:
+                self.screen.shut(why)
+            finally:
+                self.on = False
+                self.simctl('shutdown', self.udid)
+        if self.screen.dark:
+            self.screen.dark = False
+            self.delete()
+
+    def delete(self):
+        if self.udid:
+            udid, self.udid = self.udid, None
+            self.simctl('delete', udid)
 
     def end(self):
         try:
-            self.stop()
+            self.stop('')
         finally:
-            if self.udid:
-                self.simctl('delete', self.udid)
+            self.delete()
+            self.screen.server.shutdown(), self.screen.server.server_close()
 
 
 class Workshop:
@@ -255,17 +358,21 @@ class Workshop:
         if todo['act'] == 'files':
             self.files = todo['files']
             return {'n': todo['n'], 'lacks': sorted({one for one, _ in self.files.values()} - set(self.checkout.has()))}
-        began = time.monotonic()
+        if todo['act'] not in ('build', 'test', 'open'):
+            return {'n': todo['n'], **self.look(todo)}
+        began, more = time.monotonic(), {}
         try:
             self.checkout.become(self.files, self.fetch)
-            code, said = self.build() if todo['act'] == 'build' else self.test(todo['only'])
+            code, said = self.test(todo['only']) if todo['act'] == 'test' else self.build()
+            if todo['act'] == 'open' and code == 0:
+                more, said = self.open(), ''
         except Busy:
             return {'n': todo['n'], 'busy': True}
         except Trouble as why:
             code, said = 1, f'error: {why}'
         if code is None:
             code, said = 1, said + '\nerror: It took too long and was ended.'
-        return {'n': todo['n'], 'code': code, 'said': said, 'seconds': round(time.monotonic() - began, 1)}
+        return {'n': todo['n'], 'code': code, 'said': said, 'seconds': round(time.monotonic() - began, 1), **more}
 
     def xcodebuild(self, *more):
         return self.checkout.run([*XCODEBUILD, *self.given['project'], '-scheme', self.given['scheme'], '-destination', f'platform=iOS Simulator,id={self.simulator.there()}',
@@ -291,15 +398,43 @@ class Workshop:
         if code != 0:
             return code, said
         self.simulator.start(self.alive)
+        self.simulator.screen.shut('A test ran since.')
         try:
             # Without the third one, a test that fails takes a minute longer: Xcode then gathers what nobody reads here.
             return self.xcodebuild('-parallel-testing-enabled', 'NO', '-collect-test-diagnostics', 'never', *('-only-testing:' + t for t in only), 'test-without-building')
         finally:
             self.simulator.used = time.monotonic()
 
+    def app(self):
+        """The one that the last build made."""
+        found = [f for f in (self.checkout.temp / 'forge-derived/Build/Products').glob('*-iphonesimulator/*.app')
+                 if not f.name.endswith('-Runner.app') and self.given['app'] in ('', f.name) and f.is_dir() and not f.is_symlink()]
+        if len(found) != 1:
+            raise Closed('The workflow has to say which app it is.' if found else 'The build made no app.')
+        return found[0]
+
+    def open(self):
+        try:
+            app = self.app()
+            self.simulator.start(self.alive)
+            self.simulator.screen.open(self.simulator.udid, app, self.alive)
+        except Closed as why:
+            return {'closed': str(why)}
+        finally:
+            self.simulator.used = time.monotonic()
+        return self.look({'act': 'look'})
+
+    def look(self, todo):
+        try:
+            return {'seen': self.simulator.screen.do(todo)}
+        except Closed as why:
+            return {'closed': str(why)}
+        finally:
+            self.simulator.used = time.monotonic()
+
 
 def main():
-    given = {name: os.environ.get('FORGE_' + name.upper(), '') for name in ('port', 'project', 'scheme', 'device', 'prepare', 'sources', 'each')}
+    given = {name: os.environ.get('FORGE_' + name.upper(), '') for name in ('port', 'project', 'scheme', 'device', 'app', 'prepare', 'sources', 'each')}
     place = Path(os.environ['GITHUB_WORKSPACE'])
     kind = {'.xcodeproj': '-project', '.xcworkspace': '-workspace'}.get(Path(given['project']).suffix)
     if not re.fullmatch(r'\d{4,5}', given['port']) or not kind or not given['scheme'] or given['scheme'].startswith('-') or not given['device']:

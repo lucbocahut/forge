@@ -8,13 +8,16 @@ Issue 140. A builder for iPhone apps writes on Linux, where Swift for an iPhone 
 2. The Mac's job proves who it is and asks for work, through the same door as a [phone](phone.md).
 3. The Mac says which files it lacks. The builder sends only those that Forge does not have either.
 4. `build`, or `test` with chosen tests or all of them. The answer names file and line. If it takes longer than 45 seconds, the builder writes on and asks with `wait`.
-5. Handing in will need a green build and a green test of exactly these files. The Mac's full check afterwards stays the proof.
+5. `open` builds and shows the app. Then `look`, `tap`, `hold`, `swipe`, `type`, `erase`, `back`, `restart`, `dark` and `large_text`, each with a picture and the list of what is on the screen, as [Pixel](phone.md) has them. What is open stays as it was built until the next `open`; a test closes it.
+6. Handing in will need a green build and a green test of exactly these files. The Mac's full check afterwards stays the proof.
 
 A test run in which no test ran is not green.
 
 ## On the Mac
 
-`forge/mac/driver/work.py` runs in the job. Before each build it makes the checkout exactly what the builder has, whatever an earlier build did to it. Build products stay, so the next build is fast. The project's own preparation runs again only when one of its files changed. The simulator starts at the first test and is off after two minutes without one. If another account builds or has a simulator, no test starts and the builder is told at once.
+`forge/mac/driver/work.py` runs in the job. Before each build it makes the checkout exactly what the builder has, whatever an earlier build did to it. Build products stay, so the next build is fast. The project's own preparation runs again only when one of its files changed. The simulator starts at the first test or `open` and is off after two minutes without use, which closes the app too. None starts while another one is on, whoever has it, or while another account builds: the builder is told so. One that was dark is replaced, because it does not come back to light.
+
+Looking uses Pixel's driver, `Phone.swift`, unchanged. Here it asks the job for its next action instead of Forge, over a port the system picks. So there is one connection to Forge, and Forge checks each action and each picture as it does for Pixel.
 
 When Forge ends the session, or is silent for a minute, a running build ends with everything it started, and the simulator is deleted. A simulator that was killed with the job is left to the Mac's own cleanup.
 
@@ -32,9 +35,14 @@ On 30 December 2026, from the builder's tool to the real Xcode and back, on a sm
 | The first test, which starts a new simulator | 85–92 |
 | A unit test, passed or failed | 8–9 |
 | A UI test, with the build before it | 21–28 |
+| `open`, when the simulator has to start | 129–132 |
+| `open`, when it is on | 28 |
+| A tap or a swipe, with its picture | 3 |
+| Dark mode, largest text, a new start of the app | 5–9 |
 
 Memory of the whole build account, as macOS counts it (`footprint`), each second or slower: **1 GB for the first build with Rust, 0.6 GB for a later one, 9 to 14 GB while the simulator is on**, also when it does nothing, and 0.4 GB when it is off. The simulator needs it, not the app: a new one starts over 200 programs. So the 14 GB that Forge reserves are what it takes, and a workshop without a simulator needs far less.
 
+- Looking, 13 minutes with two pauses: never more than one simulator (counted every 3 seconds), off about two minutes after the last use, and then under 1 GB.
 - Forge died during a test: the job ended by itself after 58 seconds, with nothing left.
 - The job was cancelled during a test: after 9 seconds nothing was left.
 - A check began to wait during a test: the test ended normally, the builder got its answer, and then the job ended.
