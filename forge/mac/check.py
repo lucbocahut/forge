@@ -65,7 +65,8 @@ def judge(now, head, run, jobs, *, since, runner, trusted, used, builds=1, log=N
         if len(findings) > logs.FINDINGS:
             findings = [*findings[:logs.FINDINGS - 1], logs.Finding('', None, f'And {len(findings) - logs.FINDINGS + 1} more errors.')]
         shot = next((a['id'] for a in artifacts if run and a['name'] == f'{ARTIFACT}-{run["run_attempt"]}' and not a['expired']), None)
-        words = '\n'.join(map(str, findings))[:WORDS - 200] + (f'\nScreenshot and test summary: {run["html_url"]}/artifacts/{shot}' if shot else '')
+        first, *more = map(str, findings)                         # a reader may see only the beginning
+        words = '\n'.join([first, *([seen.where] if seen and seen.where else []), *more])[:WORDS - 200] + (f'\nScreenshot and test summary: {run["html_url"]}/artifacts/{shot}' if shot else '')
         return answer('failed', finding=words, findings=[dict(file=f.file, line=f.line, problem=f.problem) for f in findings], sure=sure)
 
     def machine(what, sure='certain', found=()):
@@ -76,6 +77,7 @@ def judge(now, head, run, jobs, *, since, runner, trusted, used, builds=1, log=N
                    if seen.busy() else 'Each build of this commit stopped at something else that did not start, answer or appear in time.') + f' This was build {builds}.' + (f' Last seen: {str(found[0])[:PLACE]}' if found else '')
         return answer('machine', what=what, why=why, again=again, sure=sure, seen=[str(f) for f in found])
 
+    seen = None
     # A pull request runs its own copy of the workflow. A changed copy proves nothing.
     if not trusted:
         return machine('no workflow')
@@ -124,7 +126,9 @@ def judge(now, head, run, jobs, *, since, runner, trusted, used, builds=1, log=N
         return machine('stopped')
     if not seen.tail:
         return machine('setup', 'unclear')                # nobody can repair a failure without a reason
-    return failed([logs.Finding('', None, 'The Mac build failed. The end of its log:\n' + seen.tail)], 'likely')
+    *before, last = seen.tail.split('\n')
+    return failed([logs.Finding('', None, 'The Mac build failed. The last line before it stopped: ' + last.strip()),
+                   *([logs.Finding('', None, 'The lines before that:\n' + '\n'.join(before))] if before else [])], 'likely')
 
 
 def earlier(project, runs, run):

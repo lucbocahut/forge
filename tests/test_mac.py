@@ -177,13 +177,54 @@ class LogTest(unittest.TestCase):
 
     def test_only_the_failed_step_counts(self):
         before = 'HEAD is now at 1234567 Repair why the app crashed\nerror: timed out while waiting\nUnable to boot device\n##[group]Run scripts/check.sh\n##[endgroup]\n'
-        self.assertEqual(log.read(before + SILENT), log.read('##[endgroup]\n' + SILENT))
+        self.assertEqual(log.read(before + SILENT), log.read(SILENT))
         self.assertEqual(failed(before + 'x.rs: something odd\n##[error]x')['finding'].count('crashed'), 0)
 
     def test_an_unknown_failure_carries_the_end_of_the_log(self):
         self.assertIn('something odd', failed('something odd')['finding'])
         self.assertEqual(failed('something odd')['sure'], 'likely')
         self.assertEqual(failed('ld: symbol not found')['finding'], 'symbol not found')
+
+    def test_a_link_error_says_why_and_in_which_build(self):
+        root = '/Library/Example/runners/app/_work/app/app/'
+        library = f"{root}App.xcodeproj: App: ld: warning: ignoring file '{root}build/Products/Release-iphonesimulator/libcore.a(part-%d.o)': found architecture 'arm64', required architecture 'x86_64'"
+        text = '\n'.join(('##[group]Run scripts/check.sh', 'scripts/check.sh', '##[endgroup]', 'test result: ok. 4 passed; 0 failed; 0 ignored', 'test result: ok. 3 passed; 0 failed; 0 ignored',
+                          '2026-12-30 12:20:04.611 xcodebuild[84:29] [MT] IDETestOperationsObserverDebug: 565.651 elapsed -- Testing started completed.', 'Testing started',
+                          'error: the following command failed with exit code 0 but produced no further output', "SwiftCompile normal x86_64 (in target 'App' from project 'App')",
+                          *(library % n for n in range(400)), 'Undefined symbols for architecture x86_64:',
+                          *(line for n in range(7) for line in (f'  "_core_{n}", referenced from:', f'      App.part{n}() in App.o')),
+                          'ld: symbol(s) not found for architecture x86_64', f'{root}App.xcodeproj: App: clang: error: linker command failed with exit code 1 (use -v to see invocation)',
+                          '** BUILD FAILED **', '##[error]Process completed with exit code 65.'))
+        answer = failed(text)
+        self.assertEqual((answer['state'], answer['sure']), ('failed', 'certain'))
+        self.assertEqual(answer['finding'].split('\n')[:3], [
+            "ignoring file 'build/Products/Release-iphonesimulator/libcore.a': found architecture 'arm64', required architecture 'x86_64'   (400 times)",
+            'What failed: xcodebuild build, target App, configuration Release. Before that the tests in Xcode had run for 566 s, and the log names no failed one; 7 tests in Rust had passed.',
+            '7 undefined symbols for architecture x86_64: _core_0, _core_1, _core_2, _core_3, _core_4 and 2 more'])
+        self.assertNotIn('exit code 0', answer['finding'])
+
+    def test_the_words_of_the_projects_own_script_come_first(self):
+        waiting = '\n'.join(f'[2026-12-30 09:12:{n} +0000] Status=2, isTerminal=NO, Elapsed=00:{n}.\n\tWaiting on Data Migration\n\t\tReason:Running plugin com.example\n\t\tMigration Elapsed:00:{n} seconds\n' for n in range(10, 58))
+        picture = 'Detected file type from extension: PNG\nNote: No display specified. Defaulting to display: 1 (screenID: 1, name: LCD)\nWrote screenshot to: /x/build/list-dark.png\n'
+        end = 'list-dark.png does not show a dark background\n##[error]Process completed with exit code 1.'
+        opening = '##[group]Run scripts/check.sh\nscripts/check.sh\nenv:\n  SIMULATOR: 1\n##[endgroup]\n'
+        answer = failed(opening + 'The library is ready.\nMonitoring boot status for iPhone (1).\n' + waiting + picture * 3 + end)
+        self.assertEqual(answer['finding'].split('\n')[:3], ['The Mac build failed. The last line before it stopped: list-dark.png does not show a dark background', 'The lines before that:', 'The library is ready.'])
+        for noise in ('Migration', 'Detected', 'Wrote', 'Status=', 'SIMULATOR'):
+            self.assertNotIn(noise, answer['finding'])
+        self.assertIn('Wrote screenshot', failed(picture + '##[error]x')['finding'])       # nothing else there: then rather this than nothing
+        self.assertIn('Same again   (3 times)', failed('Same again\n' * 3 + 'the end\n##[error]x')['finding'])
+
+    def test_nothing_is_claimed_that_the_log_does_not_show(self):
+        ended = '2026-12-30 12:20:04.611 xcodebuild[84:29] [MT] IDETestOperationsObserverDebug: 5.5 elapsed -- Testing started completed.\n'
+        wrong = "Test case 'TapTests.testTap()' failed on 'Clone 1' (3.2 seconds)\n"
+        self.assertEqual(log.read('something odd').where, '')
+        self.assertEqual(log.read(wrong + ended + '** TEST FAILED **').where, 'What failed: xcodebuild test.')
+        self.assertNotIn('Before', log.read(wrong + ended + 'odd').where)
+        self.assertNotIn('Rust', log.read('test result: ok. 4 passed\ntest result: FAILED. 2 passed\nodd').where)
+        self.assertEqual(log.read('+ cargo test\n+ scripts/look.sh --dark\nodd').where, 'The last command the log seems to show: scripts/look.sh --dark')
+        self.assertIn('scheme My App', log.read('+ xcodebuild build -scheme "My App" -quiet\n** BUILD FAILED **').where)
+        self.assertEqual(failed('error: the following command failed with exit code 3 but produced no further output\nCopy a b')['finding'].split('\n')[0], 'the command failed with exit code 3: Copy a b')
 
     def test_the_picture_of_this_build_only(self):
         right = dict(id=31, name='mac-result-1', expired=False)
@@ -205,7 +246,8 @@ class LogTest(unittest.TestCase):
 
     def test_a_hostile_log_is_read_quickly(self):
         started = time.process_time()
-        for line in ('/a' * 2000, 'Test (' * 700, 'token' * 800, 'a.b:' * 1000, 'eyJ' * 1300, 'crashed ' * 500, 'Forge crash report: ' * 200):
+        for line in ('/a' * 2000, 'Test (' * 700, 'token' * 800, 'a.b:' * 1000, 'eyJ' * 1300, 'crashed ' * 500, 'Forge crash report: ' * 200, 'xcodebuild -scheme ' * 200,
+                     "(in target 'a' " * 250, 'note: missing architecture(s) ' * 130, 'a.xcodeproj: ' * 300, '/a-iphoneos' * 350, "ld: warning: ignoring " + '.a(' * 1200):
             log.read('\n'.join([line] * 100))
         self.assertLess(time.process_time() - started, 8)
 
