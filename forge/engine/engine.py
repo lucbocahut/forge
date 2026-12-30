@@ -80,7 +80,7 @@ class Engine(Reports):
     def __init__(self, store, without=()):
         self.db, self.without, self.read, self.seen = store, frozenset(without), None, None
         self.shops = [r[0] for r in store.all("SELECT a.id FROM agent a, json_each(a.needs) n WHERE a.active AND n.value = 'workshop'")]       # builders that try things on the Mac
-        self.t, self.asked, self.asked_after = store.setting('time', 0.0), (None, {}), -DEAF
+        self.t, self.asked = store.setting('time', 0.0), (None, {})
 
     def rule(self, name):
         assert name in RULES
@@ -236,18 +236,18 @@ class Engine(Reports):
     def unheard(self):
         """Each commit has its own time to be answered: as long as a build may last, from when it was next on the Mac. Only the answers about commits that came before it can move that,
         and time in which nobody could listen does not count: Forge or the project was off, or the Mac was."""
-        if not self.rule('overdue') or 0 <= self.t - self.asked_after < DEAF / 2:
-            return                         # every eight minutes is enough
-        self.asked_after = self.t
-        for p in self.projects():
-            works = [w for w in self.works(p, 'inspection') if not w['held'] and 'mac' in json.loads(w['checks']) and not self.builds_again(w) and self.building(w)] if 'mac' in p['checks'] else ()
-            if not works:
+        for p in self.projects() if self.rule('overdue') else ():
+            if 'mac' not in p['checks']:
                 continue
             start, last = json.loads(self.db.setting(f'listens:{p["id"]}', '[0, 0]'))
+            if 0 <= self.t - last < DEAF / 2:
+                continue                   # every eight minutes is enough
+            works = [w for w in self.works(p, 'inspection') if not w['held'] and 'mac' in json.loads(w['checks']) and not self.builds_again(w) and self.building(w)]
+            if not works:
+                continue
             if self.t - last > DEAF:
                 start = self.t
-            if self.t > last:
-                self.db.set(f'listens:{p["id"]}', json.dumps([start, self.t]))
+            self.db.set(f'listens:{p["id"]}', json.dumps([start, self.t]))
             for w in works:
                 since, limit = self.asked_at(w['id']), self.t - MINUTES['mac'] * 60
                 key = f'silent:{w["id"]}:{since}'

@@ -459,9 +459,16 @@ class Place(unittest.TestCase):
             one.db.close(), other.db.close()
 
     def test_a_silent_mac_is_noticed(self):
-        self.assertEqual((self.mac(159 * 60), self.mac(161 * 60)), ([], [1, 2]))
+        self.assertEqual((self.mac(161 * 60), self.mac(159 * 60, ('overdue',)), self.mac(161 * 60, ('overdue',))), ([], [], [1, 2]))
         self.db.write("UPDATE machine SET up = 0 WHERE name = 'mac'")
         self.assertEqual(self.mac(10), [1, 2])                 # so that the reason is shown
+        self.db.write("UPDATE machine SET up = 1 WHERE name = 'mac'")
+        self.db.set('time', self.t)
+        for minute in range(0, 181, 5):                         # the manager hears of both, and the place on the Mac stays free
+            self.db.write('UPDATE machine SET heard_at = ?', self.t + minute * 60)
+            Engine(self.db).step(self.t + minute * 60)
+        self.assertEqual([r[0] for r in self.db.all("SELECT work FROM event WHERE kind = 'machine' ORDER BY work")], [1, 2])
+        self.assertFalse(self.db.all('SELECT 1 FROM session WHERE on_mac'))
 
 
 class Overdue(unittest.TestCase):
@@ -505,7 +512,7 @@ class Overdue(unittest.TestCase):
         self.until(155)
         self.assertEqual(self.told(), [])
         self.until(200)
-        self.assertEqual(self.told(), [(1, 165)])
+        self.assertIn(self.told(), ([(1, 160)], [(1, 165)], [(1, 170)]))
         self.assertFalse(self.db.all("SELECT 1 FROM session WHERE on_mac AND work = 1"))
 
     def test_a_commit_that_came_before_moves_it(self):
@@ -514,8 +521,8 @@ class Overdue(unittest.TestCase):
         self.said('h2', 100)
         self.until(250)
         self.assertEqual(self.told(), [])
-        self.until(265)
-        self.assertEqual([x for x in self.told() if x[0] == 1], [(1, 260)])
+        self.until(275)
+        self.assertIn([x for x in self.told() if x[0] == 1], ([(1, 260)], [(1, 265)], [(1, 270)]))        # it is looked at every eight minutes
 
     def test_time_without_listening_does_not_count(self):
         self.until(100)
