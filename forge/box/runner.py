@@ -355,7 +355,11 @@ class Runner:
                 if s.settings.get('mac') and (why := self.proven(s.command, files)):
                     out.update(status='failed', why=why, unproven=True)
             except Unusable as error:
-                out.update(status='failed', why=str(error))
+                why = str(error)
+                if out.get('head') == s.task['base']:           # it says done, without a commit: the manager reads why
+                    said = [out['answer'].get('summary'), *(r.get('how_tested') for r in [out['answer'].get('result')] if isinstance(r, dict))]
+                    why += '. The builder says: ' + ' '.join(str(x) for x in said if x)
+                out.update(status='failed', why=why)
         elif out['status'] == 'ok' and s.command['task'] == 'ready' and not self.keep_packages(s):
             out.update(status='failed', why='Its packages could not be kept.')
         s.mark('outcome', {**out, 'ended': self.clock()})
