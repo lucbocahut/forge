@@ -186,7 +186,7 @@ class Capabilities(unittest.TestCase):
 
 class Forms(unittest.TestCase):
     def answer(self, value=None, **changes):
-        value = value or {'passed': True, 'findings': [], 'looked_at': ['the difference']}
+        value = value or {'passed': True, 'findings': [], 'advice': [], 'looked_at': ['the difference']}
         return {'outcome': 'done', 'summary': 'Fine.', 'missing': [], 'why': None, 'result': value, **changes}
 
     def refused(self, kind, answer, **more):
@@ -216,14 +216,14 @@ class Forms(unittest.TestCase):
         self.assertEqual(hidden['summary'], 'Fine.')
 
     def test_bad_answers(self):
-        seen, finding = ['all'], {'where': 'a:1', 'problem': 'b', 'happens_when': 'c'}
+        seen, finding = ['all'], {'where': 'a:1', 'problem': 'b', 'happens_when': 'c', 'breaks': 'use'}
         for bad in ('', 'Sure! {}', '[]', '[' * 100000, b'\xff', 'x' * 70000, self.answer(extra=1), self.answer(summary=' '),
                     self.answer(outcome='blocked'), self.answer(outcome='failed', result=None), self.answer(why='no'),
                     self.answer(result=None), '{"outcome": "done", ' + json.dumps(self.answer())[1:],
                     *(self.answer(result=v) for v in (
-                        {'passed': True, 'findings': [finding], 'looked_at': seen}, {'passed': False, 'findings': [], 'looked_at': seen},
-                        {'passed': 1, 'findings': [], 'looked_at': seen}, {'passed': True, 'findings': [], 'looked_at': []},
-                        {'passed': False, 'findings': [{**finding, 'where': 1}], 'looked_at': seen}))):
+                        {'passed': True, 'findings': [finding], 'advice': [], 'looked_at': seen}, {'passed': False, 'findings': [], 'advice': [], 'looked_at': seen},
+                        {'passed': 1, 'findings': [], 'advice': [], 'looked_at': seen}, {'passed': True, 'findings': [], 'advice': [], 'looked_at': []},
+                        {'passed': False, 'findings': [{**finding, 'where': 1}], 'advice': [], 'looked_at': seen}))):
             with self.subTest(str(bad)[:60]):
                 self.refused('inspector', bad)
 
@@ -272,7 +272,7 @@ class Trial(unittest.TestCase):
 
     def test_a_program_that_hangs_is_no_result_and_leaves_nothing_running(self):
         """As Codex did: it says something that looks like a pass, starts a helper, and waits for it for ever."""
-        passed = {'outcome': 'done', 'summary': 'Fine.', 'missing': [], 'why': None, 'result': {'passed': True, 'findings': [], 'looked_at': ['all']}}
+        passed = {'outcome': 'done', 'summary': 'Fine.', 'missing': [], 'why': None, 'result': {'passed': True, 'findings': [], 'advice': [], 'looked_at': ['all']}}
         line = json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': json.dumps(passed)}})
         for ending, error in (('wait', 'no result: no answer in 1 seconds'), ('exit 0', 'no result: it ended without an answer')):
             with self.subTest(ending), tempfile.TemporaryDirectory() as folder:

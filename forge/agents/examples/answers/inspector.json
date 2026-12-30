@@ -9,7 +9,14 @@
    {
     "where": "src/export.js:12",
     "problem": "Only the first 1000 recipes are read.",
-    "happens_when": "There are more than 1000 recipes."
+    "happens_when": "There are more than 1000 recipes.",
+    "breaks": "use"
+   }
+  ],
+  "advice": [
+   {
+    "where": "src/export.js:30",
+    "text": "The name of the file could carry the date."
    }
   ],
   "looked_at": [

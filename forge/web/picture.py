@@ -284,8 +284,9 @@ class Picture:
     def past(self, w):
         """What happened to this job, in order."""
         db, out, built, said = self.db, [], 0, reasons(self.db, w['id'])
-        for s in db.all('''SELECT s.*, a.name, a.model, t.result, v.passed, v.counts, coalesce(v.finding, json_extract(o.data, '$.finding')) AS finding, o.id AS overruled FROM session s JOIN agent a ON a.id = s.agent LEFT JOIN trial t ON t.session = s.id
+        for s in db.all('''SELECT s.*, a.name, a.model, t.result, v.passed, v.counts, coalesce(v.finding, json_extract(o.data, '$.finding')) AS finding, o.id AS overruled, json_extract(d.data, '$.text') AS advice FROM session s JOIN agent a ON a.id = s.agent LEFT JOIN trial t ON t.session = s.id
                 LEFT JOIN verdict v ON v.session = s.id AND v.name <> 'test'
+                LEFT JOIN event d ON d.project = s.project AND d.key = 'advice:' || s.id
                 LEFT JOIN event o ON o.project = s.project AND o.key = 'overruled:' || s.work || ':' || s.head || ':' || s.about || ':' || s.id WHERE s.work = ? AND s.ended_at IS NOT NULL ORDER BY s.ended_at''', w['id']):
             n = shown(s['name'])
             if s['ending'] == 'done' and s['task'] == 'build':
@@ -295,6 +296,7 @@ class Picture:
                 text = {'passed': 'The tests passed', 'failed': 'The tests failed', 'conflict': 'It no longer fitted the main version'}[s['result']]
             elif s['ending'] == 'done':
                 text = f'{n} could not check it, and it was left out' if s['passed'] and not s['counts'] else f'{n} passed it' if s['passed'] else f'{n} sent it back{", but the manager overruled that" if s["overruled"] else ""}: {s["finding"] or "something is missing"}'
+                text += f'. Only advice, nobody repairs it: {s["advice"]}' if s['advice'] else ''
             else:
                 text = {'paused': f'{n} made room for something urgent', 'away': f'{n} had to stop: {called(s["model"] or "the machine")} was not there', 'dropped': f'{n} stopped'}.get(s['ending'], f'{n} stopped: {said[s["id"]]}' if s['id'] in said else f'{n} stopped without a result')
             out.append((s['ended_at'], text))
