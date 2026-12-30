@@ -231,7 +231,7 @@ class OnTheMacWhileItWorks(Case):
         return shops
 
     def seat(self, shops, but=()):
-        return self.until(lambda: next((s for s in list(shops.seats.values()) if s.fence not in but), None), 120)
+        return self.until(lambda: next((s for s in list(shops.seats.values()) if s.fence not in but and s.fence in shops.doors), None), 120)
 
     def ask(self, do):
         """As the tool: again while the Mac is made ready."""
