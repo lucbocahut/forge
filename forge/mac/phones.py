@@ -38,14 +38,15 @@ class Phone:
         self.repo, self.head, self.run, self.key = repo, head, run, secrets.token_hex(32)
         self.made = self.heard = now
         self.there, self.over, self.fence, self.end, self.asking = False, None, None, now + COMING + PATIENCE, False
-        self.count, self.todo, self.got = 0, None, None
+        self.count, self.todo, self.got, self.shown = 0, None, None, None
 
 
 class Phones:
-    """`wanted(paper)` -> (repo, commit, number of the build) when a check waits for exactly this build, or None. `proofs.read(text)` -> the paper."""
+    """`wanted(paper)` -> (repo, commit, number of the build) when a check waits for exactly this build, or None. `proofs.read(text)` -> the paper.
+    `saw(fence, repo, commit, build, action)`: this session was shown the app. Never what was on the screen or typed."""
 
-    def __init__(self, folder, proofs, wanted, clock=time.monotonic):
-        self.folder, self.proofs, self.wanted, self.clock = Path(folder), proofs, wanted, clock
+    def __init__(self, folder, proofs, wanted, clock=time.monotonic, saw=lambda *_: None):
+        self.saw, self.folder, self.proofs, self.wanted, self.clock = saw, Path(folder), proofs, wanted, clock
         self.all, self.change, self.doors = [], threading.Condition(threading.RLock()), {}
         self.clear()
 
@@ -113,7 +114,9 @@ class Phones:
                 phone.asking, phone.heard = False, self.clock()
 
     def read(self, phone, said):
-        return actions.answer(said)
+        got = actions.answer(said)
+        phone.shown = said['front'] and (phone.todo['act'] if not said.get('problem') else 'look')      # what did not work still showed the app
+        return got
 
     def file(self, key, one):
         return None                                            # a phone needs none
@@ -161,7 +164,7 @@ class Phones:
             if phone.todo:
                 raise actions.Wrong('One thing at a time: the last action is not done yet.')
             phone.count += 1
-            phone.todo, phone.got = {**asked, 'n': phone.count}, None
+            phone.todo, phone.got, phone.shown = {**asked, 'n': phone.count}, None, None
             self.change.notify_all()
             end = self.clock() + SLOWEST
             try:
@@ -173,6 +176,8 @@ class Phones:
                     self.change.wait(left)
                 if not phone.got:
                     raise Over(phone.over)
+                if phone.shown:
+                    self.saw(fence, phone.repo, phone.head, phone.run, phone.shown)
                 return phone.got
             finally:
                 phone.todo = phone.got = None

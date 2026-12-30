@@ -171,11 +171,42 @@ class OnAPhone(Case):
         self.assertIsNone(post(port, '/hello', {'paper': f'build {"c" * 40} 2'})[1]['key'])
         drivers.append(Driver(port, post(port, '/hello', {'paper': f'build {head} 2'})[1]['key']))
         self.until(self.merged, 300)
-        self.assertEqual(drivers[0].did, [{'act': 'tap', 'x': 3, 'y': 4}] if LIVE else [])      # through a real gateway only with real containers
+        self.assertEqual(drivers[0].did, [{'act': 'tap', 'x': 3, 'y': 4}])      # through a real gateway only with real containers
+        self.assertIn('Pixel passed it. The iPhone showed it 1 screen', ' | '.join(Picture(self.db).past(self.db.row('SELECT * FROM work'))))
+        self.assertEqual(json.loads(self.db.value("SELECT data FROM event WHERE kind = 'seen'")), {'commit': head, 'builds': {'2.1': {'tap': 1}}, 'says': ['all of it']})
         self.assertEqual([s for s in self.sessions() if s[1] == 'simulator'], [('check', 'simulator', 'done')])
         self.assertTrue(any('You have an iPhone' in t['instructions'] for t in self.told('check')))
         self.until(lambda: drivers[0].ended in (410, 403))
-        self.until(lambda: not list((self.root / 'forge/data/phones').iterdir()))
+        self.until(lambda: not list((self.root / 'forge/data/phones').iterdir()) and not list((self.root / 'forge/data/screens').iterdir()))
+
+    def test_a_pass_without_a_screen_does_not_count(self):
+        """An inspector says that the app is fine and never used the phone. That is trouble of the equipment: no builder is sent, and the next one looks."""
+        self.plan['trouble'] = {'blind': 1}
+        seen, builds, drivers = [], [1], []
+        def look(project, now, head, base, since, runner):
+            seen.append(head)
+            return {'head': head, 'state': 'passed', 'builds': builds[0], 'looking': len(drivers) < builds[0] or drivers[-1].ended is None, 'stepped': True}
+        def again(project, now, job, d, plan):
+            builds[0] += 1
+            with project.store.together():
+                project.finish(job, True, work=d['work'])
+        self.enterContext(patch('forge.service.service.mac.look', look)), self.enterContext(patch('forge.github.project.Project.do_again', again))
+        self.start()
+        bridge = self.forge.bridge
+        bridge.phones.proofs, bridge.phones.wanted = Papers(), lambda p: (REPO, p['head'], (p['run'], 1)) if bridge.waits(REPO, p['head']) else None
+        self.hub.issue('Owner', 'Say done, simulator', '', ['ready'])
+        def go():
+            if seen and len(drivers) < builds[0]:
+                port = self.forge.door.server_address[1]
+                key = post(port, '/hello', {'paper': f'build {seen[-1]} {len(drivers) + 1}'})[1]['key']
+                if key:
+                    drivers.append(Driver(port, key))
+            return self.merged()
+        self.until(go, 300)
+        self.assertEqual([s for s in self.sessions() if s[1] == 'simulator'], [('check', 'simulator', 'failed'), ('check', 'simulator', 'done')])
+        self.assertEqual([d.did for d in drivers], [[], [{'act': 'tap', 'x': 3, 'y': 4}]])
+        self.assertEqual(self.db.value("SELECT json_extract(data, '$.cause') FROM event WHERE kind = 'failed'"), 'machine')
+        self.assertEqual(sum(s[0] == 'build' for s in self.sessions()), 1)
 
 
 class Turn(unittest.TestCase):

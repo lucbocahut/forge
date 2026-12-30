@@ -164,6 +164,8 @@ class Told(unittest.TestCase):
                 self.assertEqual(told(*role).count(instructions.BLOCKING), int(role[0] != 'build'))
                 self.assertEqual(told(*role).count(instructions.DESIGN), int(role[0] == 'manage' or role[1] == 'simulator' or role[2] == ('xcode',)))
                 self.assertEqual((strict in told(*role), told(*role, SimpleNamespace(mac=0, standard=strict)).count(strict)), (False, 1))
+        for about in briefs.LOOKS:             # who uses the phone is not told that a missing phone does not matter
+            self.assertEqual('no reason to answer `blocked`' in told('check', about), about != 'simulator')
         self.assertNotIn(instructions.DESIGN, told('manage', project=SimpleNamespace(mac=0, standard='')))
 
     def test_every_example_answer_is_what_the_engine_reads(self):
