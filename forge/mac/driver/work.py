@@ -288,7 +288,8 @@ class Workshop:
             return code, said
         self.simulator.start(self.alive)
         try:
-            return self.xcodebuild('-parallel-testing-enabled', 'NO', *('-only-testing:' + t for t in only), 'test-without-building')
+            # Without the third one, a test that fails takes a minute longer: Xcode then gathers what nobody reads here.
+            return self.xcodebuild('-parallel-testing-enabled', 'NO', '-collect-test-diagnostics', 'never', *('-only-testing:' + t for t in only), 'test-without-building')
         finally:
             self.simulator.used = time.monotonic()
 

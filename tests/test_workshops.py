@@ -263,7 +263,7 @@ class Strangers(Case):
     def test_a_run_without_tests_is_not_green(self):
         got = result({'act': 'test'}, {'code': 0, 'said': 'Executed 0 tests, with 0 failures', 'seconds': 3})
         self.assertFalse(got['passed'])
-        self.assertIn('No test has these names', got['text'])
+        self.assertEqual(got['text'], 'The test run failed after 3 s. Tests that ran: 0. No test has these names.')
         self.assertTrue(result({'act': 'test'}, {'code': 0, 'said': 'Test run with 4 tests in 1 suite passed', 'seconds': 3})['passed'])
 
 

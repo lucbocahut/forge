@@ -59,7 +59,7 @@ def result(asked, said):
         lines += [f'- {f}' for f in found[:log.FINDINGS]]
         if len(found) > log.FINDINGS:
             lines.append(f'- and {len(found) - log.FINDINGS} more')
-        if not found:
+        if not found and code:
             lines += ['The end of what it said:', read.tail]
     return {'passed': passed, 'tests': tests, 'seconds': round(seconds), 'text': '\n'.join(lines)}
 
